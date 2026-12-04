@@ -15,7 +15,7 @@ from . import pwsh
 from . import tabs as tabs_mod
 from . import win32
 from .discover import TranscriptInfo
-from .layout import Layout, Monitor, Tab, clamp_rect, window_id
+from .layout import Layout, Monitor, Tab, clamp_rect, session_key, window_id
 from .paths import (norm, parked_record, restart_marker, restart_marker_dir, restore_marker,
                     tab_title)
 from .transcript import SIZE_WARN_BYTES, human_size
@@ -583,7 +583,7 @@ def plan_deploy(
     for prefer_parked in (True, False):
         for window in lo.windows:
             for tab in window.tabs:
-                key = (norm(tab.cwd), tab.agent or agents_mod.DEFAULT_KIND)
+                key = session_key(tab)
                 if key in held and key not in owner and (tab.parked or not prefer_parked):
                     owner[key] = id(tab)
 
@@ -596,7 +596,7 @@ def plan_deploy(
             # is only as fresh as the last capture. Open already, it is
             # skipped like a running session; closed, it opens waiting, with
             # the command the record says it takes back.
-            key = (norm(tab.cwd), tab.agent or agents_mod.DEFAULT_KIND)
+            key = session_key(tab)
             record = held.get(key) if owner.get(key) == id(tab) else None
             if record is None and tab.parked:
                 # Saved parked, and taken back or unparked since: a session.

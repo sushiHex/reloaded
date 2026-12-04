@@ -9,7 +9,8 @@ from dataclasses import replace
 
 from . import agents, discover, tabs, win32
 from . import parked as parked_mod
-from .layout import LAYOUT_VERSION, Layout, Monitor, Tab, Window, matching_window
+from .layout import (LAYOUT_VERSION, Layout, Monitor, Tab, Window, matching_window,
+                     session_key)
 from .paths import norm, tab_title
 
 
@@ -237,27 +238,24 @@ def merge_pinned(fresh: Layout, previous: Layout | None) -> Layout:
     # By session - directory and kind - not by directory: a directory can hold
     # a Claude and a Codex tab, and a pinned Codex tab is not present because
     # its Claude neighbour is.
-    def identity(t):
-        return norm(t.cwd), t.agent or agents.DEFAULT_KIND
-
-    present = {identity(t) for w in fresh.windows for t in w.tabs}
+    present = {session_key(t) for w in fresh.windows for t in w.tabs}
 
     # A pin survives the session it was launched into. A capture taken while a
     # pinned repo is running sees an ordinary running tab, and skipping it here
     # dropped `pinned` on the floor: the pin lasted exactly until its first
     # successful launch, and the repo vanished for good the next time the
     # session was closed. Re-mark instead of skip.
-    fresh_by_identity = {identity(t): t for w in fresh.windows for t in w.tabs}
+    fresh_by_identity = {session_key(t): t for w in fresh.windows for t in w.tabs}
     for old_window in previous.windows:
         for tab in old_window.tabs:
             if tab.pinned:
-                running = fresh_by_identity.get(identity(tab))
+                running = fresh_by_identity.get(session_key(tab))
                 if running is not None:
                     running.pinned = True
 
     for position, old_window in enumerate(previous.windows):
         for tab in old_window.tabs:
-            if not tab.pinned or identity(tab) in present:
+            if not tab.pinned or session_key(tab) in present:
                 continue
             # Match by position: window identity is positional, and a stored id
             # would be stale for any window that shifted when another was removed.
@@ -286,7 +284,7 @@ def merge_pinned(fresh: Layout, previous: Layout | None) -> Layout:
                     session_id=tab.session_id,
                 )
             )
-            present.add(identity(tab))
+            present.add(session_key(tab))
     return fresh
 
 
@@ -372,18 +370,15 @@ def carry_parked(fresh: Layout, previous: Layout | None, parked_keys: set) -> La
     if previous is None or not parked_keys:
         return fresh
 
-    def identity(t):
-        return norm(t.cwd), t.agent or agents.DEFAULT_KIND
-
-    present = {identity(t) for w in fresh.windows for t in w.tabs}
+    present = {session_key(t) for w in fresh.windows for t in w.tabs}
     for old_window in previous.windows:
         target = None
         for slot, tab in enumerate(old_window.tabs):
-            key = identity(tab)
+            key = session_key(tab)
             if key not in parked_keys or key in present:
                 continue
             if target is None:
-                others = [t for t in old_window.tabs if identity(t) not in parked_keys]
+                others = [t for t in old_window.tabs if session_key(t) not in parked_keys]
                 target = matching_window(others, fresh.windows) if others else None
                 if target is None:
                     target = Window(monitor=old_window.monitor, rect=list(old_window.rect),

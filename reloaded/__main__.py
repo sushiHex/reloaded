@@ -361,14 +361,14 @@ def _capture_shrinkage(fresh, path, live) -> str:
             if t.parked:
                 continue
             discover_mod.claim_running(unclaimed, live, t.cwd, t.agent)
-            captured[(norm(t.cwd), t.agent or agents_mod.DEFAULT_KIND)] += 1
+            captured[layout_mod.session_key(t)] += 1
     lost_cwds = set()
     # Saved parked and parked still: one taken back since is a session again,
     # and a live sibling of its directory and kind was never parked.
     held = parked_mod.by_key(parked_mod.load_all())
     for w in previous.windows:
         for t in w.tabs:
-            key = (norm(t.cwd), t.agent or agents_mod.DEFAULT_KIND)
+            key = layout_mod.session_key(t)
             if t.parked and key in held:
                 continue
             if captured[key] > 0:
@@ -1563,7 +1563,7 @@ def _collect_status(args) -> _Status:
         states = []
         for t in w.tabs:
             # What deploy.plan_deploy decides by: the record, open or not.
-            if (norm(t.cwd), t.agent or agents_mod.DEFAULT_KIND) in held:
+            if layout_mod.session_key(t) in held:
                 states.append("parked")
             elif discover_mod.claim_running(unclaimed, live, t.cwd, t.agent):
                 states.append("running")
