@@ -388,7 +388,7 @@ def set_foreground(hwnd: int) -> bool:
     must know whether this actually worked before typing into what might be
     the wrong window entirely.
     """
-    if not is_wt_window(hwnd):
+    if not _wt_class(hwnd):
         return False
     _u32.SetForegroundWindow(wintypes.HWND(hwnd))
     # GetForegroundWindow.restype is set to HWND above so this compares
@@ -418,6 +418,13 @@ def is_wt_window(hwnd: int) -> bool:
     already gone" — close_window returns False for both, since a destroyed HWND
     fails the same class check that guards against HWND reuse.
     """
+    return _wt_class(hwnd)
+
+
+def _wt_class(hwnd: int) -> bool:
+    """The HWND-reuse guard in front of every call that acts on a window.
+    Separate from is_wt_window, which tests stub to steer teardown: stubbing
+    that must not also wave a fake handle through to a real user32 call."""
     return _class_name(hwnd).upper() == WT_CLASS
 
 
@@ -436,7 +443,7 @@ def close_window(hwnd: int) -> bool:
     `down` print "closed window 0x205A8" about a window still on screen with a
     dialog waiting on it.
     """
-    if not is_wt_window(hwnd):
+    if not _wt_class(hwnd):
         return False
     if not _u32.PostMessageW(wintypes.HWND(hwnd), WM_CLOSE, 0, 0):
         return False
@@ -522,7 +529,7 @@ def set_geometry(hwnd: int, rect: list[int], state: str = "normal") -> "Placed":
     wait (batched across every window in a deploy in `deploy.execute`,
     rather than paid here per window).
     """
-    if not is_wt_window(hwnd):
+    if not _wt_class(hwnd):
         return Placed(False, "the window is no longer a Windows Terminal window")
     if not _apply_geometry(hwnd, rect, state):
         return Placed(False, "SetWindowPlacement refused")
@@ -547,7 +554,7 @@ def verify_and_fix_geometry(hwnd: int, rect: list[int], state: str) -> "Placed":
     re-transitioned, and a transient failure reading back an already-correct
     placement can never be reported as if the placement itself had failed.
     """
-    if not is_wt_window(hwnd):
+    if not _wt_class(hwnd):
         return Placed(False, "the window is no longer a Windows Terminal window")
     actual_rect, actual_state, _device, _dpi = get_geometry(hwnd)
     if actual_rect == rect and actual_state == state:

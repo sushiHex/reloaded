@@ -40,7 +40,6 @@ HOME = pathlib.Path.home()
 ROOT = HOME / "reloaded-smoke"
 BACKUP = ROOT / ".backup" / "default.json"
 FAKES = ROOT / ".fakes"
-LAYOUT = layout_path("smoke")
 
 
 def _is_smoke(path: str) -> bool:
@@ -102,7 +101,7 @@ def setup(*specs: str) -> None:
                       "agent": agent.kind, "command": command})
         print(f"  {tabs_[-1]['agent']:6} {repo}")
     monitor = win32.list_monitors()[0]
-    LAYOUT.write_text(json.dumps({
+    layout_path("smoke").write_text(json.dumps({
         "version": 1, "saved_ts": "2026-01-01T00:00:00Z",
         "monitors": [{"device": monitor.device, "primary": monitor.primary,
                       "work": list(monitor.work), "dpi": monitor.dpi}],
@@ -215,7 +214,7 @@ def teardown() -> None:
         print("default.json restored", _digest(live))
     else:
         print("no backup: default.json was restored by an earlier teardown")
-    LAYOUT.unlink(missing_ok=True)
+    layout_path("smoke").unlink(missing_ok=True)
     # An agent's MCP servers can outlive it by a few seconds, holding a
     # fixture as their working directory.
     for _ in range(10):

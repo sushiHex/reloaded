@@ -210,7 +210,7 @@ def test_a_marker_that_will_not_delete_stops_the_reopen(monkeypatch, tmp_path, c
 # ── two writers do not share one temp file ───────────────────────────────
 
 
-def test_the_layout_temp_file_is_per_process(tmp_path):
+def test_the_layout_temp_file_is_per_process(tmp_path, monkeypatch):
     """The reconcile task saves every five minutes forever; capture, restart
     and the editor save on demand. Sharing one `default.json.tmp` meant two of
     them could write into the same handle and rename a half-written layout
@@ -227,11 +227,8 @@ def test_the_layout_temp_file_is_per_process(tmp_path):
         written.append(os.path.basename(src))
         return real_replace(src, dst)
 
-    os.replace = spy
-    try:
-        layout_mod.save(lo, path)
-    finally:
-        os.replace = real_replace
+    monkeypatch.setattr(os, "replace", spy)
+    layout_mod.save(lo, path)
 
     assert written == [f"default.json.{os.getpid()}.tmp"]
     assert layout_mod.load(path).windows[0].tabs[0].cwd == CWD
@@ -244,6 +241,17 @@ def test_no_temp_file_is_left_behind(tmp_path):
     layout_mod.save(lo, path)
 
     assert [p.name for p in tmp_path.iterdir()] == ["default.json"]
+
+
+def test_the_layout_is_written_with_lf_line_endings(tmp_path):
+    """Bytes, not text mode: the same file on every Python, with no newline
+    translation. A return to write_text would turn every line CRLF again."""
+    path = tmp_path / "default.json"
+    layout_mod.save(make_layout([make_window([0, 0, 800, 600], [Tab(cwd=CWD, title="app")])]),
+                    path)
+
+    data = path.read_bytes()
+    assert b"\n" in data and b"\r\n" not in data
 
 
 # ── the close button does not have to speak English ──────────────────────

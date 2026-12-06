@@ -102,7 +102,8 @@ def repair_torn_tail(path) -> bool:
 
 
 def prune_torn_backups(root, max_age_days: float = TORN_BACKUP_MAX_AGE_DAYS) -> list[str]:
-    """Delete `.torn` backups older than `max_age_days` under `root`.
+    """Delete `.torn` backups older than `max_age_days` directly in `root` or
+    in one of its project folders - where repair_torn_tail leaves them.
 
     A `.torn` file exists purely as a safety net for the repair that produced
     it — nothing reads it again once a crash has been investigated (or simply

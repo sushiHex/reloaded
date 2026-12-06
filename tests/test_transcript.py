@@ -117,7 +117,7 @@ def test_prune_only_touches_torn_files_not_transcripts(tmp_path):
     assert transcript.exists()
 
 
-def test_prune_recurses_into_project_subdirectories(tmp_path):
+def test_prune_looks_in_each_project_folder(tmp_path):
     sub = tmp_path / "C--Users-k-repos-editor-app"
     sub.mkdir()
     old = sub / "sess4.jsonl.torn"
@@ -125,6 +125,19 @@ def test_prune_recurses_into_project_subdirectories(tmp_path):
     _age(old, 45)
     removed = prune_torn_backups(tmp_path, max_age_days=30)
     assert removed == [str(old)]
+
+
+def test_prune_does_not_walk_below_the_project_folders(tmp_path):
+    """Repair only touches a project's own transcripts, so nothing it leaves is
+    deeper; walking a session's subagent and tool-result folders cost 0.9s of
+    every capture to find none. If repair ever reaches deeper, so must this."""
+    deep = tmp_path / "C--Users-k-repos-editor-app" / "sess5" / "subagents"
+    deep.mkdir(parents=True)
+    old = deep / "agent.jsonl.torn"
+    old.write_bytes(b"partial")
+    _age(old, 45)
+    assert prune_torn_backups(tmp_path, max_age_days=30) == []
+    assert old.exists()
 
 
 def test_prune_handles_a_missing_root_without_crashing(tmp_path):
