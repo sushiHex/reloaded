@@ -34,14 +34,13 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from reloaded import agents, discover, tabs, win32  # noqa: E402
-from reloaded.paths import norm, tab_title  # noqa: E402
+from reloaded.paths import layout_path, norm, tab_title  # noqa: E402
 
 HOME = pathlib.Path.home()
 ROOT = HOME / "reloaded-smoke"
-LAYOUTS = HOME / ".reloaded" / "layouts"
 BACKUP = ROOT / ".backup" / "default.json"
 FAKES = ROOT / ".fakes"
-LAYOUT = LAYOUTS / "smoke.json"
+LAYOUT = layout_path("smoke")
 
 
 def _is_smoke(path: str) -> bool:
@@ -85,7 +84,7 @@ def setup(*specs: str) -> None:
         sys.exit(f"{BACKUP} exists: `teardown` the last run first")
     fakes = _build_fakes() if fake else None
     BACKUP.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(LAYOUTS / "default.json", BACKUP)
+    shutil.copy2(layout_path(), BACKUP)
     print("backed up default.json", _digest(BACKUP))
     tabs_ = []
     for spec in specs:
@@ -205,7 +204,7 @@ def teardown() -> None:
     the agents themselves kept about them."""
     if _sessions():
         sys.exit("smoke sessions are still running; `end` them first")
-    live = LAYOUTS / "default.json"
+    live = layout_path()
     # The backup lives under the root, so a teardown stopped by a fixture
     # held open has already restored and lost it: run again, it only cleans.
     if BACKUP.exists():

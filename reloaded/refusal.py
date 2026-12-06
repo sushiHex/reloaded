@@ -19,7 +19,6 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
-import os
 from typing import Callable
 
 from . import paths
@@ -59,20 +58,10 @@ def _load(layout: str) -> dict | None:
 
 
 def _store(layout: str, state: dict) -> None:
-    tmp = None
     try:
-        p = _path(layout)
-        tmp = p.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(state), encoding="utf-8")
-        tmp.replace(p)
+        paths.write_atomic(_path(layout), json.dumps(state).encode("utf-8"))
     except OSError:
         pass
-    finally:
-        try:
-            if tmp is not None:
-                tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
 
 
 def _when(ts: float) -> str:

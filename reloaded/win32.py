@@ -388,7 +388,7 @@ def set_foreground(hwnd: int) -> bool:
     must know whether this actually worked before typing into what might be
     the wrong window entirely.
     """
-    if _class_name(hwnd).upper() != WT_CLASS:
+    if not is_wt_window(hwnd):
         return False
     _u32.SetForegroundWindow(wintypes.HWND(hwnd))
     # GetForegroundWindow.restype is set to HWND above so this compares
@@ -436,7 +436,7 @@ def close_window(hwnd: int) -> bool:
     `down` print "closed window 0x205A8" about a window still on screen with a
     dialog waiting on it.
     """
-    if _class_name(hwnd).upper() != WT_CLASS:
+    if not is_wt_window(hwnd):
         return False
     if not _u32.PostMessageW(wintypes.HWND(hwnd), WM_CLOSE, 0, 0):
         return False
@@ -522,7 +522,7 @@ def set_geometry(hwnd: int, rect: list[int], state: str = "normal") -> "Placed":
     wait (batched across every window in a deploy in `deploy.execute`,
     rather than paid here per window).
     """
-    if _class_name(hwnd).upper() != WT_CLASS:
+    if not is_wt_window(hwnd):
         return Placed(False, "the window is no longer a Windows Terminal window")
     if not _apply_geometry(hwnd, rect, state):
         return Placed(False, "SetWindowPlacement refused")
@@ -547,7 +547,7 @@ def verify_and_fix_geometry(hwnd: int, rect: list[int], state: str) -> "Placed":
     re-transitioned, and a transient failure reading back an already-correct
     placement can never be reported as if the placement itself had failed.
     """
-    if _class_name(hwnd).upper() != WT_CLASS:
+    if not is_wt_window(hwnd):
         return Placed(False, "the window is no longer a Windows Terminal window")
     actual_rect, actual_state, _device, _dpi = get_geometry(hwnd)
     if actual_rect == rect and actual_state == state:

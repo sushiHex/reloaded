@@ -24,7 +24,8 @@ from __future__ import annotations
 import json
 from typing import NamedTuple
 
-from .paths import norm, parked_dir, parked_record
+from .layout import session_key
+from .paths import parked_dir, parked_record
 
 # How far the shell's start time may differ between PowerShell's clock and
 # the kernel's process list and still be the same process. They agree to the
@@ -42,7 +43,8 @@ class Record(NamedTuple):
 
     @property
     def key(self) -> tuple[str, str]:
-        return norm(self.cwd), self.agent
+        """The tab's key, as layout.session_key gives it for a saved tab."""
+        return session_key(self)
 
 
 def load_all() -> list[Record]:

@@ -1464,8 +1464,6 @@ def cmd_down(args) -> int:
 
 
 def cmd_install_tasks(args) -> int:
-    import pathlib
-
     package_dir = str(pathlib.Path(__file__).resolve().parents[1])
     # Resolved here, not passed through. A relative root is legal everywhere
     # else because `resolve_repo` reads it against the caller's directory, but

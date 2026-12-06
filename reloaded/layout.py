@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import json
-import os
 import pathlib
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from .agents import DEFAULT_KIND
-from .paths import norm
+from .paths import norm, write_atomic
 
 LAYOUT_VERSION = 1
 
@@ -285,17 +284,7 @@ def save(lo: Layout, path) -> None:
     """
     p = pathlib.Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(f"{p.suffix}.{os.getpid()}.tmp")
-    try:
-        tmp.write_text(json.dumps(lo.to_dict(), indent=2) + "\n", encoding="utf-8")
-        tmp.replace(p)
-    finally:
-        # A crash between write and replace would otherwise leave one temp file
-        # per run, forever, in a directory nobody looks at.
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
+    write_atomic(p, (json.dumps(lo.to_dict(), indent=2) + "\n").encode("utf-8"))
 
 
 def load(path) -> Layout:
