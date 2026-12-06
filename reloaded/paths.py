@@ -25,6 +25,29 @@ def resolve_repo(repo: str, repos_root: str) -> str:
     return repo if os.path.isabs(repo) else os.path.join(repos_root, repo)
 
 
+def write_atomic(path, data: bytes) -> None:
+    """Replace `path` with `data`, or leave it exactly as it was.
+
+    Written to a temporary file and moved into place, because `open(path,
+    "w")` truncates before it can fail. The temp file is per-process: several
+    writers save the same files (the five-minute reconcile, `capture`,
+    `restart`, the editor), and one shared temp name let two of them write
+    into one handle and move a half-written file into place. A pid in the name
+    makes the writes independent, not ordered: the last one still wins.
+    Raises what the write or the move raised; no temp file is left behind.
+    """
+    p = pathlib.Path(path)
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, p)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def state_dir() -> pathlib.Path:
     """Directory holding layouts and logs. Created on demand."""
     d = pathlib.Path(os.path.expanduser("~")) / ".reloaded"

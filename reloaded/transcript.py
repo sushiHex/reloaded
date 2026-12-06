@@ -118,7 +118,11 @@ def prune_torn_backups(root, max_age_days: float = TORN_BACKUP_MAX_AGE_DAYS) -> 
         return removed
 
     cutoff = time.time() - max_age_days * 86400
-    for p in root.rglob("*.torn"):
+    # Not rglob: a backup sits beside the transcript repaired, which is
+    # directly in its project's folder (discover.transcript_index), and a
+    # recursive walk also visits every subagent transcript and tool result -
+    # 0.9s of a five-minute capture, measured over 31k files, to find none.
+    for p in [*root.glob("*.torn"), *root.glob("*/*.torn")]:
         try:
             if p.stat().st_mtime < cutoff:
                 p.unlink()

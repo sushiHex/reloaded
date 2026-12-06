@@ -221,17 +221,17 @@ def test_the_layout_temp_file_is_per_process(tmp_path):
     path = tmp_path / "default.json"
     lo = make_layout([make_window([0, 0, 800, 600], [Tab(cwd=CWD, title="app")])])
 
-    real_replace = layout_mod.pathlib.Path.replace
+    real_replace = os.replace
 
-    def spy(self, target):
-        written.append(self.name)
-        return real_replace(self, target)
+    def spy(src, dst):
+        written.append(os.path.basename(src))
+        return real_replace(src, dst)
 
-    layout_mod.pathlib.Path.replace = spy
+    os.replace = spy
     try:
         layout_mod.save(lo, path)
     finally:
-        layout_mod.pathlib.Path.replace = real_replace
+        os.replace = real_replace
 
     assert written == [f"default.json.{os.getpid()}.tmp"]
     assert layout_mod.load(path).windows[0].tabs[0].cwd == CWD

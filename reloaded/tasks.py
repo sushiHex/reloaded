@@ -34,7 +34,7 @@ import os
 import pathlib
 import subprocess
 
-from . import pwsh, readiness
+from . import paths, pwsh, readiness
 
 TASK_RECONCILE = "Reloaded-Reconcile"
 STARTUP_VBS_NAME = "reloaded-up.vbs"
@@ -132,20 +132,10 @@ def _publish(path: pathlib.Path, data: bytes) -> None:
     Written to a temporary file and moved into place, because `open(path, "w")`
     truncates before it can fail: a crash mid-write would leave a 0-byte
     launcher that logon_launcher_installed() still reports as installed, having
-    destroyed a working one. layout.save takes the same precaution for the same
-    reason. The same guarantee is what lets a failed install put the previous
-    launcher back with this function.
+    destroyed a working one. The same guarantee is what lets a failed install
+    put the previous launcher back with this function.
     """
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    try:
-        tmp.write_bytes(data)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
+    paths.write_atomic(path, data)
 
 
 def _run_powershell(script: str) -> subprocess.CompletedProcess:
