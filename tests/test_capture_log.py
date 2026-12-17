@@ -18,11 +18,9 @@ log - which is the thing being fixed.
 """
 from __future__ import annotations
 
-import types
-
 import pytest
 
-from conftest import make_layout, make_window
+from conftest import cli_args, make_layout, make_window, one_window_layout, stub_capture_world
 import reloaded.__main__ as main_mod
 from reloaded.layout import Tab
 
@@ -62,39 +60,16 @@ def test_log_writes_exactly_what_it_prints(monkeypatch, tmp_path, capsys):
     assert printed == "2026-01-01 00:00:00  readiness: ready\n"
 
 
-def _args(**kw):
-    d = {"layout": "default", "repos_root": r"C:\repos", "unattended": False,
-         "force": False}
-    d.update(kw)
-    return types.SimpleNamespace(**d)
-
-
-def _layout(*repos):
-    return make_layout([make_window(
-        [0, 0, 800, 600],
-        [Tab(cwd=rf"C:\repos\{r}", title=r) for r in repos],
-    )])
-
-
 @pytest.fixture
 def capture(monkeypatch, tmp_path):
     """`cmd_capture` with the desktop replaced and the log redirected."""
-    log = tmp_path / "reloaded.log"
-    path = tmp_path / "default.json"
-    state = {"live": _layout("app", "beta"), "log": log, "path": path}
-
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: path)
-    monkeypatch.setattr(main_mod, "log_path", lambda: log)
-    monkeypatch.setattr(main_mod.capture_mod, "capture_live",
-                        lambda *a, **k: state["live"])
-    monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: {})
-    monkeypatch.setattr(main_mod.discover_mod, "title_to_cwd", lambda idx: {})
-    monkeypatch.setattr(main_mod.discover_mod, "transcript_index", lambda: {})
-    monkeypatch.setattr(main_mod.transcript_mod, "prune_torn_backups", lambda d: [])
-    monkeypatch.setattr(main_mod.discover_mod, "default_projects_dir", lambda: tmp_path)
+    state = {"live": one_window_layout("app", "beta")}
+    world = stub_capture_world(monkeypatch, tmp_path, lambda *a, **k: state["live"])
+    log = world.log
+    state.update(log=log, path=world.path)
 
     def run(**kw):
-        main_mod.cmd_capture(_args(**kw))
+        main_mod.cmd_capture(cli_args(**kw))
         return log.read_text(encoding="utf-8") if log.exists() else ""
 
     state["run"] = run
@@ -103,7 +78,7 @@ def capture(monkeypatch, tmp_path):
 
 def test_losing_a_repo_is_recorded_with_the_names(capture):
     capture["run"]()
-    capture["live"] = _layout("app")
+    capture["live"] = one_window_layout("app")
 
     written = capture["run"]()
 
@@ -120,7 +95,7 @@ def test_a_loss_is_printed_as_well_as_recorded(capture, capsys):
     watches; printed for the run somebody does.
     """
     capture["run"]()
-    capture["live"] = _layout("app")
+    capture["live"] = one_window_layout("app")
     capsys.readouterr()
 
     capture["run"]()
@@ -133,9 +108,9 @@ def test_a_loss_is_printed_as_well_as_recorded(capture, capsys):
 def test_a_gain_is_recorded_but_not_announced(capture, capsys):
     """The summary underneath already shows it. A warning for the ordinary
     case trains people to skim past the line that matters."""
-    capture["live"] = _layout("app")
+    capture["live"] = one_window_layout("app")
     capture["run"]()
-    capture["live"] = _layout("app", "beta")
+    capture["live"] = one_window_layout("app", "beta")
     capsys.readouterr()
 
     written = capture["run"]()
@@ -145,9 +120,9 @@ def test_a_gain_is_recorded_but_not_announced(capture, capsys):
 
 
 def test_gaining_a_repo_is_recorded(capture):
-    capture["live"] = _layout("app")
+    capture["live"] = one_window_layout("app")
     capture["run"]()
-    capture["live"] = _layout("app", "beta")
+    capture["live"] = one_window_layout("app", "beta")
 
     written = capture["run"]()
 
@@ -192,7 +167,7 @@ def test_a_refusal_is_recorded(capture, monkeypatch):
     capture["run"]()
     monkeypatch.setattr(main_mod, "_capture_shrinkage",
                         lambda fresh, path, live: "1 running session(s) missing — beta")
-    capture["live"] = _layout("app")
+    capture["live"] = one_window_layout("app")
 
     written = capture["run"]()
 
@@ -205,7 +180,7 @@ def test_the_record_does_not_wait_for_an_unattended_run(capture):
     what happened to the user's saved state, which is worth the same line
     whether or not a console was attached."""
     capture["run"]()
-    capture["live"] = _layout("app")
+    capture["live"] = one_window_layout("app")
 
     written = capture["run"](unattended=False)
 
@@ -385,11 +360,11 @@ def test_an_editor_save_is_recorded(monkeypatch, tmp_path):
     log, path = tmp_path / "reloaded.log", tmp_path / "default.json"
     monkeypatch.setattr(main_mod, "log_path", lambda: log)
     monkeypatch.setattr(main_mod, "layout_path", lambda name: path)
-    main_mod.layout_mod.save(_layout("app", "beta"), path)
+    main_mod.layout_mod.save(one_window_layout("app", "beta"), path)
     typed = iter(["d 1.2", "s"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(typed))
 
-    main_mod.cmd_edit(_args())
+    main_mod.cmd_edit(cli_args())
 
     [line] = _lines(log.read_text(encoding="utf-8"))
     assert r"layout default lost 1 (claude c:\repos\beta) [editor]" in line

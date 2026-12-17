@@ -7,26 +7,15 @@ timeout look like a success and hid exactly the bug these tests now pin.
 """
 from __future__ import annotations
 
-import types
-
 import pytest
 
+from conftest import cli_args
 import reloaded.__main__ as main_mod
 from reloaded.paths import norm
 
-REPOS = r"C:\repos"
 CWD_A = r"C:\repos\app-a"
 CWD_B = r"C:\repos\app-b"
 OLD_PID_A, OLD_PID_B = 111, 222
-
-
-def _args(**kw):
-    defaults = {
-        "layout": "default", "repos_root": REPOS, "unattended": False,
-        "dry_run": False, "repos": [],
-    }
-    defaults.update(kw)
-    return types.SimpleNamespace(**defaults)
 
 
 class _Item:
@@ -131,7 +120,7 @@ def world(monkeypatch, tmp_path):
 
 
 def test_a_named_repo_is_armed_and_comes_back(world, capsys):
-    rc = main_mod.cmd_restart(_args(repos=["app-a"]))
+    rc = main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
     assert rc == 0, capsys.readouterr().out
     assert world["armed"] == [CWD_A]
@@ -141,7 +130,7 @@ def test_a_named_repo_is_armed_and_comes_back(world, capsys):
 def test_the_marker_really_exists_on_disk_when_armed(world):
     """Not `marker.exists() or something_else` — the earlier version of this
     assertion passed whenever teardown had run, marker or no marker."""
-    main_mod.cmd_restart(_args(repos=["app-a"]))
+    main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
     assert main_mod.restart_marker(CWD_A).exists()
 
@@ -152,7 +141,7 @@ def test_a_loop_with_its_own_marker_is_armed_there(world, monkeypatch, tmp_path)
     monkeypatch.setattr(main_mod, "shell_marker",
                         lambda pid: tmp_path / f"shell-{pid}.marker")
 
-    main_mod.cmd_restart(_args(repos=["app-a"]))
+    main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
     assert (tmp_path / "shell-4242.marker").exists()
     assert not main_mod.restart_marker(CWD_A).exists()
@@ -169,26 +158,26 @@ def test_a_shell_marker_left_behind_does_not_block_reopening(world, monkeypatch,
                         lambda self, *a, **k: None)
     world["wont_relaunch"].add(CWD_A)
 
-    main_mod.cmd_restart(_args(repos=["app-a"]))
+    main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
     assert world["launched"] == [CWD_A]
 
 
 def test_a_targeted_restart_never_closes_windows(world):
-    main_mod.cmd_restart(_args(repos=["app-a"]))
+    main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
     assert world["down_kwargs"].get("close_emptied") is False
 
 
 def test_a_targeted_restart_selects_only_the_named_repo(world):
-    main_mod.cmd_restart(_args(repos=["app-a"]))
+    main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
     only = world["plan_kwargs"].get("only")
     assert [norm(c) for c in only] == [norm(CWD_A)]
 
 
 def test_a_targeted_restart_does_not_rewrite_the_saved_layout(world):
-    main_mod.cmd_restart(_args(repos=["app-a"]))
+    main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
     assert world["saved_layout"] is False
 
@@ -196,7 +185,7 @@ def test_a_targeted_restart_does_not_rewrite_the_saved_layout(world):
 def test_markers_are_armed_through_the_teardown_hook_not_up_front(world):
     """Armed up front, marker N has to survive every earlier target's exit
     wait. Through the hook it only has to survive its own."""
-    main_mod.cmd_restart(_args(repos=["app-a"]))
+    main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
     assert world["down_kwargs"].get("before_exit") is not None
 
@@ -210,7 +199,7 @@ def test_a_session_that_never_exited_is_not_called_restarted(world, capsys):
     happened."""
     world["wont_exit"] = {CWD_A}
 
-    rc = main_mod.cmd_restart(_args(repos=["app-a"]))
+    rc = main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
     out = capsys.readouterr().out
     assert "restarted in place" not in out, out
@@ -233,7 +222,7 @@ def test_a_session_that_never_exited_stays_armed(world):
     """
     world["wont_exit"] = {CWD_A}
 
-    main_mod.cmd_restart(_args(repos=["app-a"]))
+    main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
     assert main_mod.restart_marker(CWD_A).exists()
 
@@ -243,7 +232,7 @@ def test_a_still_armed_timeout_says_the_restart_is_pending(world, capsys):
     comes back minutes later looks like it restarted itself."""
     world["wont_exit"] = {CWD_A}
 
-    main_mod.cmd_restart(_args(repos=["app-a"]))
+    main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
     out = capsys.readouterr().out.lower()
     assert "still armed" in out or "will restart" in out
@@ -254,7 +243,7 @@ def test_a_session_that_never_exited_is_not_duplicated(world):
     one repo, both writing the same transcript."""
     world["wont_exit"] = {CWD_A}
 
-    main_mod.cmd_restart(_args(repos=["app-a"]))
+    main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
     assert world["launched"] == []
 
@@ -265,7 +254,7 @@ def test_a_session_that_never_exited_is_not_duplicated(world):
 def test_a_tab_that_closed_is_reopened(world, capsys):
     world["wont_relaunch"] = {CWD_A}
 
-    rc = main_mod.cmd_restart(_args(repos=["app-a"]))
+    rc = main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
     assert world["launched"] == [CWD_A]
     assert rc == 0, capsys.readouterr().out
@@ -282,7 +271,7 @@ def test_a_tab_that_closed_has_its_marker_disarmed(world):
     """
     world["wont_relaunch"] = {CWD_A}
 
-    main_mod.cmd_restart(_args(repos=["app-a"]))
+    main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
     assert not main_mod.restart_marker(CWD_A).exists()
 
@@ -290,7 +279,7 @@ def test_a_tab_that_closed_has_its_marker_disarmed(world):
 def test_the_fallback_says_so_rather_than_pretending(world, capsys):
     world["wont_relaunch"] = {CWD_A}
 
-    main_mod.cmd_restart(_args(repos=["app-a"]))
+    main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
     assert "reopening" in capsys.readouterr().out.lower()
 
@@ -299,7 +288,7 @@ def test_a_failed_fallback_launch_is_reported_as_a_failure(world, capsys):
     world["wont_relaunch"] = {CWD_A}
     world["launch_works"] = False
 
-    rc = main_mod.cmd_restart(_args(repos=["app-a"]))
+    rc = main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
     assert rc == 1
     assert "by hand" in capsys.readouterr().out
@@ -325,7 +314,7 @@ def test_a_tab_that_is_still_there_is_not_duplicated(world, capsys):
     import reloaded.teardown as teardown_mod
     object.__setattr__(main_mod.teardown_mod, "execute_down", execute_no_relaunch)
     try:
-        rc = main_mod.cmd_restart(_args(repos=["app-a"]))
+        rc = main_mod.cmd_restart(cli_args(repos=["app-a"]))
     finally:
         object.__setattr__(main_mod.teardown_mod, "execute_down",
                            teardown_mod.execute_down)
@@ -340,7 +329,7 @@ def test_a_tab_that_is_still_there_is_not_duplicated(world, capsys):
 
 
 def test_a_repo_that_is_not_running_is_refused_without_touching_anything(world, capsys):
-    rc = main_mod.cmd_restart(_args(repos=["app-b"]))
+    rc = main_mod.cmd_restart(cli_args(repos=["app-b"]))
 
     assert rc == 1
     assert world["down_kwargs"] == {}
@@ -354,7 +343,7 @@ def test_a_repo_with_no_visible_tab_is_refused_rather_than_half_done(world, caps
     world["pids"][norm(CWD_B)] = OLD_PID_B   # live...
     world["planned"] = [CWD_A]               # ...but no tab we can see
 
-    rc = main_mod.cmd_restart(_args(repos=["app-a", "app-b"]))
+    rc = main_mod.cmd_restart(cli_args(repos=["app-a", "app-b"]))
 
     assert rc == 1
     assert world["armed"] == [], "nothing may be armed on a refused batch"
@@ -368,14 +357,14 @@ def test_several_repos_all_restart(world, capsys):
     world["planned"] = [CWD_A, CWD_B]
     world["tab_counts"] = {1: 2}
 
-    rc = main_mod.cmd_restart(_args(repos=["app-a", "app-b"]))
+    rc = main_mod.cmd_restart(cli_args(repos=["app-a", "app-b"]))
 
     assert rc == 0, capsys.readouterr().out
     assert world["armed"] == [CWD_A, CWD_B]
 
 
 def test_dry_run_writes_no_marker_and_sends_nothing(world, capsys):
-    rc = main_mod.cmd_restart(_args(repos=["app-a"], dry_run=True))
+    rc = main_mod.cmd_restart(cli_args(repos=["app-a"], dry_run=True))
 
     assert rc == 0
     assert world["down_kwargs"] == {}

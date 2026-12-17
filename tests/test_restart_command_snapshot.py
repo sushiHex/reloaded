@@ -16,24 +16,15 @@ returns that process's command line, which then gets typed into a terminal.
 """
 from __future__ import annotations
 
-import types
-
 import pytest
 
+from conftest import cli_args
 import reloaded.__main__ as main_mod
 from reloaded.discover import HAND
 from reloaded.paths import norm
 
-REPOS = r"C:\repos"
 CWD = r"C:\repos\safe-codex"
 SAFE = "codex resume --last"
-
-
-def _args(**kw):
-    d = {"layout": "default", "repos_root": REPOS, "unattended": False,
-         "dry_run": False, "repos": []}
-    d.update(kw)
-    return types.SimpleNamespace(**d)
 
 
 class _Item:
@@ -106,7 +97,7 @@ def world(monkeypatch, tmp_path):
 
 
 def test_the_relaunch_uses_the_command_the_session_was_running(world):
-    main_mod.cmd_restart(_args(repos=["safe-codex"]))
+    main_mod.cmd_restart(cli_args(repos=["safe-codex"]))
 
     assert [s.command for s in world["typed"]] == [SAFE]
 
@@ -115,7 +106,7 @@ def test_teardown_is_told_this_is_a_codex_tab(world):
     """The map that picks the quit keystrokes. Without asserting it, a Codex
     tab handed Claude's `/exit` passes every other test in this file - the
     fake swallowed the argument and nothing downstream noticed."""
-    main_mod.cmd_restart(_args(repos=["safe-codex"]))
+    main_mod.cmd_restart(cli_args(repos=["safe-codex"]))
 
     assert world["kinds"] == {norm(CWD): "codex"}
 
@@ -123,7 +114,7 @@ def test_teardown_is_told_this_is_a_codex_tab(world):
 def test_no_command_line_is_read_off_a_dead_pid(world):
     """The pid is gone by the time the relaunch needs it. Asking anyway gets
     "" on a good day and a recycled process's command line on a bad one."""
-    main_mod.cmd_restart(_args(repos=["safe-codex"]))
+    main_mod.cmd_restart(cli_args(repos=["safe-codex"]))
 
     assert world["asked_dead"] == []
 
@@ -143,7 +134,7 @@ def test_the_bypass_flag_is_not_added_to_a_session_that_lacked_it(world):
     """
     import reloaded.deploy as deploy_mod
 
-    main_mod.cmd_restart(_args(repos=["safe-codex"]))
+    main_mod.cmd_restart(cli_args(repos=["safe-codex"]))
 
     assert world["typed"], "nothing was relaunched"
     s = world["typed"][0]

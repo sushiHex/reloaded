@@ -18,10 +18,9 @@ some repos, skips the rest without a word, and returns 0.
 """
 from __future__ import annotations
 
-import types
-
 import pytest
 
+from conftest import cli_args
 import reloaded.__main__ as main_mod
 from reloaded.paths import norm
 
@@ -39,13 +38,6 @@ def _plan(*cwds):
         targets=[main_mod.teardown_mod.Target(c.rsplit("\\", 1)[-1], c, 111,
                                               _Item())
                  for c in cwds])
-
-
-def _args(**kw):
-    d = {"layout": "default", "repos_root": r"C:\repos", "dry_run": False,
-         "force": False}
-    d.update(kw)
-    return types.SimpleNamespace(**d)
 
 
 @pytest.fixture
@@ -80,14 +72,14 @@ def desktop(monkeypatch):
 def test_a_shared_directory_is_refused(desktop):
     desktop["crowded"] = {norm(SHARED): ["claude", "codex"]}
 
-    assert main_mod.cmd_restart_one(_args(), [SHARED]) == 1
+    assert main_mod.cmd_restart_one(cli_args(), [SHARED]) == 1
     assert desktop["executed"] == 0, "it typed at a tab it could not aim at"
 
 
 def test_the_refusal_names_what_is_there(desktop, capsys):
     desktop["crowded"] = {norm(SHARED): ["claude", "codex"]}
 
-    main_mod.cmd_restart_one(_args(), [SHARED])
+    main_mod.cmd_restart_one(cli_args(), [SHARED])
 
     out = capsys.readouterr().out
     assert SHARED in out
@@ -99,7 +91,7 @@ def test_the_refusal_says_what_cannot_be_established(desktop, capsys):
     fact about the machine, and the way out is not guessable."""
     desktop["crowded"] = {norm(SHARED): ["claude", "codex"]}
 
-    main_mod.cmd_restart_one(_args(), [SHARED])
+    main_mod.cmd_restart_one(cli_args(), [SHARED])
 
     out = capsys.readouterr().out
     assert "which" in out
@@ -112,7 +104,7 @@ def test_two_of_the_same_kind_are_refused_too(desktop):
     rather than the problem."""
     desktop["crowded"] = {norm(SHARED): ["claude", "claude"]}
 
-    assert main_mod.cmd_restart_one(_args(), [SHARED]) == 1
+    assert main_mod.cmd_restart_one(cli_args(), [SHARED]) == 1
     assert desktop["executed"] == 0
 
 
@@ -121,7 +113,7 @@ def test_the_whole_batch_is_refused(desktop, capsys):
     `_no_tab_to_type_into` already refuses to do."""
     desktop["crowded"] = {norm(SHARED): ["claude", "codex"]}
 
-    assert main_mod.cmd_restart_one(_args(), [ALONE, SHARED]) == 1
+    assert main_mod.cmd_restart_one(cli_args(), [ALONE, SHARED]) == 1
     assert desktop["executed"] == 0
     assert "Nothing was restarted" in capsys.readouterr().out
 
@@ -129,7 +121,7 @@ def test_the_whole_batch_is_refused(desktop, capsys):
 def test_a_directory_of_its_own_restarts_normally(desktop):
     desktop["crowded"] = {norm(SHARED): ["claude", "codex"]}
 
-    main_mod.cmd_restart_one(_args(), [ALONE])
+    main_mod.cmd_restart_one(cli_args(), [ALONE])
 
     assert desktop["executed"] == 1
 
@@ -139,7 +131,7 @@ def test_crowding_elsewhere_is_not_this_restarts_problem(desktop):
     because one of them is would be refusing the command."""
     desktop["crowded"] = {norm(r"C:\repos\other"): ["claude", "codex"]}
 
-    main_mod.cmd_restart_one(_args(), [ALONE])
+    main_mod.cmd_restart_one(cli_args(), [ALONE])
 
     assert desktop["executed"] == 1
 
@@ -155,7 +147,7 @@ def test_two_directories_of_one_name_are_refused_for_that_reason(desktop, monkey
     monkeypatch.setattr(main_mod.discover_mod, "sweep",
                         lambda: ({norm(A_TWIN): 111, norm(B_TWIN): 222}, {}))
 
-    assert main_mod.cmd_restart_one(_args(), [A_TWIN]) == 1
+    assert main_mod.cmd_restart_one(cli_args(), [A_TWIN]) == 1
 
     out = capsys.readouterr().out
     assert desktop["executed"] == 0
@@ -167,7 +159,7 @@ def test_two_directories_of_one_name_are_refused_for_that_reason(desktop, monkey
 def test_the_check_costs_no_extra_walk_of_the_process_table(desktop):
     """`sweep()` exists because asking these two questions separately pays two
     process sweeps."""
-    main_mod.cmd_restart_one(_args(), [ALONE])
+    main_mod.cmd_restart_one(cli_args(), [ALONE])
 
     assert desktop["swept"] == 1
 

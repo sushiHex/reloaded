@@ -10,17 +10,11 @@ import types
 
 import pytest
 
+from conftest import cli_args
 import reloaded.__main__ as main_mod
 import reloaded.discover as discover_mod
 
 CWD = r"C:\repos\app"
-
-
-def _args(**kw):
-    d = {"layout": "default", "repos_root": r"C:\repos", "unattended": False,
-         "dry_run": False, "repos": [], "self_": True}
-    d.update(kw)
-    return types.SimpleNamespace(**d)
 
 
 @pytest.fixture
@@ -38,12 +32,12 @@ def session(monkeypatch):
 
 
 def test_it_hands_the_session_it_is_inside_to_relaunch(session):
-    assert main_mod.cmd_restart(_args()) == 0
+    assert main_mod.cmd_restart(cli_args(self_=True)) == 0
     assert session == [(111, CWD, "claude", False)]
 
 
 def test_the_dry_run_is_passed_through(session):
-    main_mod.cmd_restart(_args(dry_run=True))
+    main_mod.cmd_restart(cli_args(self_=True, dry_run=True))
 
     assert session[0][3] is True
 
@@ -51,7 +45,7 @@ def test_the_dry_run_is_passed_through(session):
 def test_outside_a_session_it_refuses_and_says_what_to_run(capsys, monkeypatch):
     monkeypatch.setattr(discover_mod, "owning_session", lambda: None)
 
-    assert main_mod.cmd_restart(_args()) == 1
+    assert main_mod.cmd_restart(cli_args(self_=True)) == 1
     assert "restart <repo>" in capsys.readouterr().out
 
 
@@ -62,14 +56,14 @@ def test_a_session_whose_directory_cannot_be_read_is_refused(monkeypatch, capsys
     monkeypatch.setattr(main_mod.relaunch_mod, "relaunch",
                         lambda *a, **k: pytest.fail("relaunched without a cwd"))
 
-    assert main_mod.cmd_restart(_args()) == 1
+    assert main_mod.cmd_restart(cli_args(self_=True)) == 1
 
 
 def test_naming_a_repo_alongside_self_is_refused(session, capsys):
     """`--self` is checked first, so naming both would restart the calling
     session and ignore what was named - a different restart than the one asked
     for, reported as success."""
-    assert main_mod.cmd_restart(_args(repos=["other-repo"])) == 1
+    assert main_mod.cmd_restart(cli_args(self_=True, repos=["other-repo"])) == 1
     assert session == []
     assert "cannot also take a repo name" in capsys.readouterr().out
 
@@ -81,7 +75,7 @@ def test_naming_a_repo_still_takes_the_normal_path(session, monkeypatch):
     monkeypatch.setattr(main_mod, "cmd_restart_one",
                         lambda args, repos: called.append(repos) or 0)
 
-    main_mod.cmd_restart(_args(self_=False, repos=["app"]))
+    main_mod.cmd_restart(cli_args(self_=False, repos=["app"]))
 
     assert called == [["app"]]
 
@@ -168,7 +162,7 @@ def test_a_shared_server_is_nobodys_session(monkeypatch, capsys):
                         lambda *a, **k: pytest.fail("relaunched the shared server"))
 
     assert discover_mod.owning_session() is None
-    assert main_mod.cmd_restart(_args()) == 1
+    assert main_mod.cmd_restart(cli_args(self_=True)) == 1
     assert "shared background server" in capsys.readouterr().out
 
 
