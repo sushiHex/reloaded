@@ -64,10 +64,43 @@ def test_a_button_that_cannot_be_invoked_reports_failure():
     assert tabs_mod.close_tab(_Item(_Button(raises=True))) is False
 
 
-def test_a_non_button_named_close_is_not_invoked():
+def test_a_label_is_never_invoked():
     """Matching on the name alone would fire whatever happened to be called
-    that - a label, a tooltip, a menu item."""
-    assert tabs_mod.close_tab(_Item(_Text("Close Tab"))) is False
+    that - a label, a tooltip, a menu item. The button beside it is not named
+    in English, so only the control type can pick it over the label."""
+    button = _Button("schließen")
+
+    assert tabs_mod.close_tab(_Item(_Text("Close Tab"), button)) is True
+    assert button._pattern.invoked == 1
+
+
+# ── the close button does not have to speak English ──────────────────────
+
+
+def test_a_localized_close_button_is_still_found():
+    """Windows Terminal localizes the name. The English match finds nothing on
+    a German install, and a hand-launched tab is left dead in the strip with
+    no warning at all."""
+    button = _Button("Registerkarte schließen")
+
+    assert tabs_mod.close_tab(_Item(button)) is True
+    assert button._pattern.invoked == 1
+
+
+def test_two_unnamed_buttons_are_refused():
+    """Guessing which of them closes a tab is not the kind of guess this
+    package makes."""
+    eins, zwei = _Button("eins"), _Button("zwei")
+
+    assert tabs_mod.close_tab(_Item(eins, zwei)) is False
+    assert eins._pattern.invoked == zwei._pattern.invoked == 0
+
+
+def test_the_named_one_wins_when_there_are_several():
+    new, close = _Button("New Tab"), _Button("Close Tab")
+
+    assert tabs_mod.close_tab(_Item(new, close)) is True
+    assert (new._pattern.invoked, close._pattern.invoked) == (0, 1)
 
 
 # ── its consumer ─────────────────────────────────────────────────────────

@@ -3,6 +3,9 @@
 Grouped because they share a shape rather than a module: every one is a place
 where this package answered a question from a stale or second-hand source when
 a first-hand one was in reach.
+
+The pass's close-button fix (a localized name) is pinned in test_tabs_close.py,
+beside the rest of close_tab's tests.
 """
 from __future__ import annotations
 
@@ -251,81 +254,3 @@ def test_the_layout_is_written_with_lf_line_endings(tmp_path):
 
     data = path.read_bytes()
     assert b"\n" in data and b"\r\n" not in data
-
-
-# ── the close button does not have to speak English ──────────────────────
-
-
-class _Button:
-    def __init__(self, name, invoked):
-        self.ControlTypeName = "ButtonControl"
-        self.Name = name
-        self._invoked = invoked
-
-    def GetInvokePattern(self):
-        button = self
-
-        class _P:
-            def Invoke(_self):
-                button._invoked.append(button.Name)
-
-        return _P()
-
-
-class _Label:
-    def __init__(self, name):
-        self.ControlTypeName = "TextControl"
-        self.Name = name
-
-
-class _TabWith:
-    def __init__(self, *children):
-        self._children = children
-
-    def GetChildren(self):
-        return list(self._children)
-
-
-def test_an_english_close_button_is_still_matched_by_name():
-    invoked = []
-
-    assert tabs_mod.close_tab(_TabWith(_Button("Close Tab", invoked))) is True
-    assert invoked == ["Close Tab"]
-
-
-def test_a_localized_close_button_is_still_found():
-    """Windows Terminal localizes the name. The English match finds nothing on
-    a German install, and a hand-launched tab is left dead in the strip with
-    no warning at all."""
-    invoked = []
-
-    assert tabs_mod.close_tab(
-        _TabWith(_Button("Registerkarte schließen", invoked))) is True
-    assert invoked == ["Registerkarte schließen"]
-
-
-def test_a_label_is_never_invoked():
-    """A tooltip reading "Close Tab" is not the button."""
-    invoked = []
-
-    assert tabs_mod.close_tab(
-        _TabWith(_Label("Close Tab"), _Button("schließen", invoked))) is True
-    assert invoked == ["schließen"]
-
-
-def test_two_unnamed_buttons_are_refused():
-    """Guessing which of them closes a tab is not the kind of guess this
-    package makes."""
-    invoked = []
-
-    assert tabs_mod.close_tab(
-        _TabWith(_Button("eins", invoked), _Button("zwei", invoked))) is False
-    assert invoked == []
-
-
-def test_the_named_one_wins_when_there_are_several():
-    invoked = []
-
-    assert tabs_mod.close_tab(
-        _TabWith(_Button("New Tab", invoked), _Button("Close Tab", invoked))) is True
-    assert invoked == ["Close Tab"]
