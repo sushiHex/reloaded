@@ -214,7 +214,7 @@ def test_execute_down_logs_when_the_resend_cannot_foreground(monkeypatch, teardo
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.1)
     monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.02)
     monkeypatch.setattr(teardown_mod, "EXIT_RETRY_AFTER_SECONDS", 0.05)
-    teardown_desktop()
+    desk = teardown_desktop()
     select_calls = []
 
     def fake_select(hwnd, item):
@@ -228,6 +228,7 @@ def test_execute_down_logs_when_the_resend_cannot_foreground(monkeypatch, teardo
     teardown_mod.execute_down([_one_target()], log=logs.append)
 
     assert any("resend" in line and "app-a" in line for line in logs)
+    assert desk.closed == [], "closed the window of a session that never exited"
 
 
 def test_execute_down_leaves_window_open_when_a_tab_times_out(monkeypatch, teardown_desktop):

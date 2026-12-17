@@ -29,6 +29,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from reloaded.layout import LAYOUT_VERSION, Layout, Monitor, Tab, Window  # noqa: E402
 
+# Every uiautomation attribute reached for during the current test.
+_TRIPS: list = []
+
+
 class _PoisonedUIAutomation:
     """Stands in for the real uiautomation package during tests.
 
@@ -43,10 +47,14 @@ class _PoisonedUIAutomation:
     unseen: the tab readers catch `Exception` and read a failure as "no tabs",
     so a test that reached for the real module could pass on that answer
     without anyone noticing. The fixture below fails any test that tripped.
+
+    The record is one list shared by every instance and emptied as each test
+    starts, so an instance some earlier test left a reference to still counts
+    against the test that trips it.
     """
 
     def __init__(self):
-        self.trips = []
+        self.trips = _TRIPS
 
     def __getattr__(self, name):
         self.trips.append(name)
@@ -103,8 +111,8 @@ def _no_real_desktop_effects(monkeypatch, request):
     A test that genuinely needs one of these substitutes its own - monkeypatch
     inside a test runs after this fixture, so it wins.
     """
-    poison = _PoisonedUIAutomation()
-    monkeypatch.setitem(sys.modules, "uiautomation", poison)
+    _TRIPS.clear()
+    monkeypatch.setitem(sys.modules, "uiautomation", _PoisonedUIAutomation())
 
     import reloaded.win32 as win32_mod
 
@@ -230,9 +238,9 @@ def _no_real_desktop_effects(monkeypatch, request):
     # A refusal raised inside production code can be swallowed there - the tab
     # readers turn any exception into "no tabs" - and the test then passes on
     # an answer it never chose. The record survives the swallowing.
-    if poison.trips and not request.node.get_closest_marker("trips_the_blast_door"):
+    if _TRIPS and not request.node.get_closest_marker("trips_the_blast_door"):
         pytest.fail(
-            f"the test reached the real uiautomation ({', '.join(poison.trips)}). "
+            f"the test reached the real uiautomation ({', '.join(_TRIPS)}). "
             "The refusal may have been caught and read as an answer - an "
             "unreadable tab strip reads as no tabs - so the test passed on "
             "something it did not set up. Stub what it reads: "

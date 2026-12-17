@@ -89,6 +89,7 @@ def test_an_argument_arrives_as_itself(batch, shell, arg):
     out = _slice(batch(shell), ARGS.index(arg))
 
     assert not any("INJECTED" in line for line in out), out
+    assert not any(line.startswith("ERROR: ") for line in out), out
     received = ["".join(map(chr, map(int, line[4:].split(","))))
                 for line in out if line.startswith("ARG:")]
     assert received == ["--resume", arg], out

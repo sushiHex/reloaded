@@ -274,16 +274,17 @@ def test_install_says_what_it_baked_in(monkeypatch, fake_startup, capsys):
 
 
 def test_bootstrap_command_needs_no_pythonpath_env_var():
-    """The package directory reaches sys.path from the command itself. Read
-    back by parsing the source rather than by substring, so an escaped form of
-    the path that Python would decode to something else cannot pass."""
+    """The package directory goes to the FRONT of sys.path from the command
+    itself - behind an installed copy, the launcher would run that instead.
+    Read back by parsing the source rather than by substring, so an escaped
+    form of the path that Python would decode to something else cannot pass."""
     import ast
 
     cmd = _bootstrap_command(r"C:\pkg", "default", ROOT, ["up", "--unattended"])
-    inserted = [ast.literal_eval(node.args[1]) for node in ast.walk(ast.parse(cmd))
-                if isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute) and node.func.attr == "insert"]
-    assert inserted == [r"C:\pkg"]
+    inserted = [tuple(ast.literal_eval(a) for a in node.args)
+                for node in ast.walk(ast.parse(cmd))
+                if isinstance(node, ast.Call) and ast.unparse(node.func) == "sys.path.insert"]
+    assert inserted == [(0, r"C:\pkg")]
     assert "from reloaded.__main__ import main" in cmd
 
 
