@@ -8,15 +8,13 @@ so total failure was silent where partial failure was deafening.
 from __future__ import annotations
 
 import datetime
-import types
 
 import pytest
 
-from conftest import make_layout, make_window
+from conftest import cli_args, make_layout, one_window_layout, stub_capture_world
 import reloaded.__main__ as main_mod
 import reloaded.paths as paths_mod
 import reloaded.refusal as refusal_mod
-from reloaded.layout import Tab
 
 T0 = datetime.datetime(2026, 10, 1, 9, 30, 0).timestamp()
 HOUR = 3600.0
@@ -187,30 +185,17 @@ def test_the_record_lives_in_the_redirected_state_dir(tmp_path, monkeypatch):
 # --- through cmd_capture -------------------------------------------------
 
 
-def _layout(*repos):
-    return make_layout([make_window(
-        [0, 0, 800, 600], [Tab(cwd=rf"C:\repos\{r}", title=r) for r in repos])])
-
-
 @pytest.fixture
 def capture(monkeypatch, tmp_path):
-    log = tmp_path / "reloaded.log"
-    state = {"live": _layout("app", "beta"), "running": {}}
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / f"{name}.json")
-    monkeypatch.setattr(main_mod, "log_path", lambda: log)
-    monkeypatch.setattr(main_mod.capture_mod, "capture_live",
-                        lambda *a, **k: state["live"])
-    monkeypatch.setattr(main_mod.discover_mod, "live_sessions",
-                        lambda: dict(state["running"]))
-    monkeypatch.setattr(main_mod.discover_mod, "title_to_cwd", lambda idx: {})
-    monkeypatch.setattr(main_mod.discover_mod, "transcript_index", lambda: {})
-    monkeypatch.setattr(main_mod.transcript_mod, "prune_torn_backups", lambda d: [])
-    monkeypatch.setattr(main_mod.discover_mod, "default_projects_dir", lambda: tmp_path)
+    state = {"live": one_window_layout("app", "beta"), "running": {}}
+    log = stub_capture_world(
+        monkeypatch, tmp_path, lambda *a, **k: state["live"],
+        layout_path=lambda name: tmp_path / f"{name}.json",
+        live_sessions=lambda: dict(state["running"]),
+    ).log
 
     def run(**kw):
-        args = {"layout": "default", "repos_root": r"C:\repos", "force": False}
-        args.update(kw)
-        main_mod.cmd_capture(types.SimpleNamespace(**args))
+        main_mod.cmd_capture(cli_args(**kw))
         return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
     state["run"] = run
@@ -221,7 +206,7 @@ def test_a_repeating_shrinkage_refusal_is_one_line(capture, monkeypatch):
     capture["run"]()
     monkeypatch.setattr(main_mod, "_capture_shrinkage",
                         lambda fresh, path, live: "1 running session(s) missing — beta")
-    capture["live"] = _layout("app")
+    capture["live"] = one_window_layout("app")
 
     for _ in range(4):
         written = capture["run"]()
@@ -233,7 +218,7 @@ def test_the_save_that_ends_it_is_recorded(capture, monkeypatch):
     capture["run"]()
     monkeypatch.setattr(main_mod, "_capture_shrinkage",
                         lambda fresh, path, live: "1 running session(s) missing — beta")
-    capture["live"] = _layout("app")
+    capture["live"] = one_window_layout("app")
     capture["run"]()
     capture["run"]()
     monkeypatch.setattr(main_mod, "_capture_shrinkage", lambda fresh, path, live: "")

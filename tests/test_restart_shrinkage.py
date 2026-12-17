@@ -14,22 +14,12 @@ one that could take it away.
 """
 from __future__ import annotations
 
-import types
-
 import pytest
 
-from conftest import make_layout, make_window
+from conftest import cli_args, make_layout, make_window
 import reloaded.__main__ as main_mod
 from reloaded.layout import Tab
 from reloaded.paths import norm
-
-
-def _args(**kw):
-    d = {"layout": "default", "repos_root": r"C:\repos", "unattended": False,
-         "dry_run": False, "repos": [], "self_": False, "force": False}
-    d.update(kw)
-    return types.SimpleNamespace(**d)
-
 
 @pytest.fixture
 def restart(monkeypatch, tmp_path):
@@ -65,7 +55,7 @@ def restart(monkeypatch, tmp_path):
 
 
 def test_a_restart_refuses_a_capture_that_lost_a_running_session(restart, capsys):
-    assert main_mod.cmd_restart(_args()) == 1
+    assert main_mod.cmd_restart(cli_args()) == 1
 
     out = capsys.readouterr().out
     assert "refusing to overwrite the layout" in out
@@ -76,7 +66,7 @@ def test_nothing_is_saved_exited_or_relaunched_on_a_refusal(restart, capsys):
     """The refusal has to land before the save, or it has already destroyed the
     thing it exists to protect — and before teardown, or the sessions are gone
     whatever the layout says."""
-    main_mod.cmd_restart(_args())
+    main_mod.cmd_restart(cli_args())
 
     assert restart["saved"] == []
     assert restart["exited"] is False
@@ -93,7 +83,7 @@ def test_the_refusal_says_what_proceeding_would_cost(restart, capsys):
     exited and then not relaunched. The dropped layout entry is certain, the
     exit is a race, and saying either alone would be wrong.
     """
-    main_mod.cmd_restart(_args())
+    main_mod.cmd_restart(cli_args())
 
     out = capsys.readouterr().out
     assert "dropped from the layout" in out
@@ -104,7 +94,7 @@ def test_the_refusal_names_the_door_that_is_not_force(restart, capsys):
     """`--force` here *is* the outcome the check exists to prevent. Naming it
     as the only way past would funnel the user straight into it, and there is a
     safe one: a named restart takes no capture at all."""
-    main_mod.cmd_restart(_args())
+    main_mod.cmd_restart(cli_args())
 
     out = capsys.readouterr().out
     assert "reloaded restart <repo>" in out
@@ -114,7 +104,7 @@ def test_the_refusal_names_the_door_that_is_not_force(restart, capsys):
 def test_force_proceeds(restart, capsys):
     """The escape `capture --force` already gives, at the site that needs it
     more."""
-    main_mod.cmd_restart(_args(force=True))
+    main_mod.cmd_restart(cli_args(force=True))
 
     assert restart["saved"], "a forced restart did not save its capture"
     assert restart["deployed"] is True
@@ -123,7 +113,7 @@ def test_force_proceeds(restart, capsys):
 def test_a_dry_run_says_the_real_run_would_refuse(restart, capsys):
     """A preview whose only job is to say what would happen must not omit the
     one thing that would."""
-    rc = main_mod.cmd_restart(_args(dry_run=True))
+    rc = main_mod.cmd_restart(cli_args(dry_run=True))
 
     out = capsys.readouterr().out
     assert "would refuse" in out
@@ -132,14 +122,14 @@ def test_a_dry_run_says_the_real_run_would_refuse(restart, capsys):
 
 
 def test_a_dry_run_still_says_it_changed_nothing(restart, capsys):
-    main_mod.cmd_restart(_args(dry_run=True))
+    main_mod.cmd_restart(cli_args(dry_run=True))
 
     assert "nothing captured, sent, closed, or relaunched" in capsys.readouterr().out
 
 
 def test_a_dry_run_leaves_no_trace_in_the_log(restart):
     """A dry run must leave nothing behind, and the log is something behind."""
-    main_mod.cmd_restart(_args(dry_run=True))
+    main_mod.cmd_restart(cli_args(dry_run=True))
 
     assert not restart["log"].exists() or restart["log"].read_text(encoding="utf-8") == ""
 
@@ -147,7 +137,7 @@ def test_a_dry_run_leaves_no_trace_in_the_log(restart):
 def test_a_real_refusal_is_recorded(restart):
     """Unattended it is the only trace: the reconcile has no console, and this
     is the outcome where the layout stops matching what is running."""
-    main_mod.cmd_restart(_args())
+    main_mod.cmd_restart(cli_args())
 
     assert "refused to overwrite the layout" in restart["log"].read_text(encoding="utf-8")
 
@@ -193,7 +183,7 @@ def test_a_window_that_read_as_empty_stops_the_restart(wired, monkeypatch, capsy
     monkeypatch.setattr(main_mod.discover_mod, "live_sessions",
                         lambda: {norm(r"C:\repos\app"): 1, norm(r"C:\repos\beta"): 2})
 
-    assert main_mod.cmd_restart(_args()) == 1
+    assert main_mod.cmd_restart(cli_args()) == 1
 
     assert wired["saved"] == []
     assert wired["exited"] is False
@@ -210,7 +200,7 @@ def test_a_session_closed_on_purpose_does_not_stop_the_restart(wired, monkeypatc
     monkeypatch.setattr(main_mod.discover_mod, "live_sessions",
                         lambda: {norm(r"C:\repos\app"): 1})
 
-    assert main_mod.cmd_restart(_args()) == 0
+    assert main_mod.cmd_restart(cli_args()) == 0
 
     assert wired["saved"], "a legitimate restart was refused"
     assert wired["exited"] is True
@@ -222,6 +212,6 @@ def test_a_named_restart_never_reaches_the_check(restart, monkeypatch):
     monkeypatch.setattr(main_mod, "cmd_restart_one",
                         lambda args, repos: called.append(repos) or 0)
 
-    assert main_mod.cmd_restart(_args(repos=["app"])) == 0
+    assert main_mod.cmd_restart(cli_args(repos=["app"])) == 0
     assert called == [["app"]]
     assert restart["saved"] == []

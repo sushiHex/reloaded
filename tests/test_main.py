@@ -1,18 +1,10 @@
 from __future__ import annotations
 
-import types
-
-from conftest import make_layout, make_window
+from conftest import cli_args, make_layout, make_window
 
 import reloaded.__main__ as main_mod
 from reloaded.layout import Tab
 from reloaded.tabs import UIAUnavailable
-
-
-def _args(**kw):
-    defaults = {"layout": "default", "repos_root": r"C:\repos", "unattended": False}
-    defaults.update(kw)
-    return types.SimpleNamespace(**defaults)
 
 
 def test_cmd_capture_reports_a_missing_uiautomation_instead_of_a_traceback(tmp_path, monkeypatch, capsys):
@@ -25,7 +17,7 @@ def test_cmd_capture_reports_a_missing_uiautomation_instead_of_a_traceback(tmp_p
         raise UIAUnavailable("uiautomation is not installed")
 
     monkeypatch.setattr(main_mod.capture_mod, "capture_live", raises)
-    rc = main_mod.cmd_capture(_args())
+    rc = main_mod.cmd_capture(cli_args())
     assert rc == 1
     out = capsys.readouterr().out
     assert "uiautomation is not installed" in out
@@ -39,7 +31,7 @@ def test_cmd_edit_reports_a_missing_uiautomation_instead_of_a_traceback(tmp_path
         raise UIAUnavailable("uiautomation is not installed")
 
     monkeypatch.setattr(main_mod.capture_mod, "capture_live", raises)
-    rc = main_mod.cmd_edit(_args())
+    rc = main_mod.cmd_edit(cli_args())
     assert rc == 1
     out = capsys.readouterr().out
     assert "pip install uiautomation" in out
@@ -50,7 +42,7 @@ def test_cmd_down_reports_a_missing_uiautomation_instead_of_a_traceback(monkeypa
         raise UIAUnavailable("uiautomation is not installed")
 
     monkeypatch.setattr(main_mod.teardown_mod, "plan_down", raises)
-    rc = main_mod.cmd_down(_args(dry_run=False))
+    rc = main_mod.cmd_down(cli_args(dry_run=False))
     assert rc == 1
     out = capsys.readouterr().out
     assert "pip install uiautomation" in out
@@ -58,7 +50,7 @@ def test_cmd_down_reports_a_missing_uiautomation_instead_of_a_traceback(monkeypa
 
 def test_cmd_down_reports_nothing_to_exit_when_no_live_tabs(monkeypatch, capsys):
     monkeypatch.setattr(main_mod.teardown_mod, "plan_down", lambda repos_root: [])
-    rc = main_mod.cmd_down(_args(dry_run=False))
+    rc = main_mod.cmd_down(cli_args(dry_run=False))
     assert rc == 0
     assert "nothing to exit" in capsys.readouterr().out.lower()
 
@@ -81,7 +73,7 @@ def test_cmd_down_dry_run_sends_nothing(monkeypatch, capsys):
 
     monkeypatch.setattr(main_mod.teardown_mod, "execute_down", must_not_run)
 
-    rc = main_mod.cmd_down(_args(dry_run=True))
+    rc = main_mod.cmd_down(cli_args(dry_run=True))
     assert rc == 0
     out = capsys.readouterr().out
     assert "Dry run" in out
@@ -92,7 +84,7 @@ def test_cmd_down_warns_when_logon_launcher_installed(monkeypatch, capsys):
     monkeypatch.setattr(main_mod.teardown_mod, "plan_down", lambda repos_root: [_fake_plan()])
     monkeypatch.setattr(main_mod.tasks_mod, "logon_launcher_installed", lambda: True)
 
-    main_mod.cmd_down(_args(dry_run=True))
+    main_mod.cmd_down(cli_args(dry_run=True))
 
     out = capsys.readouterr().out
     assert "logon" in out.lower()
@@ -113,7 +105,7 @@ def test_cmd_down_executes_and_summarizes_results(monkeypatch, capsys):
         },
     )
 
-    rc = main_mod.cmd_down(_args(dry_run=False))
+    rc = main_mod.cmd_down(cli_args(dry_run=False))
     assert rc == 0
     out = capsys.readouterr().out
     assert "Exited 1 session" in out
@@ -134,7 +126,7 @@ def test_cmd_down_nonzero_exit_when_a_session_times_out(monkeypatch, capsys):
         },
     )
 
-    rc = main_mod.cmd_down(_args(dry_run=False))
+    rc = main_mod.cmd_down(cli_args(dry_run=False))
     assert rc == 1
     out = capsys.readouterr().out
     assert "did not exit in time" in out
@@ -168,7 +160,7 @@ def test_capture_layout_passes_its_own_discovery_snapshot_into_capture_live(tmp_
 
     monkeypatch.setattr(main_mod.capture_mod, "capture_live", fake_capture_live)
 
-    lo, path, live, title_map = main_mod._capture_layout(_args())
+    lo, path, live, title_map = main_mod._capture_layout(cli_args())
 
     assert captured["live"] is sentinel_live
     assert captured["title_map"] is sentinel_title_map
@@ -183,7 +175,7 @@ def test_cmd_restart_reports_a_missing_uiautomation_instead_of_a_traceback(tmp_p
         raise UIAUnavailable("uiautomation is not installed")
 
     monkeypatch.setattr(main_mod.capture_mod, "capture_live", raises)
-    rc = main_mod.cmd_restart(_args(dry_run=False))
+    rc = main_mod.cmd_restart(cli_args(dry_run=False))
     assert rc == 1
     out = capsys.readouterr().out
     assert "pip install uiautomation" in out
@@ -193,7 +185,7 @@ def test_cmd_restart_reports_nothing_to_restart_when_no_live_tabs(tmp_path, monk
     monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "default.json")
     monkeypatch.setattr(main_mod.capture_mod, "capture_live", lambda *a, **k: make_layout([]))
 
-    rc = main_mod.cmd_restart(_args(dry_run=False))
+    rc = main_mod.cmd_restart(cli_args(dry_run=False))
     assert rc == 1
     assert "nothing to restart" in capsys.readouterr().out.lower()
 
@@ -209,7 +201,7 @@ def test_cmd_restart_dry_run_captures_nothing_and_sends_nothing(tmp_path, monkey
     monkeypatch.setattr(main_mod.teardown_mod, "plan_down", must_not_run)
     monkeypatch.setattr(main_mod, "_deploy_layout", must_not_run)
 
-    rc = main_mod.cmd_restart(_args(dry_run=True))
+    rc = main_mod.cmd_restart(cli_args(dry_run=True))
     assert rc == 0
     out = capsys.readouterr().out
     assert "app-a" in out
@@ -234,7 +226,7 @@ def test_cmd_restart_saves_the_fresh_capture_before_exiting(tmp_path, monkeypatc
     )
     monkeypatch.setattr(main_mod, "_deploy_layout", lambda layout, args: order.append("deploy") or 0)
 
-    rc = main_mod.cmd_restart(_args(dry_run=False))
+    rc = main_mod.cmd_restart(cli_args(dry_run=False))
     assert rc == 0
     assert order[0] == ("save", lo)
     assert order[1] == "plan_down"
@@ -263,7 +255,7 @@ def test_cmd_restart_relaunches_from_the_captured_layout_even_if_a_session_times
         main_mod, "_deploy_layout", lambda layout, args: deployed.append(layout) or 0
     )
 
-    rc = main_mod.cmd_restart(_args(dry_run=False))
+    rc = main_mod.cmd_restart(cli_args(dry_run=False))
     assert rc == 1  # nonzero because of the timeout, even though deploy itself "succeeded"
     assert len(deployed) == 1
     out = capsys.readouterr().out
@@ -280,7 +272,7 @@ def test_cmd_restart_reports_teardown_uiautomation_failure(tmp_path, monkeypatch
 
     monkeypatch.setattr(main_mod.teardown_mod, "plan_down", raises)
 
-    rc = main_mod.cmd_restart(_args(dry_run=False))
+    rc = main_mod.cmd_restart(cli_args(dry_run=False))
     assert rc == 1
     assert "pip install uiautomation" in capsys.readouterr().out
 

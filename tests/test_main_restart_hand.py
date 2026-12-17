@@ -10,24 +10,15 @@ which upgrades the tab: from then on it behaves like a reloaded-launched one.
 """
 from __future__ import annotations
 
-import types
-
 import pytest
 
+from conftest import cli_args
 import reloaded.__main__ as main_mod
 from reloaded.discover import HAND, RELOADED
 from reloaded.paths import norm
 
-REPOS = r"C:\repos"
 CWD_H = r"C:\repos\by-hand"
 CWD_R = r"C:\repos\by-reloaded"
-
-
-def _args(**kw):
-    d = {"layout": "default", "repos_root": REPOS, "unattended": False,
-         "dry_run": False, "repos": []}
-    d.update(kw)
-    return types.SimpleNamespace(**d)
 
 
 class _Item:
@@ -106,7 +97,7 @@ def world(monkeypatch, tmp_path):
 
 
 def test_a_hand_launched_session_is_relaunched_by_typing(world, capsys):
-    rc = main_mod.cmd_restart(_args(repos=["by-hand"]))
+    rc = main_mod.cmd_restart(cli_args(repos=["by-hand"]))
 
     assert world["typed"] == [CWD_H], capsys.readouterr().out
     assert rc == 0
@@ -116,7 +107,7 @@ def test_a_hand_launched_session_is_never_armed(world):
     """Its shell has no loop, so a marker would sit on disk unread - and then
     be inherited by the upgraded launcher this restart installs, firing on the
     user's next /exit."""
-    main_mod.cmd_restart(_args(repos=["by-hand"]))
+    main_mod.cmd_restart(cli_args(repos=["by-hand"]))
 
     assert not main_mod.restart_marker(CWD_H).exists()
 
@@ -124,20 +115,20 @@ def test_a_hand_launched_session_is_never_armed(world):
 def test_a_hand_launched_session_is_not_sent_to_the_new_tab_fallback(world):
     """Its tab never closed. Opening another would leave two tabs for one repo,
     one of them a dead prompt."""
-    main_mod.cmd_restart(_args(repos=["by-hand"]))
+    main_mod.cmd_restart(cli_args(repos=["by-hand"]))
 
     assert world["launched"] == []
 
 
 def test_a_reloaded_session_still_uses_the_marker(world):
-    main_mod.cmd_restart(_args(repos=["by-reloaded"]))
+    main_mod.cmd_restart(cli_args(repos=["by-reloaded"]))
 
     assert world["typed"] == [], "a reloaded tab relaunches itself"
     assert world["launched"] == []
 
 
 def test_a_mixed_batch_handles_each_by_its_own_kind(world, capsys):
-    rc = main_mod.cmd_restart(_args(repos=["by-hand", "by-reloaded"]))
+    rc = main_mod.cmd_restart(cli_args(repos=["by-hand", "by-reloaded"]))
 
     assert rc == 0, capsys.readouterr().out
     assert world["typed"] == [CWD_H]
@@ -146,7 +137,7 @@ def test_a_mixed_batch_handles_each_by_its_own_kind(world, capsys):
 def test_the_output_says_the_tab_was_upgraded(world, capsys):
     """The tab's behaviour changes permanently - it runs the reloaded loop
     from now on. That is worth one line rather than a silent change."""
-    main_mod.cmd_restart(_args(repos=["by-hand"]))
+    main_mod.cmd_restart(cli_args(repos=["by-hand"]))
 
     out = capsys.readouterr().out.lower()
     assert "hand" in out or "upgrad" in out
@@ -156,7 +147,7 @@ def test_the_dry_run_warns_that_a_hand_launched_tab_gets_changed(world, capsys):
     """Restarting a hand-launched session rewrites what its tab runs, for good
     - it runs the reloaded loop from then on. A preview that reads the same
     for both kinds hides the one consequence worth previewing."""
-    main_mod.cmd_restart(_args(repos=["by-hand"], dry_run=True))
+    main_mod.cmd_restart(cli_args(repos=["by-hand"], dry_run=True))
 
     out = capsys.readouterr().out.lower()
     assert "hand" in out
@@ -164,7 +155,7 @@ def test_the_dry_run_warns_that_a_hand_launched_tab_gets_changed(world, capsys):
 
 
 def test_the_dry_run_does_not_warn_about_a_reloaded_tab(world, capsys):
-    main_mod.cmd_restart(_args(repos=["by-reloaded"], dry_run=True))
+    main_mod.cmd_restart(cli_args(repos=["by-reloaded"], dry_run=True))
 
     assert "upgrad" not in capsys.readouterr().out.lower()
 
@@ -185,7 +176,7 @@ def test_a_hand_launched_timeout_does_not_claim_a_restart_is_armed(world, capsys
     monkey = main_mod.teardown_mod.execute_down
     main_mod.teardown_mod.execute_down = execute_timeout
     try:
-        main_mod.cmd_restart(_args(repos=["by-hand"]))
+        main_mod.cmd_restart(cli_args(repos=["by-hand"]))
     finally:
         main_mod.teardown_mod.execute_down = monkey
 
@@ -200,7 +191,7 @@ def test_a_relaunch_that_will_not_type_is_reported(world, capsys):
     import reloaded.__main__ as m
     m._type_relaunch = lambda s: False
 
-    rc = main_mod.cmd_restart(_args(repos=["by-hand"]))
+    rc = main_mod.cmd_restart(cli_args(repos=["by-hand"]))
 
     assert rc == 1
     assert "by hand" in capsys.readouterr().out.lower()

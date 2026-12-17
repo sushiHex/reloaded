@@ -17,6 +17,7 @@ import types
 
 import pytest
 
+from conftest import cli_args
 import reloaded.__main__ as main_mod
 
 
@@ -28,12 +29,8 @@ def logged(monkeypatch):
     return lines
 
 
-def _args(unattended):
-    return types.SimpleNamespace(unattended=unattended)
-
-
 def test_an_unattended_run_logs_instead_of_printing(logged, capsys):
-    say = main_mod._reporter(_args(True))
+    say = main_mod._reporter(cli_args(unattended=True))
 
     say("something happened")
 
@@ -42,7 +39,7 @@ def test_an_unattended_run_logs_instead_of_printing(logged, capsys):
 
 
 def test_an_interactive_run_prints_instead_of_logging(logged, capsys):
-    say = main_mod._reporter(_args(False))
+    say = main_mod._reporter(cli_args(unattended=False))
 
     say("something happened")
 
@@ -52,10 +49,10 @@ def test_an_interactive_run_prints_instead_of_logging(logged, capsys):
 
 def test_a_separating_line_is_a_console_thing_only(logged, capsys):
     """A timestamped empty line is litter in a log file."""
-    main_mod._reporter(_args(True))("headline", blank=True)
+    main_mod._reporter(cli_args(unattended=True))("headline", blank=True)
     assert logged == ["headline"]
 
-    main_mod._reporter(_args(False))("headline", blank=True)
+    main_mod._reporter(cli_args(unattended=False))("headline", blank=True)
     assert capsys.readouterr().out == "\nheadline\n"
 
 

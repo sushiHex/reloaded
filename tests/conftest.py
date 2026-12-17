@@ -21,12 +21,13 @@ import os
 import pathlib
 import subprocess
 import sys
+import types
 
 import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from reloaded.layout import LAYOUT_VERSION, Layout, Monitor, Window  # noqa: E402
+from reloaded.layout import LAYOUT_VERSION, Layout, Monitor, Tab, Window  # noqa: E402
 
 class _PoisonedUIAutomation:
     """Stands in for the real uiautomation package during tests.
@@ -238,3 +239,72 @@ def make_layout(windows, monitors=None, saved_ts="t") -> Layout:
         monitors=list(MONITORS if monitors is None else monitors),
         windows=windows,
     )
+
+
+def one_window_layout(*repos) -> Layout:
+    """One 800x600 window holding a tab per repo name, each at C:\\repos\\<name>."""
+    return make_layout([make_window(
+        [0, 0, 800, 600], [Tab(cwd=rf"C:\repos\{r}", title=r) for r in repos])])
+
+
+def cli_args(**kw) -> types.SimpleNamespace:
+    """The parsed arguments a `cmd_*` function receives, defaulted the way the
+    commands under test expect. A test that needs a different value passes it."""
+    d = {"layout": "default", "repos_root": r"C:\repos", "unattended": False,
+         "force": False, "dry_run": False, "repos": [], "self_": False}
+    d.update(kw)
+    return types.SimpleNamespace(**d)
+
+
+def staggered_plan(n):
+    """One planned window of `n` tabs at C:\\repos\\r<i>, staggered as `execute`
+    staggers them."""
+    import reloaded.deploy as deploy_mod
+
+    tabs = [Tab(cwd=rf"C:\repos\r{i}", title=f"r{i}") for i in range(n)]
+    return [deploy_mod.PlanEntry(
+        id="w1", state="normal", rect=[0, 0, 800, 600], tabs=tabs, skipped=[],
+        missing=[],
+        delays=[i * deploy_mod.STAGGER_SECONDS for i in range(n)],
+        argv=["wt"],
+    )]
+
+
+def spawned(plan):
+    """Results for a plan whose windows all came up at once. The offset only
+    matters when windows are spawned slowly; the tests using this are about the
+    other half of the condition."""
+    import reloaded.deploy as deploy_mod
+
+    return [deploy_mod.LaunchResult(window_id=e.id, hwnd=1, placed=True,
+                                    spawned_at=0.0) for e in plan]
+
+
+def stub_capture_world(monkeypatch, tmp_path, capture_live, **overrides):
+    """Replace everything `cmd_capture` reads besides the tab scan itself.
+
+    `capture_live` stands in for the scan. The rest default to an empty machine:
+    no live sessions, no transcripts, the layout at tmp_path/default.json and
+    the log at tmp_path/reloaded.log. Pass any of them by name to override it.
+    Returns the layout and log paths.
+    """
+    import reloaded.__main__ as main_mod
+
+    path = tmp_path / "default.json"
+    log = tmp_path / "reloaded.log"
+    stubs = {
+        "layout_path": (main_mod, lambda name: path),
+        "log_path": (main_mod, lambda: log),
+        "capture_live": (main_mod.capture_mod, capture_live),
+        "live_sessions": (main_mod.discover_mod, lambda: {}),
+        "title_to_cwd": (main_mod.discover_mod, lambda idx: {}),
+        "transcript_index": (main_mod.discover_mod, lambda: {}),
+        "prune_torn_backups": (main_mod.transcript_mod, lambda d: []),
+        "default_projects_dir": (main_mod.discover_mod, lambda: tmp_path),
+    }
+    unknown = set(overrides) - set(stubs)
+    if unknown:
+        raise TypeError(f"stub_capture_world has no stub named {sorted(unknown)}")
+    for name, (module, stub) in stubs.items():
+        monkeypatch.setattr(module, name, overrides.get(name, stub))
+    return types.SimpleNamespace(path=path, log=log)
