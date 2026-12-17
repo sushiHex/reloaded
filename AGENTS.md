@@ -26,7 +26,7 @@ Use four-space indentation, snake_case functions/modules, PascalCase classes, an
 
 ## Testing Guidelines
 
-Name files `test_*.py` and functions `test_<behavior>`. Use `tmp_path` for filesystem state and `monkeypatch` for OS boundaries. Preserve the autouse desktop guards in `tests/conftest.py`; substitute deliberate fakes for keystrokes, window mutations, and terminal/agent spawning. Add regression tests for behavior changes and serialization round trips when changing layout fields. No numerical coverage threshold is configured.
+Name files `test_*.py` and functions `test_<behavior>`. Use `tmp_path` for filesystem state and `monkeypatch` for OS boundaries. Preserve the autouse desktop guards in `tests/conftest.py`; substitute deliberate fakes for keystrokes, window mutations, and terminal/agent spawning. Any test that touches the poisoned `uiautomation` fails, even where production code swallows the error, unless it is marked `trips_the_blast_door`. Add regression tests for behavior changes and serialization round trips when changing layout fields. No numerical coverage threshold is configured.
 
 ## Commit & Pull Request Guidelines
 
