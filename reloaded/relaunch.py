@@ -464,20 +464,28 @@ def _end(session) -> None:
     that runs the real interpreter as its child, so the pid Popen returns is
     not the process doing the work. Sparing only that pid once killed the
     helper on every live run.
+
+    Every line is read from one process table: psutil's parents() takes a
+    snapshot of the machine per hop, and a session with 53 descendants took
+    9.2s (measured) before anything was ended. Taken first, so this process's
+    own line is read before the children are, and a child the table does not
+    hold - one started since, or gone - has no line to judge it by and is
+    spared, as one whose parents() failed always was.
     """
-    ps = discover_mod._ps()
+    table = win32_mod.process_table()
     ours = set()
-    p = ps.Process(os.getpid())
-    while p is not None and p.pid != session.pid:
-        ours.add(p.pid)
-        p = p.parent()
+    for pid in (os.getpid(), *discover_mod._ancestry(os.getpid(), table)):
+        if pid == session.pid:
+            break
+        ours.add(pid)
     try:
         children = session.children(recursive=True)
     except Exception:
         children = []
     for child in children:
         try:
-            if not ({child.pid} | {a.pid for a in child.parents()}) & ours:
+            if (child.pid in table and not
+                    {child.pid, *discover_mod._ancestry(child.pid, table)} & ours):
                 child.terminate()
         except Exception:
             pass
@@ -626,15 +634,20 @@ def _stop_replay(shell_pid: int, shell_created: float, kind: str) -> bool:
 
 
 def _wait_until_outside(session_pid: int, seconds: float) -> bool:
-    """Whether, within `seconds`, no ancestor of this process is the session."""
-    ps = discover_mod._ps()
+    """Whether, within `seconds`, no ancestor of this process is the session.
+    One process table a poll, not psutil's one per hop.
+
+    A table that could not be read, or that does not hold this process, says
+    nothing, and is asked again: read as "outside", it would have the session
+    quit while it could still take this process down with it."""
     deadline = time.time() + seconds
     while True:
         try:
-            line = {p.pid for p in ps.Process(os.getpid()).parents()}
+            table = win32_mod.process_table()
         except Exception:
-            line = set()
-        if session_pid not in line:
+            table = {}
+        if (os.getpid() in table
+                and session_pid not in discover_mod._ancestry(os.getpid(), table)):
             return True
         if time.time() > deadline:
             return False

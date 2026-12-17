@@ -33,7 +33,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from reloaded import agents, discover, tabs, win32  # noqa: E402
+from reloaded import agents, discover, layout, tabs, win32  # noqa: E402
 from reloaded.paths import layout_path, norm, tab_title  # noqa: E402
 
 HOME = pathlib.Path.home()
@@ -60,9 +60,12 @@ def _build_fakes() -> pathlib.Path:
         sys.exit(f"{FAKES} has a space in it; the fakes cannot be launched from there")
     FAKES.mkdir(parents=True, exist_ok=True)
     source = pathlib.Path(__file__).with_name("fake_agent.cs")
-    for agent in agents.AGENTS.values():
-        subprocess.run([str(csc), "/nologo", f"/out:{FAKES / agent.process}", str(source)],
-                       check=True)
+    # One build, copied per kind: the fake reads its kind off its own image
+    # name, so the copies differ only in that.
+    first, *rest = (FAKES / agent.process for agent in agents.AGENTS.values())
+    subprocess.run([str(csc), "/nologo", f"/out:{first}", str(source)], check=True)
+    for exe in rest:
+        shutil.copy2(first, exe)
     return FAKES
 
 
@@ -96,18 +99,16 @@ def setup(*specs: str) -> None:
         # keeps a command's program as written.
         command = (" ".join([str(fakes / agent.process)] + agent.launch.split()[1:])
                    if fakes else "")
-        tabs_.append({"cwd": str(repo), "title": tab_title(str(repo)),
-                      "low_confidence": False, "pinned": True,
-                      "agent": agent.kind, "command": command})
-        print(f"  {tabs_[-1]['agent']:6} {repo}")
+        tabs_.append(layout.Tab(cwd=str(repo), title=tab_title(str(repo)),
+                                pinned=True, agent=agent.kind, command=command))
+        print(f"  {agent.kind:6} {repo}")
     monitor = win32.list_monitors()[0]
-    layout_path("smoke").write_text(json.dumps({
-        "version": 1, "saved_ts": "2026-01-01T00:00:00Z",
-        "monitors": [{"device": monitor.device, "primary": monitor.primary,
-                      "work": list(monitor.work), "dpi": monitor.dpi}],
-        "windows": [{"monitor": monitor.device, "rect": [200, 200, 1400, 1000],
-                     "state": "normal", "dpi": monitor.dpi, "tabs": tabs_}],
-    }, indent=2), encoding="utf-8")
+    layout.save(layout.Layout(
+        version=layout.LAYOUT_VERSION, saved_ts="2026-01-01T00:00:00Z",
+        monitors=[monitor],
+        windows=[layout.Window(monitor=monitor.device, rect=[200, 200, 1400, 1000],
+                               state="normal", dpi=monitor.dpi, tabs=tabs_)],
+    ), layout_path("smoke"))
     print("`up` opens a window that takes keyboard focus: whoever uses this "
           "desktop should step away first, or their typing lands in the tabs.")
 
@@ -173,8 +174,9 @@ def keys(repo: str, *presses: str) -> None:
 
 
 def end() -> None:
-    """Stop every smoke agent with its process tree. Its tab's own loop then
-    closes the tab, and a window left with no tabs closes with it."""
+    """Stop every smoke agent with its process tree. Its tab stays, at the
+    loop's prompt (deploy.ended_prompt), as any tab does when its session
+    ends."""
     import psutil
 
     for s in _sessions():
@@ -189,7 +191,9 @@ def end() -> None:
 
 def _real_tabs(path: pathlib.Path) -> list:
     """Each window's tabs, in order, without the smoke ones - and without
-    the window order, which the smoke window can shift."""
+    the window order, which the smoke window can shift. Raw, not through
+    layout.load: a field it would default reads as a change here, and a
+    change is what keeps the backup from being copied over the layout."""
     lo = json.loads(path.read_text(encoding="utf-8"))
     windows = [tuple((norm(t["cwd"]), t.get("agent"), t.get("command"))
                      for t in w["tabs"] if not _is_smoke(t["cwd"]))

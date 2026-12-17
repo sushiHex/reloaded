@@ -323,7 +323,7 @@ def test_a_typed_command_is_restarted_by_a_marker(run_launcher, tmp_path, monkey
     tab still open. The stub stands in for an agent typed at the prompt that
     `restart` then asks to quit: it files the shell's own marker on its first
     run, and the loop brings it back."""
-    monkeypatch.setattr(deploy_mod, "restart_marker_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: tmp_path)
     tally = tmp_path / "runs.txt"
     (tmp_path / "typed.ps1").write_text(
         f"Add-Content -LiteralPath '{tally}' 'typed'\n"
@@ -342,7 +342,7 @@ def test_a_typed_command_is_restarted_by_a_marker(run_launcher, tmp_path, monkey
 def test_a_restart_marker_does_not_outrank_down_s_stop(run_launcher, tmp_path, monkeypatch):
     """Found by review: a `restart` that timed out leaves its marker armed,
     and a `down` right after would have had the session restarted under it."""
-    monkeypatch.setattr(deploy_mod, "restart_marker_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: tmp_path)
     tally = tmp_path / "runs.txt"
     (tmp_path / "claude.cmd").unlink()
     (tmp_path / "claude.ps1").write_text(
@@ -361,7 +361,7 @@ def test_a_state_path_spelling_the_loop_still_parses(run_launcher, tmp_path, mon
     which a home directory can spell."""
     odd = tmp_path / "while ($true)"
     odd.mkdir()
-    monkeypatch.setattr(deploy_mod, "restart_marker_dir", lambda: odd)
+    monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: odd)
 
     runs, _m, proc = run_launcher(after="; 'AFTER'")
 
@@ -386,7 +386,7 @@ def test_down_s_stop_file_closes_the_tab(run_launcher, tmp_path, monkeypatch):
     and the tab closes as tabs always did - an Enter cannot start the session
     again under the teardown that is closing it. A PowerShell stub runs in
     the loop's own process, so its `$PID` is the loop shell's."""
-    monkeypatch.setattr(deploy_mod, "restart_marker_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: tmp_path)
     tally = tmp_path / "runs.txt"
     (tmp_path / "claude.cmd").unlink()
     (tmp_path / "claude.ps1").write_text(
@@ -403,7 +403,7 @@ def test_down_s_stop_file_closes_the_tab(run_launcher, tmp_path, monkeypatch):
 
 def test_an_old_stop_file_is_not_obeyed(run_launcher, tmp_path, monkeypatch):
     """A holdout `down` gave up on keeps its tab when the user quits it later."""
-    monkeypatch.setattr(deploy_mod, "restart_marker_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: tmp_path)
     (tmp_path / "claude.cmd").unlink()
     (tmp_path / "claude.ps1").write_text(
         f"$s = '{tmp_path}\\shell-' + $PID + '.stop'; Set-Content -LiteralPath $s 'stop'; "
@@ -457,7 +457,7 @@ def test_a_shells_own_marker_is_taken_before_the_directorys(run_launcher, tmp_pa
     command. The shell's own marker has one reader. A PowerShell stub runs in
     the loop's own process, so its `$PID` is the loop shell's: it files a
     request addressed to that shell, beside a directory request, and exits."""
-    monkeypatch.setattr(deploy_mod, "restart_marker_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: tmp_path)
     tally = tmp_path / "runs.txt"
     (tmp_path / "claude.cmd").unlink()
     (tmp_path / "claude.ps1").write_text(

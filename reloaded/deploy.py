@@ -16,8 +16,8 @@ from . import tabs as tabs_mod
 from . import win32
 from .discover import TranscriptInfo
 from .layout import Layout, Monitor, Tab, clamp_rect, session_key, window_id
-from .paths import (norm, parked_record, restart_marker, restart_marker_dir, restore_marker,
-                    tab_title)
+from .paths import (norm, parked_record, restart_marker, restore_marker, shell_marker,
+                    shell_stop, tab_title)
 from .transcript import SIZE_WARN_BYTES, human_size
 
 STAGGER_SECONDS = 4
@@ -145,7 +145,7 @@ def updated_test(binary: str) -> str:
 PARK_KEY = "P"
 
 
-def ended_prompt(name: str, binary: str, cwd: str = "", kind: str = "") -> str:
+def ended_prompt(name: str, binary: str, cwd: str, kind: str) -> str:
     """What a tab does once its session ends with no restart asked for: it
     stays, and a bare Enter starts the session again.
 
@@ -223,8 +223,9 @@ def nothing_to_resume(folder: str) -> str:
     was worked in has a conversation to show for it.
     """
     return (f"$LASTEXITCODE -eq 1 -and "
+            # The first file answers it: stop listing there, however many.
             f"-not (Get-ChildItem -LiteralPath '{pwsh.escape(folder)}' -Filter *.jsonl "
-            f"-ErrorAction SilentlyContinue)")
+            f"-ErrorAction SilentlyContinue | Select-Object -First 1)")
 
 # How long a restart marker stays good for. `restart` writes one, then has at
 # most teardown.EXIT_TIMEOUT_SECONDS to get the session to end, so anything
@@ -235,9 +236,18 @@ def nothing_to_resume(folder: str) -> str:
 RESTART_MARKER_TTL_SECONDS = 120
 
 
-def restart_loop(cwd: str, invocation: str) -> str:
+def _pid_named(path_for_pid) -> str:
+    """A `paths` file name keyed by a shell's pid, as PowerShell that builds it
+    from that shell's `$PID` - spelled by `paths`, so the loop reads the very
+    file Python writes."""
+    head, tail = str(path_for_pid("\0")).split("\0")
+    return f"'{pwsh.escape(head)}' + $PID + '{pwsh.escape(tail)}'"
+
+
+def restart_loop(cwd: str, invocation: str) -> tuple[str, str]:
     """Wrap `invocation` so `restart <repo>` can relaunch a session without the
-    tab ever closing.
+    tab ever closing. Returned as its setup and its `while`, so that a tab can
+    run the `while` again (ended_prompt) without the setup clearing `$rlNext`.
 
     `invocation` is whatever this tab runs - the agent kind's default, or the
     command capture read off the live process. Everything around it is a
@@ -261,13 +271,6 @@ def restart_loop(cwd: str, invocation: str) -> str:
     The shell's own marker (paths.shell_marker, named by its `$PID`) is
     checked before the directory's. Only this shell reads it, so a sibling
     tab in the same directory cannot take a request meant for this one.
-    """
-    return "".join(_restart_loop_parts(cwd, invocation))
-
-
-def _restart_loop_parts(cwd: str, invocation: str) -> tuple[str, str]:
-    """restart_loop as its setup and its `while`, so that a tab can run the
-    `while` again (deploy.ended_prompt) without the setup clearing `$rlNext`.
 
     `$rlRan` is the command the pass ran - what Enter brings back - kept apart
     from `$rlNext`, which a marker the loop then refuses as stale has already
@@ -278,10 +281,11 @@ def _restart_loop_parts(cwd: str, invocation: str) -> tuple[str, str]:
     `restart` must not bring a session back under the teardown closing it.
     """
     m = pwsh.escape(str(restart_marker(cwd)))
-    own = pwsh.escape(str(restart_marker_dir() / "shell-"))
     body = "; ".join((
         f"$rlRan=$rlNext; if ($rlNext) {{ Invoke-Expression $rlNext }} else {{ {invocation} }}",
-        "$rlStop=$rlOwn -replace '\\.marker$','.stop'",
+        # Named again each pass: what just ran shares this scope, and a
+        # command typed at the prompt could have set $rlStop to anything.
+        f"$rlStop={_pid_named(shell_stop)}",
         "if (Test-Path -LiteralPath $rlStop) { "
         "$rlAge=((Get-Date)-(Get-Item -LiteralPath $rlStop).LastWriteTime).TotalSeconds; "
         "Remove-Item -LiteralPath $rlStop -Force -ErrorAction SilentlyContinue; "
@@ -313,7 +317,7 @@ def _restart_loop_parts(cwd: str, invocation: str) -> tuple[str, str]:
         "$rlAgent=$rlNext",
         "$rlStart=Get-Date",
     ))
-    return (f"$rlNext=$null; $rlOwn='{own}' + $PID + '.marker'; ",
+    return (f"$rlNext=$null; $rlOwn={_pid_named(shell_marker)}; ",
             f"while ($true) {{ {body} }}")
 
 
@@ -390,7 +394,7 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
     # Enter, markers and all; `break` in ended_prompt leaves for the shell.
     # Its setup runs once: `$rlNext` keeps the command that last ran - an
     # exact resume `--self` handed the loop - so Enter brings that back.
-    setup, loop = _restart_loop_parts(cwd, invocation)
+    setup, loop = restart_loop(cwd, invocation)
     binary = agents_mod.for_kind(agent).binary
     # A parked tab opens at the prompt, its session not started, and records
     # itself again: the shell that parked it is gone, and this one is it now.
