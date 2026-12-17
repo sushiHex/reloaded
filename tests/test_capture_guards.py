@@ -7,7 +7,6 @@ from __future__ import annotations
 import threading
 import time
 
-import pytest
 
 import reloaded.tabs as tabs_mod
 from reloaded.__main__ import _capture_shrinkage, _unresolved_live_repos

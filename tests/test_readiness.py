@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import subprocess
 
 from reloaded.layout import LAYOUT_VERSION, Layout, Monitor, Tab, Window

@@ -308,7 +308,6 @@ def test_launcher_argv_produces_one_correctly_quoted_argument():
     bootstrap = "import sys; print('hi')"
     argv = _launcher_argv(bootstrap)
     # Windows' own argv parser must reconstruct exactly ["-3", "-c", bootstrap].
-    import shlex
 
     assert argv.startswith("-3 -c ")
     # Round-trip through the same quoting convention list2cmdline uses.

@@ -8,7 +8,6 @@ tab's own again (agents.CODEX.own_server_flag).
 from __future__ import annotations
 
 import json
-import os
 import types
 
 import pytest

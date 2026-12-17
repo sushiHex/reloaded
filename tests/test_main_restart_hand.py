@@ -182,7 +182,6 @@ def test_a_hand_launched_timeout_does_not_claim_a_restart_is_armed(world, capsys
         return {"exited": [], "timed_out": [("t0", CWD_H)],
                 "closed": [], "left_open": [1]}
 
-    import reloaded.teardown as teardown_mod
     monkey = main_mod.teardown_mod.execute_down
     main_mod.teardown_mod.execute_down = execute_timeout
     try:

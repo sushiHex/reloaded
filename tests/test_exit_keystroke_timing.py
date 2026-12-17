@@ -32,7 +32,6 @@ def keys(monkeypatch):
     fake.SendKeys = lambda text, **kw: log.append(("keys", text))
     monkeypatch.setitem(sys.modules, "uiautomation", fake)
 
-    real_sleep = __import__("time").sleep
     monkeypatch.setattr(
         tabs_mod.time if hasattr(tabs_mod, "time") else __import__("time"),
         "sleep",

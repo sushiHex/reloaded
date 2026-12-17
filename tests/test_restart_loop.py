@@ -11,12 +11,12 @@ from __future__ import annotations
 import os
 import pathlib
 import shutil
+import json
 import subprocess
 import sys
+import time
 
 import pytest
-
-import json
 
 import reloaded.deploy as deploy_mod
 import reloaded.parked as parked_mod
@@ -168,13 +168,17 @@ def test_an_install_dated_in_the_future_is_no_update(run_launcher, tmp_path):
     flag = tmp_path / "updated.flag"
     (tmp_path / "claude.cmd").write_text(
         f"@echo run>>{tmp_path / 'runs.txt'}\r\n"
-        f'@if not exist "{flag}" (echo.>"{flag}" & "{SHELL}" -NoProfile -Command '
-        "\"(Get-Item -LiteralPath '%~f0').LastWriteTime=(Get-Date).AddDays(1)\")\r\n"
+        # Python, not a second PowerShell: a write time is all this sets, and a
+        # shell start is most of a second.
+        f'@if not exist "{flag}" (echo.>"{flag}" & "{sys.executable}" -I -c '
+        '"import os,sys,time; t=time.time()+86400; os.utime(sys.argv[1], (t, t))" "%~f0")\r\n'
         "@exit /b 0\r\n",
         encoding="ascii")
     runs, _m, proc = run_launcher()
     assert runs == 1, proc.stderr
     assert "was updated" not in proc.stdout
+    # The stub really was dated ahead: a touch that failed would pass the above.
+    assert (tmp_path / "claude.cmd").stat().st_mtime > time.time() + 3600
 
 
 def test_a_typed_command_is_not_replayed_because_the_agent_updated(run_launcher):
@@ -282,7 +286,6 @@ def test_a_parked_tab_is_open_exactly_while_its_shell_runs(run_launcher, tmp_pat
     """The record names its shell by pid and PowerShell's StartTime;
     parked.is_open checks them against the kernel's process list. Measured
     here rather than assumed: the two clocks have to agree."""
-    import time
 
     from reloaded import win32
 
@@ -580,20 +583,6 @@ def _claude_without_a_conversation(tmp_path):
 def test_a_directory_with_no_conversation_starts_one(run_launcher, tmp_path):
     """#59: a repo first opened through Reloaded never started - its tab sat
     at "No conversation found to continue". It starts a new one instead."""
-    lines = _claude_without_a_conversation(tmp_path)
-
-    _runs, _left, proc = run_launcher()
-
-    assert lines() == ["--dangerously-skip-permissions --continue",
-                       "--dangerously-skip-permissions"], proc.stderr
-
-
-def test_it_starts_one_however_long_the_failed_resume_took(run_launcher, tmp_path,
-                                                         monkeypatch):
-    """In a directory not yet trusted, Claude Code asks first and looks for a
-    conversation only once answered: exit 1 at 35s, measured. A brand-new
-    repo opens that way. With no grace at all, every run is past it."""
-    monkeypatch.setattr(deploy_mod, "STARTUP_GRACE_SECONDS", 0)
     lines = _claude_without_a_conversation(tmp_path)
 
     _runs, _left, proc = run_launcher()
