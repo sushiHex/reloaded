@@ -9,6 +9,7 @@ it was given.
 """
 from __future__ import annotations
 
+import base64
 import shutil
 import subprocess
 
@@ -29,22 +30,68 @@ ARGS = [
 ]
 
 
+def _batch_script() -> str:
+    """Every case in one PowerShell, each in a scriptblock of its own.
+
+    A case reaches the shell as base64 and is decoded there, so nothing
+    between this file and the parser - including pwsh.escape, part of what is
+    under test - touches it. CASE and END lines mark each case's own output,
+    and a case that throws reports it inside its slice instead of taking the
+    rest of the batch down.
+    """
+    lines = ["[Console]::OutputEncoding=[Text.Encoding]::UTF8",
+             "function claude { foreach ($a in $args) { "
+             "Write-Output ('ARG:' + (([int[]][char[]]$a) -join ',')) } }"]
+    for i, arg in enumerate(ARGS):
+        command = _format_command(["claude", "--resume", arg])
+        encoded = base64.b64encode(command.encode("utf-8")).decode("ascii")
+        lines += [
+            f"'CASE {i}'",
+            "try { & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString("
+            f"[Convert]::FromBase64String('{encoded}')))) }} "
+            "catch { 'ERROR: ' + $_ }",
+            f"'END {i}'",
+        ]
+    return "\n".join(lines)
+
+
+@pytest.fixture(scope="module")
+def batch():
+    """Each shell's run of every case: one start per shell rather than per case.
+
+    Run on first use, inside a test, rather than when the fixture is set up: a
+    module fixture is set up before conftest's function-scoped blast door, and
+    nothing here should start outside it.
+    """
+    runs = {}
+
+    def run(shell):
+        if shell not in runs:
+            runs[shell] = subprocess.run(
+                [shell, "-NoProfile", "-Command", _batch_script()],
+                capture_output=True, text=True, encoding="utf-8", timeout=120)
+        return runs[shell]
+
+    return run
+
+
+def _slice(proc, i) -> list[str]:
+    lines = proc.stdout.splitlines()
+    if f"CASE {i}" not in lines or f"END {i}" not in lines:
+        pytest.fail(f"batch stopped at case {i}\nstdout:\n{proc.stdout}\n"
+                    f"stderr:\n{proc.stderr}")
+    return lines[lines.index(f"CASE {i}") + 1:lines.index(f"END {i}")]
+
+
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.parametrize("arg", ARGS)
-def test_an_argument_arrives_as_itself(shell, arg):
-    command = _format_command(["claude", "--resume", arg])
-    script = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
-              "function claude { foreach ($a in $args) { "
-              "Write-Output ('ARG:' + (([int[]][char[]]$a) -join ',')) } }; " + command)
+def test_an_argument_arrives_as_itself(batch, shell, arg):
+    out = _slice(batch(shell), ARGS.index(arg))
 
-    out = subprocess.run([shell, "-NoProfile", "-Command", script],
-                         capture_output=True, text=True, encoding="utf-8",
-                         timeout=60).stdout
-
-    assert "INJECTED" not in out
+    assert not any("INJECTED" in line for line in out), out
     received = ["".join(map(chr, map(int, line[4:].split(","))))
-                for line in out.splitlines() if line.startswith("ARG:")]
-    assert received == ["--resume", arg]
+                for line in out if line.startswith("ARG:")]
+    assert received == ["--resume", arg], out
 
 
 def test_the_tokenizer_reads_typographic_quotes_as_powershell_does():
