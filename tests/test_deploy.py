@@ -21,19 +21,21 @@ from reloaded.deploy import (
 from conftest import MONITORS, make_layout as _layout, make_window as _window
 
 from reloaded.layout import LAYOUT_VERSION, Layout, Monitor, Tab, Window
-from reloaded.paths import norm, shell_marker, shell_stop
+from reloaded.paths import norm, shell_file_parts, shell_marker, shell_stop
+from reloaded.pwsh import literal
 
 
-@pytest.mark.parametrize("var, named", [("$rlOwn", shell_marker), ("$rlStop", shell_stop)])
-def test_the_loop_names_its_shell_files_as_paths_does(var, named):
+@pytest.mark.parametrize("var, suffix, named", [("$rlOwn", "marker", shell_marker),
+                                                ("$rlStop", "stop", shell_stop)])
+def test_the_loop_names_its_shell_files_as_paths_does(var, suffix, named):
     """Python writes a shell's marker and stop file through `paths`, and the
     loop builds their names from its `$PID`. Spelled twice, a rename on one
     side would leave every request unread, and nothing would fail."""
     loop = "".join(deploy_mod.restart_loop(r"C:\repos\app", "claude"))
-    built = deploy_mod._pid_named(named)
+    head, tail = shell_file_parts(suffix)
 
-    assert f"{var}={built};" in loop
-    assert built.replace("' + $PID + '", "1234")[1:-1].replace("''", "'") == str(named(1234))
+    assert f"{var}={literal(head)} + $PID + {literal(tail)};" in loop
+    assert head + "1234" + tail == str(named(1234))
 
 
 @pytest.fixture(autouse=True)

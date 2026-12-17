@@ -295,7 +295,7 @@ _HOST_SEARCH_DEPTH = 8
 _SAME_START_SECONDS = 0.001
 
 
-def _ancestry(pid: int, table: dict) -> Iterator[int]:
+def ancestry(pid: int, table: dict) -> Iterator[int]:
     """The pids above `pid`, nearest first, read from one `win32.process_table`.
 
     A parent pid outlives its process, and Windows hands it out again, so a
@@ -337,7 +337,7 @@ def _hosted_elsewhere(pid: int, table: dict, agent_images: Container[str]) -> bo
     the search and the process is kept: dropping a real session is the worse
     failure.
     """
-    for ancestor in itertools.islice(_ancestry(pid, table), _HOST_SEARCH_DEPTH):
+    for ancestor in itertools.islice(ancestry(pid, table), _HOST_SEARCH_DEPTH):
         name = table[ancestor].name.lower()
         if name in DESKTOP_HOSTS or name in agent_images:
             return True
@@ -419,7 +419,7 @@ def sessions() -> list[Session]:
     table = win32.process_table()
     shells = win32.tab_shells()
     return [Session(pid, cwd, kind, table[pid].created,
-                    next((shells[a] for a in _ancestry(pid, table) if a in shells),
+                    next((shells[a] for a in ancestry(pid, table) if a in shells),
                          None))
             for pid, kind, cwd in _agent_processes(table)]
 

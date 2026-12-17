@@ -16,8 +16,8 @@ from . import tabs as tabs_mod
 from . import win32
 from .discover import TranscriptInfo
 from .layout import Layout, Monitor, Tab, clamp_rect, session_key, window_id
-from .paths import (norm, parked_record, restart_marker, restore_marker, shell_marker,
-                    shell_stop, tab_title)
+from .paths import (norm, parked_record, restart_marker, restore_marker, shell_file_parts,
+                    tab_title)
 from .transcript import SIZE_WARN_BYTES, human_size
 
 STAGGER_SECONDS = 4
@@ -236,12 +236,12 @@ def nothing_to_resume(folder: str) -> str:
 RESTART_MARKER_TTL_SECONDS = 120
 
 
-def _pid_named(path_for_pid) -> str:
-    """A `paths` file name keyed by a shell's pid, as PowerShell that builds it
-    from that shell's `$PID` - spelled by `paths`, so the loop reads the very
-    file Python writes."""
-    head, tail = str(path_for_pid("\0")).split("\0")
-    return f"'{pwsh.escape(head)}' + $PID + '{pwsh.escape(tail)}'"
+def _pid_named(suffix: str) -> str:
+    """This shell's own `suffix` file (paths.shell_file_parts), as PowerShell
+    that builds its name from `$PID` - so the loop reads the very file Python
+    writes."""
+    head, tail = shell_file_parts(suffix)
+    return f"{pwsh.literal(head)} + $PID + {pwsh.literal(tail)}"
 
 
 def restart_loop(cwd: str, invocation: str) -> tuple[str, str]:
@@ -285,7 +285,10 @@ def restart_loop(cwd: str, invocation: str) -> tuple[str, str]:
         f"$rlRan=$rlNext; if ($rlNext) {{ Invoke-Expression $rlNext }} else {{ {invocation} }}",
         # Named again each pass: what just ran shares this scope, and a
         # command typed at the prompt could have set $rlStop to anything.
-        f"$rlStop={_pid_named(shell_stop)}",
+        # $rlOwn is as exposed but is set once, being the loop's mark in its
+        # command line (discover.OWN_MARKER); running typed commands in a
+        # scope of their own is the whole fix, and changes the loop (#104).
+        f"$rlStop={_pid_named('stop')}",
         "if (Test-Path -LiteralPath $rlStop) { "
         "$rlAge=((Get-Date)-(Get-Item -LiteralPath $rlStop).LastWriteTime).TotalSeconds; "
         "Remove-Item -LiteralPath $rlStop -Force -ErrorAction SilentlyContinue; "
@@ -317,7 +320,7 @@ def restart_loop(cwd: str, invocation: str) -> tuple[str, str]:
         "$rlAgent=$rlNext",
         "$rlStart=Get-Date",
     ))
-    return (f"$rlNext=$null; $rlOwn={_pid_named(shell_marker)}; ",
+    return (f"$rlNext=$null; $rlOwn={_pid_named('marker')}; ",
             f"while ($true) {{ {body} }}")
 
 
@@ -392,8 +395,6 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
     parts.append(CLAUDE_STARTED_AT)
     # The restart loop runs again after each session the user starts with
     # Enter, markers and all; `break` in ended_prompt leaves for the shell.
-    # Its setup runs once: `$rlNext` keeps the command that last ran - an
-    # exact resume `--self` handed the loop - so Enter brings that back.
     setup, loop = restart_loop(cwd, invocation)
     binary = agents_mod.for_kind(agent).binary
     # A parked tab opens at the prompt, its session not started, and records
