@@ -69,14 +69,12 @@ def pytest_configure(config):
 def _no_real_desktop_effects(monkeypatch, request):
     """Keep the suite off the real desktop. autouse, so it cannot be forgotten.
 
-    Two things are blocked, for two different reasons:
+    What is blocked, and why:
 
     `uiautomation` - everything that synthesizes input goes through it, and
     SendKeys targets whatever has focus rather than anything the caller named.
-    No fake argument can make that safe.
-
-    `win32.set_foreground` - moves the real focus via ctypes, without going
-    through uiautomation at all.
+    No fake argument can make that safe. Every refusal is recorded, and the
+    test fails afterwards if anything reached it - see _PoisonedUIAutomation.
 
     the four user32 calls that CHANGE a window - close it, move it, show it,
     focus it. Everything else win32.py calls only reads. Blocking the syscalls
@@ -85,8 +83,17 @@ def _no_real_desktop_effects(monkeypatch, request):
     under a stub, and `close_window` takes a raw HWND, so a test that passes a
     real one closes a real window with a real session in it.
 
-    `win32.set_foreground` stays blocked by name as well, purely so the common
-    mistake gets the clearer message.
+    `win32.set_foreground` - moves the real focus. Its syscall is one of the
+    four; the wrapper is blocked by name as well, purely so the common mistake
+    gets the clearer message.
+
+    `subprocess.Popen` of a terminal, an agent, or relaunch's helper; ending a
+    real process through psutil; and the kernel32 calls that attach to or type
+    into a real console. Each is explained where it is blocked, below.
+
+    Three answers are pinned rather than blocked - `win32.is_foreground`,
+    `discover.sessions` and `discover.running` - because they read the real
+    desktop and would make the suite depend on what the developer has open.
 
     Not blocked: select_tab, close_tab. Those act on the UIA element they are
     handed, so a test passing a fake acts on the fake. Blocking them would put
@@ -139,9 +146,20 @@ def _no_real_desktop_effects(monkeypatch, request):
     # deliberately runs real PowerShell to exercise the launcher loop and the
     # relaunch script, and blocking that would cost more than it saves. What
     # nothing may do is open a terminal window or start an agent.
+    #
+    # The agents come from agents.AGENTS, the one place kinds differ, so a
+    # third kind is blocked the day it is added rather than the day someone
+    # remembers this list. Each name is listed with and without `.exe`: the
+    # check below compares the bare stem as well, so either spelling of a
+    # launch is caught.
     _real_popen = subprocess.Popen
-    _forbidden = ("wt.exe", "wt", "claude.exe", "claude",
-                  "codex.exe", "codex", "wscript.exe", "pyw.exe")
+    import reloaded.agents as agents_mod
+
+    _forbidden = {"wt", "wt.exe", "wscript", "wscript.exe", "pyw", "pyw.exe"}
+    for agent in agents_mod.AGENTS.values():
+        for exe in (agent.process, agent.binary):
+            stem = os.path.splitext(exe.lower())[0]
+            _forbidden |= {stem, stem + ".exe"}
 
     def _guarded_popen(argv, *a, **kw):
         head = argv[0] if isinstance(argv, (list, tuple)) and argv else argv
