@@ -13,7 +13,6 @@ relaunch inside it. Closing it is the one thing that makes both impossible.
 """
 from __future__ import annotations
 
-import types
 
 import pytest
 

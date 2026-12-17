@@ -17,8 +17,6 @@ spawn that may be a minute later, are not on the same clock. Two consequences:
 """
 from __future__ import annotations
 
-import time
-import types
 
 import pytest
 

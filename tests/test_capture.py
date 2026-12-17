@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from conftest import MONITORS, make_layout as _lo, make_window as _win
 
-import reloaded.capture as capture_mod
 from reloaded.capture import build_layout, merge_pinned, resolve_tab
 from reloaded.layout import Tab
 from reloaded.paths import norm

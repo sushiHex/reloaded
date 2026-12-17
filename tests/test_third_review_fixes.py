@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import types
 
-import pytest
 
 import reloaded.__main__ as main_mod
 import reloaded.discover as discover_mod

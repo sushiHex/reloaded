@@ -5,11 +5,9 @@ guard being right in one place and absent or wrong in another.
 """
 from __future__ import annotations
 
-import types
 
 import pytest
 
-import reloaded.__main__ as main_mod
 import reloaded.deploy as deploy_mod
 import reloaded.editor as editor_mod
 from conftest import make_layout, make_window

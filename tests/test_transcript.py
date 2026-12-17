@@ -9,7 +9,6 @@ import time
 import reloaded.transcript as transcript_mod
 from reloaded.transcript import (
     human_size,
-    is_tail_torn,
     prune_torn_backups,
     repair_torn_tail,
 )
@@ -31,13 +30,17 @@ def test_human_size_formats_megabytes_and_gigabytes():
 def test_intact_transcript_is_not_torn(tmp_path):
     p = tmp_path / "s.jsonl"
     _write(p, [{"a": 1}, {"b": 2}])
-    assert is_tail_torn(p) is False
+    before = p.read_bytes()
+    assert repair_torn_tail(p) is False
+    assert p.read_bytes() == before
 
 
 def test_transcript_without_trailing_newline_but_valid_json_is_not_torn(tmp_path):
     p = tmp_path / "s.jsonl"
     _write(p, [{"a": 1}, {"b": 2}], trailing_newline=False)
-    assert is_tail_torn(p) is False
+    before = p.read_bytes()
+    assert repair_torn_tail(p) is False
+    assert p.read_bytes() == before
 
 
 def test_truncated_final_line_is_detected_as_torn(tmp_path):
@@ -45,7 +48,7 @@ def test_truncated_final_line_is_detected_as_torn(tmp_path):
     _write(p, [{"a": 1}])
     with open(p, "a", encoding="utf-8") as fh:
         fh.write('{"type":"user","cwd":"C:\\\\Us')
-    assert is_tail_torn(p) is True
+    assert repair_torn_tail(p) is True
 
 
 def test_repair_removes_the_partial_line_and_keeps_everything_before(tmp_path):
@@ -57,7 +60,7 @@ def test_repair_removes_the_partial_line_and_keeps_everything_before(tmp_path):
 
     lines = [l for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
     assert [json.loads(l) for l in lines] == [{"a": 1}, {"b": 2}]
-    assert is_tail_torn(p) is False
+    assert repair_torn_tail(p) is False  # nothing torn is left
 
 
 def test_repair_saves_the_removed_bytes_beside_the_transcript(tmp_path):
@@ -147,8 +150,8 @@ def test_prune_handles_a_missing_root_without_crashing(tmp_path):
 def test_repair_computes_the_offset_exactly_once(tmp_path, monkeypatch):
     """Regression guard: repair_torn_tail must not recompute the offset.
 
-    An earlier version called last_line_offset once inside is_tail_torn and
-    again separately before truncating. If the file changed size between the
+    An earlier version called last_line_offset once to decide and again
+    separately before truncating. If the file changed size between the
     two calls, the offset used to decide "torn" and the offset used to
     truncate could disagree, letting the truncate discard more than the
     torn-ness check ever looked at. Pinning the call count keeps that fix in

@@ -23,7 +23,6 @@ import types
 import pytest
 
 import reloaded.__main__ as main_mod
-import reloaded.discover as discover_mod
 from reloaded.paths import norm
 
 SHARED = r"C:\repos\shared"

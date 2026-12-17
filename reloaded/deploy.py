@@ -50,9 +50,6 @@ RESUME_SUPPRESSOR = "$env:CLAUDE_CODE_RESUME_TOKEN_THRESHOLD='999999999'"
 # setting it empty, so children of this shell do not see it at all (verified).
 CHILD_SESSION_CLEAR = "$env:CLAUDE_CODE_CHILD_SESSION=$null"
 
-# How long a session must have run to count as started, rather than dying on
-# startup - what relaunch's stale-loop handling still measures against.
-STARTUP_GRACE_SECONDS = 10
 CLAUDE_STARTED_AT = "$rlStart=Get-Date"
 
 
@@ -253,8 +250,7 @@ def restart_loop(cwd: str, invocation: str) -> str:
     shell that already owns the tab runs claude again instead.
 
     `$rlStart` is reset per iteration, so it is the start of the session now
-    running - what relaunch's old-loop handling measures against
-    STARTUP_GRACE_SECONDS.
+    running.
 
     A marker holding a command rather than the word `restart` runs that
     command, once, in place of `invocation`. `restart --self` writes its exact

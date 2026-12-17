@@ -61,9 +61,8 @@ def _read_from(path, offset: int) -> bytes:
 def _torn_offset(path) -> int | None:
     """Offset where a torn tail starts, or None if the file is intact/empty.
 
-    A single offset computation shared by is_tail_torn and repair_torn_tail:
-    computing it independently in each (as an earlier version did) let the two
-    calls see different file states if the transcript changed size in between,
+    Computed once per repair: an earlier version computed it twice, once to
+    decide and once to truncate, and the two could see different file states if the transcript changed size in between,
     so the bytes checked for torn-ness and the bytes truncated could disagree.
     """
     offset = last_line_offset(path)
@@ -77,11 +76,6 @@ def _torn_offset(path) -> int | None:
         return None
     except Exception:
         return offset
-
-
-def is_tail_torn(path) -> bool:
-    """True when the final line is not parseable JSON — a hard-crash signature."""
-    return _torn_offset(path) is not None
 
 
 def repair_torn_tail(path) -> bool:

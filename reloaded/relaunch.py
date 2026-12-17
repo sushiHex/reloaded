@@ -96,8 +96,8 @@ EXIT_WAIT_SECONDS = float(RESTART_MARKER_TTL_SECONDS)
 LOOP_GRACE_SECONDS = 2.0
 
 # How long an old loop's replay gets to appear, and then to be gone once
-# ended. Together well inside deploy.STARTUP_GRACE_SECONDS, which is how long
-# the loop keeps its tab for an agent that dies on startup.
+# ended. Together well inside the 10 s an old loop keeps its tab for an agent
+# that dies on startup.
 REPLAY_WAIT_SECONDS = 3.0
 
 _k32 = ctypes.WinDLL("kernel32", use_last_error=True)

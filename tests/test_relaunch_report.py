@@ -291,10 +291,12 @@ def test_a_session_that_cannot_be_read_leaves_no_record(spawn):
 
 def test_the_hold_is_inherited_by_a_real_process():
     """The fakes above cannot inherit anything. A real child - a plain
-    interpreter that sleeps, since the blast door rightly refuses anything
+    interpreter that waits, since the blast door rightly refuses anything
     bootstrapped from relaunch - handed the record the way _detached hands
     it: while it runs, the record cannot be claimed although this process
-    has let go, and once it exits it can."""
+    has let go, and once it exits it can. It waits on its stdin, not a
+    sleep: alive exactly until the claim has been refused, however slow the
+    machine."""
     import subprocess
     import sys
 
@@ -303,12 +305,15 @@ def test_the_hold_is_inherited_by_a_real_process():
     info = subprocess.STARTUPINFO()
     info.lpAttributeList = {
         "handle_list": [relaunch_mod.msvcrt.get_osfhandle(record.fileno())]}
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3)"],
-                             startupinfo=info, close_fds=True)
+    child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                             stdin=subprocess.PIPE, startupinfo=info, close_fds=True)
     record.close()
 
-    with pytest.raises(PermissionError):
-        path.rename(path.with_suffix(".claimed"))
+    try:
+        with pytest.raises(PermissionError):
+            path.rename(path.with_suffix(".claimed"))
+    finally:
+        child.stdin.close()
     child.wait(timeout=60)
     path.rename(path.with_suffix(".claimed"))
 

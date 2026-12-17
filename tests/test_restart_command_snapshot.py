@@ -21,7 +21,7 @@ import types
 import pytest
 
 import reloaded.__main__ as main_mod
-from reloaded.discover import HAND, RELOADED
+from reloaded.discover import HAND
 from reloaded.paths import norm
 
 REPOS = r"C:\repos"
