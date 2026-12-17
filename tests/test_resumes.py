@@ -12,10 +12,9 @@ real work.
 """
 from __future__ import annotations
 
-import types
-
 import pytest
 
+from conftest import cli_args
 import reloaded.__main__ as main_mod
 import reloaded.agents as agents_mod
 
@@ -135,10 +134,8 @@ def test_the_warning_comes_before_anything_is_exited(monkeypatch, capsys):
     # has no business reaching the relaunch machinery at all.
     monkeypatch.setattr(main_mod, "_await_relaunch", lambda s, tabs_before: True)
 
-    main_mod.cmd_restart(types.SimpleNamespace(
-        layout="default", repos_root=r"C:\repos", unattended=False,
-        dry_run=False, repos=["app"], self_=False, cancel=False,
-        arm_only=False, after=0.0))
+    main_mod.cmd_restart(cli_args(repos=["app"], cancel=False,
+                              arm_only=False, after=0.0))
 
     assert order[:2] == ["warned", "exited"]
 

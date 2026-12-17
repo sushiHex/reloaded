@@ -13,6 +13,7 @@ import types
 
 import pytest
 
+from conftest import cli_args
 import reloaded.__main__ as main_mod
 import reloaded.discover as discover_mod
 import reloaded.win32 as win32_mod
@@ -89,8 +90,7 @@ def test_status_warns_about_a_shared_directory(monkeypatch, tmp_path, capsys):
         lambda: discover_mod.Census({norm(r"C:\repos\app"): [(1, "codex"),
                                                             (2, "claude")]}))
 
-    main_mod.cmd_status(types.SimpleNamespace(layout="default",
-                                              repos_root=r"C:\repos"))
+    main_mod.cmd_status(cli_args())
 
     out = capsys.readouterr().out
     assert "share" in out
@@ -105,8 +105,7 @@ def test_status_says_nothing_when_no_directory_is_shared(monkeypatch, tmp_path, 
     monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "none.json")
     monkeypatch.setattr(main_mod.discover_mod, "census", lambda: discover_mod.Census({}))
 
-    main_mod.cmd_status(types.SimpleNamespace(layout="default",
-                                              repos_root=r"C:\repos"))
+    main_mod.cmd_status(cli_args())
 
     assert "share" not in capsys.readouterr().out
 
@@ -120,6 +119,5 @@ def test_status_without_a_layout_starts_no_terminal_query(monkeypatch, tmp_path)
     monkeypatch.setattr(main_mod.readiness_mod, "check_wt_version",
                         lambda: asked.append(1) or (True, ""))
 
-    assert main_mod.cmd_status(types.SimpleNamespace(
-        layout="default", repos_root=r"C:\repos")) == 1
+    assert main_mod.cmd_status(cli_args()) == 1
     assert asked == []

@@ -4,6 +4,7 @@ import subprocess
 
 import pytest
 
+from conftest import cli_args
 import reloaded.pwsh as pwsh
 import reloaded.readiness as readiness_mod
 import reloaded.tasks as tasks_mod
@@ -228,7 +229,6 @@ def test_install_tasks_hands_over_the_root_it_was_invoked_with(monkeypatch):
     passed the package directory and the layout, and the root the user typed
     went no further than argparse.
     """
-    import types
     import reloaded.__main__ as main_mod
 
     got = []
@@ -236,8 +236,7 @@ def test_install_tasks_hands_over_the_root_it_was_invoked_with(monkeypatch):
                         lambda pkg, layout, repos_root: got.append(
                             (layout, repos_root)) or 0)
 
-    main_mod.cmd_install_tasks(
-        types.SimpleNamespace(layout="work", repos_root=r"D:\work"))
+    main_mod.cmd_install_tasks(cli_args(layout="work", repos_root=r"D:\work"))
 
     assert got == [("work", r"D:\work")]
 
@@ -248,15 +247,13 @@ def test_install_tasks_resolves_a_relative_root_before_baking_it_in(monkeypatch)
     `..\\repos` baked into the launcher names a different place at every logon,
     and `resolve_tab` joins tab titles to somewhere that does not exist."""
     import os
-    import types
     import reloaded.__main__ as main_mod
 
     got = []
     monkeypatch.setattr(main_mod.tasks_mod, "install",
                         lambda pkg, layout, repos_root: got.append(repos_root) or 0)
 
-    main_mod.cmd_install_tasks(
-        types.SimpleNamespace(layout="default", repos_root=os.path.join("..", "repos")))
+    main_mod.cmd_install_tasks(cli_args(repos_root=os.path.join("..", "repos")))
 
     assert os.path.isabs(got[0]), f"a relative root was persisted: {got[0]!r}"
     assert ".." not in got[0]

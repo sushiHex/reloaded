@@ -12,6 +12,7 @@ nobody traced. It makes the next occurrence answerable.
 """
 from __future__ import annotations
 
+from conftest import cli_args
 import reloaded.win32 as win32_mod
 
 
@@ -71,9 +72,7 @@ def test_the_deploy_warning_carries_the_reason(monkeypatch, capsys):
 
     main_mod._deploy_layout(
         main_mod.layout_mod.Layout(version=1, saved_ts="", monitors=[], windows=[]),
-        __import__("types").SimpleNamespace(
-            repos_root=r"C:\repos", unattended=False, layout="default",
-            dry_run=False),
+        cli_args(),
     )
 
     assert "SetWindowPlacement refused" in capsys.readouterr().out

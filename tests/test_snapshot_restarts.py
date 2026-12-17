@@ -14,12 +14,10 @@ from a new direction.
 """
 from __future__ import annotations
 
-import types
-
 import pytest
 
 import reloaded.__main__ as main_mod
-from conftest import OpaqueTab
+from conftest import cli_args, OpaqueTab
 from reloaded.paths import norm
 
 CWD = r"C:\repos\thing"
@@ -58,7 +56,7 @@ def sources(monkeypatch):
 
 
 def _snapshot(sources) -> main_mod._Restarting:
-    args = types.SimpleNamespace(layout="default")
+    args = cli_args()
     return main_mod._snapshot_restarts(_plans(), args)[0]
 
 

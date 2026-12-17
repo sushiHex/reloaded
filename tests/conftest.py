@@ -381,6 +381,29 @@ def teardown_desktop(monkeypatch):
     return install
 
 
+def drive_editor(monkeypatch, layout, path, commands, *, ending=("q", "y"),
+                 save=None, prompts=None) -> int:
+    """Run the interactive editor over `layout`, typing `commands` and then
+    `ending` - by default quit, and yes to saving. A run that changed nothing
+    is never asked about saving, so it ends with ("q",) alone.
+
+    `save` defaults to the real layout.save, writing to `path`. `prompts`, if
+    given, collects every prompt the editor showed. Returns editor.run's code.
+    """
+    import reloaded.editor as editor_mod
+
+    typed = iter(list(commands) + list(ending))
+
+    def answer(prompt=""):
+        if prompts is not None:
+            prompts.append(prompt)
+        return next(typed)
+
+    monkeypatch.setattr("builtins.input", answer)
+    return editor_mod.run(layout, path, r"C:\repos",
+                          save or editor_mod.layout_mod.save)
+
+
 def stub_capture_world(monkeypatch, tmp_path, capture_live, **overrides):
     """Replace everything `cmd_capture` reads besides the tab scan itself.
 

@@ -13,8 +13,7 @@ import reloaded.__main__ as main_mod
 import reloaded.discover as discover_mod
 import reloaded.teardown as teardown_mod
 import reloaded.layout as layout_mod
-from conftest import cli_args, make_layout, make_window, one_window_layout, OpaqueTab
-from reloaded.layout import Tab
+from conftest import cli_args, one_window_layout, OpaqueTab
 from reloaded.paths import norm
 
 CWD = r"C:\repos\app"
@@ -198,7 +197,7 @@ def test_the_layout_temp_file_is_per_process(tmp_path, monkeypatch):
 
     written = []
     path = tmp_path / "default.json"
-    lo = make_layout([make_window([0, 0, 800, 600], [Tab(cwd=CWD, title="app")])])
+    lo = one_window_layout("app")
 
     real_replace = os.replace
 
@@ -215,7 +214,7 @@ def test_the_layout_temp_file_is_per_process(tmp_path, monkeypatch):
 
 def test_no_temp_file_is_left_behind(tmp_path):
     path = tmp_path / "default.json"
-    lo = make_layout([make_window([0, 0, 800, 600], [Tab(cwd=CWD, title="app")])])
+    lo = one_window_layout("app")
 
     layout_mod.save(lo, path)
 
@@ -226,8 +225,7 @@ def test_the_layout_is_written_with_lf_line_endings(tmp_path):
     """Bytes, not text mode: the same file on every Python, with no newline
     translation. A return to write_text would turn every line CRLF again."""
     path = tmp_path / "default.json"
-    layout_mod.save(make_layout([make_window([0, 0, 800, 600], [Tab(cwd=CWD, title="app")])]),
-                    path)
+    layout_mod.save(one_window_layout("app"), path)
 
     data = path.read_bytes()
     assert b"\n" in data and b"\r\n" not in data

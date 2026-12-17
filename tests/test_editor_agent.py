@@ -14,7 +14,7 @@ import pytest
 import reloaded.discover as discover_mod
 import reloaded.editor as editor_mod
 import reloaded.layout as layout_mod
-from conftest import make_layout, make_window
+from conftest import drive_editor, one_window_layout
 from reloaded.layout import Tab
 from reloaded.paths import norm
 
@@ -36,11 +36,8 @@ def live(monkeypatch):
 
 
 def _run(monkeypatch, tmp_path, *commands) -> layout_mod.Layout:
-    lo = make_layout([make_window([0, 0, 800, 600],
-                                  [Tab(cwd=r"C:\repos\other", title="other")])])
-    typed = iter(list(commands) + ["q", "y"])
-    monkeypatch.setattr("builtins.input", lambda prompt="": next(typed))
-    editor_mod.run(lo, tmp_path / "default.json", r"C:\repos", layout_mod.save)
+    lo = one_window_layout("other")
+    drive_editor(monkeypatch, lo, tmp_path / "default.json", commands)
     return lo
 
 
