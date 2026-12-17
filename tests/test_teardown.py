@@ -9,6 +9,7 @@ from __future__ import annotations
 import psutil
 
 import reloaded.teardown as teardown_mod
+from conftest import OpaqueTab
 from reloaded.paths import norm
 
 REPOS = r"C:\Users\k\repos"
@@ -20,11 +21,6 @@ def _stub_discovery(monkeypatch, *, live: dict, title_map: dict):
     monkeypatch.setattr(teardown_mod.discover, "live_sessions", lambda: dict(live))
     monkeypatch.setattr(teardown_mod.discover, "title_to_cwd", lambda index: dict(title_map))
     monkeypatch.setattr(teardown_mod.discover, "transcript_index", lambda: {})
-
-
-class _Item:
-    """Opaque stand-in for a TabItemControl — plan_down never inspects it,
-    only threads it through to execute_down."""
 
 
 # ── plan_down ────────────────────────────────────────────────────────────
@@ -40,7 +36,7 @@ def test_plan_down_groups_live_claude_tabs_by_window(monkeypatch):
     monkeypatch.setattr(
         teardown_mod.tabs,
         "list_tab_items",
-        lambda hwnd: {1: [("app-a", _Item())], 2: [("app-b", _Item())]}[hwnd],
+        lambda hwnd: {1: [("app-a", OpaqueTab())], 2: [("app-b", OpaqueTab())]}[hwnd],
     )
 
     plans = teardown_mod.plan_down(REPOS)
@@ -65,7 +61,7 @@ def test_plan_down_counts_an_unnameable_tab_toward_total_tabs(monkeypatch):
     monkeypatch.setattr(
         teardown_mod.tabs,
         "list_tab_items",
-        lambda hwnd: [("app-a", _Item()), ("", _Item())],
+        lambda hwnd: [("app-a", OpaqueTab()), ("", OpaqueTab())],
     )
 
     plans = teardown_mod.plan_down(REPOS)
@@ -92,7 +88,7 @@ def test_plan_down_reuses_a_precomputed_live_and_title_map(monkeypatch):
     )
     monkeypatch.setattr(teardown_mod.win32, "list_wt_windows", lambda: [1])
     monkeypatch.setattr(
-        teardown_mod.tabs, "list_tab_items", lambda hwnd: [("app-a", _Item())]
+        teardown_mod.tabs, "list_tab_items", lambda hwnd: [("app-a", OpaqueTab())]
     )
 
     plans = teardown_mod.plan_down(
@@ -109,7 +105,7 @@ def test_plan_down_records_non_claude_tabs_as_extra_but_not_a_target(monkeypatch
     monkeypatch.setattr(
         teardown_mod.tabs,
         "list_tab_items",
-        lambda hwnd: [("app-a", _Item()), ("Windows PowerShell", _Item())],
+        lambda hwnd: [("app-a", OpaqueTab()), ("Windows PowerShell", OpaqueTab())],
     )
 
     plans = teardown_mod.plan_down(REPOS)
@@ -124,7 +120,7 @@ def test_plan_down_skips_a_window_with_no_live_claude_tabs(monkeypatch):
     _stub_discovery(monkeypatch, live={}, title_map={})
     monkeypatch.setattr(teardown_mod.win32, "list_wt_windows", lambda: [1])
     monkeypatch.setattr(
-        teardown_mod.tabs, "list_tab_items", lambda hwnd: [("Windows PowerShell", _Item())]
+        teardown_mod.tabs, "list_tab_items", lambda hwnd: [("Windows PowerShell", OpaqueTab())]
     )
 
     assert teardown_mod.plan_down(REPOS) == []
@@ -137,28 +133,25 @@ def _plan(hwnd, total_tabs, targets):
     return teardown_mod.WindowPlan(hwnd=hwnd, total_tabs=total_tabs, targets=targets)
 
 
-def test_execute_down_closes_a_window_once_all_its_tabs_exit(monkeypatch):
+def _one_target():
+    return _plan(1, total_tabs=1, targets=[teardown_mod.Target("app-a", CWD_A, 111, OpaqueTab())])
+
+
+def test_execute_down_closes_a_window_once_all_its_tabs_exit(monkeypatch, teardown_desktop):
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: True)
-    monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes", lambda *a, **k: None)
     # The pid no longer exists on the first poll, simulating a clean exit.
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: False)
-    closed_hwnds = []
-    monkeypatch.setattr(
-        teardown_mod.win32, "close_window", lambda hwnd: closed_hwnds.append(hwnd) or True
-    )
+    desk = teardown_desktop()
 
-    plan = _plan(1, total_tabs=1, targets=[teardown_mod.Target("app-a", CWD_A, 111, _Item())])
-    result = teardown_mod.execute_down([plan], log=lambda *_: None)
+    result = teardown_mod.execute_down([_one_target()], log=lambda *_: None)
 
     assert result["exited"] == [("app-a", CWD_A)]
     assert result["timed_out"] == []
     assert result["closed"] == [1]
-    assert closed_hwnds == [1]
+    assert desk.closed == [1]
 
 
-def test_execute_down_resends_exit_after_a_partial_wait(monkeypatch):
+def test_execute_down_resends_exit_after_a_partial_wait(monkeypatch, teardown_desktop):
     """If a session hasn't exited by EXIT_RETRY_AFTER_SECONDS - the concrete
     case being Claude Code's own /exit confirmation when background agents
     are still running, which the first /exit alone does not satisfy -
@@ -168,11 +161,8 @@ def test_execute_down_resends_exit_after_a_partial_wait(monkeypatch):
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 1.0)
     monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.02)
     monkeypatch.setattr(teardown_mod, "EXIT_RETRY_AFTER_SECONDS", 0.1)
+    desk = teardown_desktop()
 
-    select_calls = []
-    monkeypatch.setattr(
-        teardown_mod.tabs, "select_tab", lambda hwnd, item: select_calls.append(1) or True
-    )
     send_calls = []
     monkeypatch.setattr(
         teardown_mod.tabs,
@@ -181,25 +171,23 @@ def test_execute_down_resends_exit_after_a_partial_wait(monkeypatch):
     )
     # Still "running" until the retry (2nd send) has happened.
     monkeypatch.setattr(psutil, "pid_exists", lambda pid: len(send_calls) < 2)
-    monkeypatch.setattr(teardown_mod.win32, "close_window", lambda hwnd: True)
 
-    plan = _plan(1, total_tabs=1, targets=[teardown_mod.Target("app-a", CWD_A, 111, _Item())])
-    result = teardown_mod.execute_down([plan], log=lambda *_: None)
+    result = teardown_mod.execute_down([_one_target()], log=lambda *_: None)
 
     # Initial send dismisses an overlay; the resend must not.
     assert send_calls == [True, False]
-    assert select_calls == [1, 1]  # re-foregrounded before resending
+    assert desk.selected == [1, 1]  # re-foregrounded before resending
     assert result["exited"] == [("app-a", CWD_A)]
     assert result["timed_out"] == []
 
 
-def test_execute_down_only_resends_once(monkeypatch):
+def test_execute_down_only_resends_once(monkeypatch, teardown_desktop):
     """A session that still hasn't exited after the retry just times out
     normally - the resend is a single extra attempt, not a repeated poke."""
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.3)
     monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.02)
     monkeypatch.setattr(teardown_mod, "EXIT_RETRY_AFTER_SECONDS", 0.05)
-    monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: True)
+    teardown_desktop()
     send_calls = []
     monkeypatch.setattr(
         teardown_mod.tabs,
@@ -213,20 +201,20 @@ def test_execute_down_only_resends_once(monkeypatch):
         lambda hwnd: (_ for _ in ()).throw(AssertionError("must not close a holdout window")),
     )
 
-    plan = _plan(1, total_tabs=1, targets=[teardown_mod.Target("app-a", CWD_A, 111, _Item())])
-    result = teardown_mod.execute_down([plan], log=lambda *_: None)
+    result = teardown_mod.execute_down([_one_target()], log=lambda *_: None)
 
     assert send_calls == [True, False]  # initial + exactly one resend, never more
     assert result["timed_out"] == [("app-a", CWD_A)]
 
 
-def test_execute_down_logs_when_the_resend_cannot_foreground(monkeypatch):
+def test_execute_down_logs_when_the_resend_cannot_foreground(monkeypatch, teardown_desktop):
     """The retry's foreground failure must be logged like the initial send's
     is - silently discarding it left operators with no clue the resend
     never actually happened."""
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.1)
     monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.02)
     monkeypatch.setattr(teardown_mod, "EXIT_RETRY_AFTER_SECONDS", 0.05)
+    teardown_desktop()
     select_calls = []
 
     def fake_select(hwnd, item):
@@ -234,21 +222,18 @@ def test_execute_down_logs_when_the_resend_cannot_foreground(monkeypatch):
         return len(select_calls) == 1  # succeeds initially, fails on the retry
 
     monkeypatch.setattr(teardown_mod.tabs, "select_tab", fake_select)
-    monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes", lambda *a, **k: None)
     monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
 
     logs = []
-    plan = _plan(1, total_tabs=1, targets=[teardown_mod.Target("app-a", CWD_A, 111, _Item())])
-    teardown_mod.execute_down([plan], log=logs.append)
+    teardown_mod.execute_down([_one_target()], log=logs.append)
 
     assert any("resend" in line and "app-a" in line for line in logs)
 
 
-def test_execute_down_leaves_window_open_when_a_tab_times_out(monkeypatch):
+def test_execute_down_leaves_window_open_when_a_tab_times_out(monkeypatch, teardown_desktop):
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: True)
-    monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes", lambda *a, **k: None)
+    teardown_desktop()
     # The pid never goes away -> the tab never "exits".
     monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
     monkeypatch.setattr(
@@ -257,8 +242,7 @@ def test_execute_down_leaves_window_open_when_a_tab_times_out(monkeypatch):
         lambda hwnd: (_ for _ in ()).throw(AssertionError("must not close a window with a holdout")),
     )
 
-    plan = _plan(1, total_tabs=1, targets=[teardown_mod.Target("app-a", CWD_A, 111, _Item())])
-    result = teardown_mod.execute_down([plan], log=lambda *_: None)
+    result = teardown_mod.execute_down([_one_target()], log=lambda *_: None)
 
     assert result["timed_out"] == [("app-a", CWD_A)]
     assert result["exited"] == []
@@ -266,12 +250,10 @@ def test_execute_down_leaves_window_open_when_a_tab_times_out(monkeypatch):
     assert result["left_open"] == [1]
 
 
-def test_execute_down_never_closes_a_window_with_a_non_claude_tab(monkeypatch):
+def test_execute_down_never_closes_a_window_with_a_non_claude_tab(monkeypatch, teardown_desktop):
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: True)
-    monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes", lambda *a, **k: None)
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: False)  # the Claude tab exits
+    teardown_desktop()  # the Claude tab exits
     monkeypatch.setattr(
         teardown_mod.win32,
         "close_window",
@@ -279,7 +261,7 @@ def test_execute_down_never_closes_a_window_with_a_non_claude_tab(monkeypatch):
     )
 
     # total_tabs=2 but only 1 target: a manual/plain tab shares this window.
-    plan = _plan(1, total_tabs=2, targets=[teardown_mod.Target("app-a", CWD_A, 111, _Item())])
+    plan = _plan(1, total_tabs=2, targets=[teardown_mod.Target("app-a", CWD_A, 111, OpaqueTab())])
     result = teardown_mod.execute_down([plan], log=lambda *_: None)
 
     assert result["exited"] == [("app-a", CWD_A)]
@@ -287,13 +269,13 @@ def test_execute_down_never_closes_a_window_with_a_non_claude_tab(monkeypatch):
     assert result["left_open"] == [1]
 
 
-def test_execute_down_never_types_into_a_window_that_did_not_actually_foreground(monkeypatch):
+def test_execute_down_never_types_into_a_window_that_did_not_actually_foreground(
+        monkeypatch, teardown_desktop):
     """select_tab returning False means SetForegroundWindow was refused by
     the OS — sending keystrokes anyway could type '/exit' into whatever
     unrelated window actually has focus. Must skip, not guess."""
+    desk = teardown_desktop()
     monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: False)
-    sent = []
-    monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes", lambda *a, **k: sent.append(1))
     monkeypatch.setattr(
         psutil,
         "pid_exists",
@@ -305,33 +287,29 @@ def test_execute_down_never_types_into_a_window_that_did_not_actually_foreground
         lambda hwnd: (_ for _ in ()).throw(AssertionError("must not close on a foreground failure")),
     )
 
-    plan = _plan(1, total_tabs=1, targets=[teardown_mod.Target("app-a", CWD_A, 111, _Item())])
-    result = teardown_mod.execute_down([plan], log=lambda *_: None)
+    result = teardown_mod.execute_down([_one_target()], log=lambda *_: None)
 
-    assert sent == []
+    assert desk.typed == []
     assert result["timed_out"] == [("app-a", CWD_A)]
     assert result["left_open"] == [1]
 
 
-def test_execute_down_reports_close_failure_without_crashing(monkeypatch):
+def test_execute_down_reports_close_failure_without_crashing(monkeypatch, teardown_desktop):
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: True)
-    monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes", lambda *a, **k: None)
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: False)
+    teardown_desktop()
     monkeypatch.setattr(teardown_mod.win32, "close_window", lambda hwnd: False)
-    # Still a live window - it refused WM_CLOSE rather than having vanished,
-    # which is what makes this a reportable failure instead of a self-close.
-    monkeypatch.setattr(teardown_mod.win32, "is_wt_window", lambda hwnd: True)
+    # Still a live window (the fixture's is_wt_window) - it refused WM_CLOSE
+    # rather than having vanished, which is what makes this a reportable
+    # failure instead of a self-close.
 
-    plan = _plan(1, total_tabs=1, targets=[teardown_mod.Target("app-a", CWD_A, 111, _Item())])
-    result = teardown_mod.execute_down([plan], log=lambda *_: None)
+    result = teardown_mod.execute_down([_one_target()], log=lambda *_: None)
 
     assert result["closed"] == []
     assert result["left_open"] == [1]
 
 
-def test_execute_down_counts_a_self_closed_window_as_closed(monkeypatch):
+def test_execute_down_counts_a_self_closed_window_as_closed(monkeypatch, teardown_desktop):
     """A window whose last tab closed itself is gone before WM_CLOSE lands.
 
     close_window returns False for a destroyed HWND for the same reason it does
@@ -341,14 +319,11 @@ def test_execute_down_counts_a_self_closed_window_as_closed(monkeypatch):
     """
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: True)
-    monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes", lambda *a, **k: None)
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: False)
+    teardown_desktop()
     monkeypatch.setattr(teardown_mod.win32, "close_window", lambda hwnd: False)
     monkeypatch.setattr(teardown_mod.win32, "is_wt_window", lambda hwnd: False)
 
-    plan = _plan(1, total_tabs=1, targets=[teardown_mod.Target("app-a", CWD_A, 111, _Item())])
-    result = teardown_mod.execute_down([plan], log=lambda *_: None)
+    result = teardown_mod.execute_down([_one_target()], log=lambda *_: None)
 
     assert result["closed"] == [1]
     assert result["left_open"] == []

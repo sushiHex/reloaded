@@ -13,21 +13,17 @@ import psutil
 import pytest
 
 import reloaded.teardown as teardown_mod
+from conftest import OpaqueTab
 
 CWD_A = r"C:\repos\app-a"
 CWD_B = r"C:\repos\app-b"
 
 
-class _Item:
-    """Opaque stand-in for a TabItemControl."""
-
-
 @pytest.fixture
-def clean_exit(monkeypatch):
+def clean_exit(monkeypatch, teardown_desktop):
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: True)
-    monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes", lambda *a, **k: None)
+    teardown_desktop()
     # Running when its turn comes, gone as soon as it is asked to quit: a
     # session already gone is never armed (test_a_gone_session_is_not_armed).
     asked = set()
@@ -38,7 +34,6 @@ def clean_exit(monkeypatch):
         return alive
 
     monkeypatch.setattr(psutil, "pid_exists", pid_exists)
-    monkeypatch.setattr(teardown_mod.win32, "close_window", lambda hwnd: True)
 
 
 def _plan(targets):
@@ -50,7 +45,7 @@ def _plan(targets):
 
 def test_before_exit_runs_for_each_target(clean_exit):
     armed = []
-    plan = _plan([("app-a", CWD_A, 111, _Item()), ("app-b", CWD_B, 222, _Item())])
+    plan = _plan([("app-a", CWD_A, 111, OpaqueTab()), ("app-b", CWD_B, 222, OpaqueTab())])
 
     teardown_mod.execute_down([plan], log=lambda *_: None, before_exit=armed.append)
 
@@ -64,7 +59,7 @@ def test_before_exit_runs_before_that_target_is_asked_to_exit(clean_exit, monkey
         teardown_mod.tabs, "send_quit_keystrokes",
         lambda *a, **k: order.append("exit"),
     )
-    plan = _plan([("app-a", CWD_A, 111, _Item())])
+    plan = _plan([("app-a", CWD_A, 111, OpaqueTab())])
 
     teardown_mod.execute_down(
         [plan], log=lambda *_: None, before_exit=lambda cwd: order.append("arm")
@@ -81,7 +76,7 @@ def test_each_target_is_armed_only_once_its_turn_comes(clean_exit, monkeypatch):
         teardown_mod.tabs, "send_quit_keystrokes",
         lambda *a, **k: order.append("exit"),
     )
-    plan = _plan([("app-a", CWD_A, 111, _Item()), ("app-b", CWD_B, 222, _Item())])
+    plan = _plan([("app-a", CWD_A, 111, OpaqueTab()), ("app-b", CWD_B, 222, OpaqueTab())])
 
     teardown_mod.execute_down(
         [plan], log=lambda *_: None, before_exit=lambda cwd: order.append(f"arm:{cwd}")
@@ -95,7 +90,7 @@ def test_a_target_that_cannot_be_foregrounded_is_never_armed(clean_exit, monkeyp
     one left on disk is a booby trap for the user's next manual exit."""
     monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: False)
     armed = []
-    plan = _plan([("app-a", CWD_A, 111, _Item())])
+    plan = _plan([("app-a", CWD_A, 111, OpaqueTab())])
 
     teardown_mod.execute_down([plan], log=lambda *_: None, before_exit=armed.append)
 
@@ -103,7 +98,7 @@ def test_a_target_that_cannot_be_foregrounded_is_never_armed(clean_exit, monkeyp
 
 
 def test_execute_down_still_works_with_no_hook(clean_exit):
-    plan = _plan([("app-a", CWD_A, 111, _Item())])
+    plan = _plan([("app-a", CWD_A, 111, OpaqueTab())])
 
     result = teardown_mod.execute_down([plan], log=lambda *_: None)
 

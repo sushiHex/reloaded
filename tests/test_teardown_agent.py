@@ -79,43 +79,36 @@ class _Item:
         return []
 
 
-def _run(monkeypatch, kinds):
-    import psutil
-
-    sent = []
+def _run(monkeypatch, teardown_desktop, kinds):
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: True)
-    monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes",
-                        lambda keys, **kw: sent.append(tuple(keys)))
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: False)
-    monkeypatch.setattr(teardown_mod.win32, "close_window", lambda hwnd: True)
+    desk = teardown_desktop()
 
     plan = teardown_mod.WindowPlan(
         hwnd=1, total_tabs=1, targets=[teardown_mod.Target("beta", CWD, 222, _Item())]
     )
     teardown_mod.execute_down([plan], log=lambda *_: None, kinds=kinds)
-    return sent
+    return desk.typed
 
 
-def test_a_codex_target_is_sent_two_interrupts(monkeypatch):
-    assert _run(monkeypatch, {norm(CWD): "codex"}) == [("{Ctrl}c", "{Ctrl}c")]
+def test_a_codex_target_is_sent_two_interrupts(monkeypatch, teardown_desktop):
+    assert _run(monkeypatch, teardown_desktop, {norm(CWD): "codex"}) == [("{Ctrl}c", "{Ctrl}c")]
 
 
-def test_a_claude_target_is_sent_exit(monkeypatch):
-    assert _run(monkeypatch, {norm(CWD): "claude"}) == [("/exit", "{Enter}")]
+def test_a_claude_target_is_sent_exit(monkeypatch, teardown_desktop):
+    assert _run(monkeypatch, teardown_desktop, {norm(CWD): "claude"}) == [("/exit", "{Enter}")]
 
 
-def test_an_unknown_target_is_treated_as_claude(monkeypatch):
+def test_an_unknown_target_is_treated_as_claude(monkeypatch, teardown_desktop):
     """Which is what every teardown before agent kinds assumed."""
-    assert _run(monkeypatch, {}) == [("/exit", "{Enter}")]
+    assert _run(monkeypatch, teardown_desktop, {}) == [("/exit", "{Enter}")]
 
 
-def test_kinds_may_be_omitted_entirely(monkeypatch):
-    assert _run(monkeypatch, None) == [("/exit", "{Enter}")]
+def test_kinds_may_be_omitted_entirely(monkeypatch, teardown_desktop):
+    assert _run(monkeypatch, teardown_desktop, None) == [("/exit", "{Enter}")]
 
 
-def test_omitting_kinds_asks_nothing_of_the_machine(monkeypatch):
+def test_omitting_kinds_asks_nothing_of_the_machine(monkeypatch, teardown_desktop):
     """The reason `execute_down` does not resolve kinds itself.
 
     Making omission mean "read each target's pid" is the tempting fix, and it
@@ -138,6 +131,6 @@ def test_omitting_kinds_asks_nothing_of_the_machine(monkeypatch):
     monkeypatch.setattr(teardown_mod.discover, "live_agents",
                         lambda: asked.append("sweep") or {})
 
-    _run(monkeypatch, None)
+    _run(monkeypatch, teardown_desktop, None)
 
     assert asked == [], "execute_down reached discovery for a caller that omitted kinds"

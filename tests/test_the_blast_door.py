@@ -20,6 +20,7 @@ import pytest
 import reloaded.win32 as win32_mod
 
 
+@pytest.mark.trips_the_blast_door
 def test_nothing_usable_comes_out_of_the_poisoned_module():
     """The guarantee, stated so it holds on every Python this package supports.
 
@@ -40,6 +41,7 @@ def test_nothing_usable_comes_out_of_the_poisoned_module():
             getattr(poison, attribute)
 
 
+@pytest.mark.trips_the_blast_door
 def test_any_uiautomation_attribute_is_refused():
     """Poisoned at the module, not at a list of known-dangerous functions. A
     name this package does not use today is still refused tomorrow."""
@@ -49,6 +51,22 @@ def test_any_uiautomation_attribute_is_refused():
         auto.SendKeys("/exit")
     with pytest.raises(AssertionError):
         auto.GetRootControl()
+
+
+@pytest.mark.trips_the_blast_door
+def test_a_refusal_that_was_swallowed_is_still_recorded():
+    """The tab readers catch Exception and read a failure as "no tabs", so
+    the refusal alone can vanish and leave a test passing on an answer it
+    never set up. The record is what the autouse fixture fails the test on;
+    this test is marked so that its own trip is not counted against it."""
+    poison = sys.modules["uiautomation"]
+
+    try:
+        poison.GetRootControl()
+    except Exception:
+        pass
+
+    assert poison.trips == ["GetRootControl"]
 
 
 def test_closing_a_real_terminal_window_is_refused(monkeypatch):

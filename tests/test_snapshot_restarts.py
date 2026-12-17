@@ -19,19 +19,16 @@ import types
 import pytest
 
 import reloaded.__main__ as main_mod
+from conftest import OpaqueTab
 from reloaded.paths import norm
 
 CWD = r"C:\repos\thing"
 
 
-class _Item:
-    pass
-
-
 def _plans():
     return [main_mod.teardown_mod.WindowPlan(
         hwnd=7, total_tabs=1,
-        targets=[main_mod.teardown_mod.Target("thing", CWD, 111, _Item())])]
+        targets=[main_mod.teardown_mod.Target("thing", CWD, 111, OpaqueTab())])]
 
 
 @pytest.fixture

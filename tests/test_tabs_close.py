@@ -173,17 +173,12 @@ def test_the_number_closed_is_reported():
 # ── wired into the real teardown ─────────────────────────────────────────
 
 
-def test_execute_down_closes_a_tab_the_shell_left_behind(monkeypatch):
+def test_execute_down_closes_a_tab_the_shell_left_behind(monkeypatch, teardown_desktop):
     """Without this the primitive has no production caller, and a
     hand-launched session leaves a dead prompt in the strip after `down`."""
-    import psutil
-
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: True)
-    monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes", lambda *a, **k: None)
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: False)
-    monkeypatch.setattr(teardown_mod.win32, "close_window", lambda hwnd: True)
+    teardown_desktop()
 
     button = _Button()
     teardown_mod.execute_down([_plan(_Item(button), total_tabs=2)],
@@ -192,17 +187,16 @@ def test_execute_down_closes_a_tab_the_shell_left_behind(monkeypatch):
     assert button._pattern.invoked == 1
 
 
-def test_execute_down_leaves_the_tab_of_a_session_that_would_not_exit(monkeypatch):
+def test_execute_down_leaves_the_tab_of_a_session_that_would_not_exit(
+        monkeypatch, teardown_desktop):
     """It is still running behind that tab."""
     import psutil
 
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
     monkeypatch.setattr(teardown_mod, "EXIT_RETRY_AFTER_SECONDS", 999)
-    monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: True)
-    monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes", lambda *a, **k: None)
+    teardown_desktop()
     monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
-    monkeypatch.setattr(teardown_mod.win32, "close_window", lambda hwnd: True)
 
     button = _Button()
     teardown_mod.execute_down([_plan(_Item(button), total_tabs=2)],
