@@ -161,8 +161,8 @@ def shell_marker(pid: int) -> pathlib.Path:
 def shell_stop(pid: int) -> pathlib.Path:
     """`down`'s word to one tab's shell that its session is being ended for
     good: the tab closes when the session goes, instead of waiting for an
-    Enter (deploy.ended_prompt). Beside the shell's marker, under the name the
-    loop derives from it."""
+    Enter (deploy.ended_prompt). Beside the shell's marker; the loop builds
+    both names from these two functions."""
     return restart_marker_dir() / f"shell-{pid}.stop"
 
 

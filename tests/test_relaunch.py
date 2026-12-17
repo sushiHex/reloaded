@@ -87,6 +87,12 @@ def desk(monkeypatch, tmp_path):
 
     monkeypatch.setattr(discover_mod, "_ps",
                         lambda: types.SimpleNamespace(Process=_process))
+    # The same machine as the kernel's process list, read when asked, so a
+    # test that rewires a parent first is seen as it leaves it.
+    monkeypatch.setattr(relaunch_mod.win32_mod, "process_table", lambda: {
+        p.pid: relaunch_mod.win32_mod.Proc(p._parent.pid if p._parent else 0,
+                                           p._name, p._created)
+        for p in table.values()})
     monkeypatch.setattr(discover_mod, "launcher_kind",
                         lambda pid: discover_mod.RELOADED)
     marker = tmp_path / "m.marker"
@@ -533,6 +539,18 @@ def test_this_process_and_what_hangs_off_it_are_spared(desk):
     assert not desk.helper_child.ended
 
 
+def test_a_child_the_process_table_does_not_hold_is_spared(desk):
+    """Started since the table was read, or gone already, it has no line to be
+    judged by - so it is left, as one whose parents() failed always was."""
+    late = _Proc(80, "node.exe", parent=desk.session)
+    desk.session._children.append(late)
+
+    relaunch_mod._end(desk.session)
+
+    assert not late.ended
+    assert desk.mcp.ended
+
+
 def test_the_fallback_works_from_outside_the_session(desk):
     """The helper that runs it is nobody's descendant by then."""
     desk.me._parent = None
@@ -676,6 +694,8 @@ def helper(monkeypatch, tmp_path):
     monkeypatch.setattr(relaunch_mod, "_end", _end)
     monkeypatch.setattr(discover_mod, "_ps", lambda: types.SimpleNamespace(
         Process=lambda pid: _Proc(pid)))
+    # This process is nobody's child here: the helper is outside the session.
+    monkeypatch.setattr(relaunch_mod.win32_mod, "process_table", _outside)
     state["marker"] = marker
     return state
 
@@ -701,12 +721,35 @@ def test_the_session_is_asked_to_quit_with_its_own_keys(helper):
     assert helper["ended"] == []
 
 
+def _outside():
+    """A process table holding this process, with no parent."""
+    return {os.getpid(): relaunch_mod.win32_mod.Proc(0, "python.exe", 2.0)}
+
+
 def _inside_until(helper, monkeypatch, moment):
     """This process descends from the session (pid 20) until `moment`."""
-    session = _Proc(20)
-    monkeypatch.setattr(discover_mod, "_ps", lambda: types.SimpleNamespace(
-        Process=lambda pid: _Proc(pid, parent=session
-                                  if helper["now"] < moment else None)))
+    proc = relaunch_mod.win32_mod.Proc
+    monkeypatch.setattr(relaunch_mod.win32_mod, "process_table", lambda: (
+        {os.getpid(): proc(20, "python.exe", 2.0), 20: proc(0, "claude.exe", 1.0)}
+        if helper["now"] < moment else _outside()))
+
+
+def _unreadable():
+    raise OSError("NtQuerySystemInformation failed")
+
+
+@pytest.mark.parametrize("table", [_unreadable, dict], ids=["unreadable", "without-us"])
+def test_a_process_table_that_says_nothing_is_not_read_as_outside(helper, monkeypatch,
+                                                                  table):
+    """One that failed, or does not hold this process, cannot show it has left
+    the session's tree. Read as outside, the session would be quit with the
+    helper possibly still inside it - so the restart is called off instead."""
+    monkeypatch.setattr(relaunch_mod.win32_mod, "process_table", table)
+
+    _bring_back(helper)
+
+    assert helper["keys"] == []
+    assert not helper["marker"].exists()
 
 
 def test_the_keys_wait_until_the_helper_is_outside_the_session(helper, monkeypatch):
