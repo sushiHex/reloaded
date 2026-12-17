@@ -18,7 +18,7 @@ from reloaded.layout import Tab, save
 from reloaded.paths import norm, parked_record
 from reloaded.win32 import Proc
 
-from conftest import MONITORS, make_layout, make_window
+from conftest import cli_args, make_layout, make_window, MONITORS
 
 APP = r"C:\repos\app"
 SITE = r"C:\repos\site"
@@ -55,7 +55,7 @@ def test_a_record_that_cannot_be_read_is_skipped():
 def test_unpark_removes_every_kind_s_record_for_the_directory(capsys):
     _park(agent="codex")
     _park(agent="claude")
-    args = types.SimpleNamespace(repo=APP, repos_root=r"C:\repos")
+    args = cli_args(repo=APP)
     assert main_mod.cmd_unpark(args) == 0
     assert parked_mod.load_all() == []
     assert main_mod.cmd_unpark(args) == 1
@@ -122,8 +122,7 @@ def test_open_refuses_a_parked_repo(capsys, monkeypatch):
     _park()
     monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: True)
     monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: {})
-    args = types.SimpleNamespace(repo=APP, repos_root=r"C:\repos", dry_run=True,
-                                 layout="default")
+    args = cli_args(repo=APP, dry_run=True)
     assert main_mod.cmd_open(args) == 1
     assert "Parked" in capsys.readouterr().out
 
@@ -247,7 +246,7 @@ def desktop(tmp_path, monkeypatch):
 
 def test_status_names_a_parked_tab(desktop, capsys):
     _park()
-    args = types.SimpleNamespace(layout="default", repos_root=r"C:\repos", json=True)
+    args = cli_args(json=True)
     main_mod.cmd_status(args)
     doc = json.loads(capsys.readouterr().out)
     assert [t["state"] for t in doc["tabs"]] == ["parked", "running"]

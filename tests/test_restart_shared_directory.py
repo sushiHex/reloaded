@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import cli_args
+from conftest import cli_args, OpaqueTab
 import reloaded.__main__ as main_mod
 from reloaded.paths import norm
 
@@ -28,15 +28,11 @@ SHARED = r"C:\repos\shared"
 ALONE = r"C:\repos\alone"
 
 
-class _Item:
-    """Opaque stand-in for a TabItemControl, as in test_teardown.py."""
-
-
 def _plan(*cwds):
     return main_mod.teardown_mod.WindowPlan(
         hwnd=1, total_tabs=len(cwds),
         targets=[main_mod.teardown_mod.Target(c.rsplit("\\", 1)[-1], c, 111,
-                                              _Item())
+                                              OpaqueTab())
                  for c in cwds])
 
 

@@ -9,17 +9,13 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import cli_args
+from conftest import cli_args, OpaqueTab
 import reloaded.__main__ as main_mod
 from reloaded.paths import norm
 
 CWD_A = r"C:\repos\app-a"
 CWD_B = r"C:\repos\app-b"
 OLD_PID_A, OLD_PID_B = 111, 222
-
-
-class _Item:
-    """Opaque stand-in for a TabItemControl."""
 
 
 @pytest.fixture
@@ -74,7 +70,7 @@ def world(monkeypatch, tmp_path):
                 if only is None or norm(c) in {norm(x) for x in only}]
         if not keep:
             return []
-        targets = [main_mod.teardown_mod.Target(f"tab-{i}", c, w["pids"][norm(c)], _Item())
+        targets = [main_mod.teardown_mod.Target(f"tab-{i}", c, w["pids"][norm(c)], OpaqueTab())
                    for i, c in enumerate(keep)]
         return [main_mod.teardown_mod.WindowPlan(hwnd=1, total_tabs=len(targets),
                                                  targets=targets)]

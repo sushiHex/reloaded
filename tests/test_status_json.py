@@ -11,13 +11,12 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import re
-import types
 
 import pytest
 
 import reloaded.__main__ as main_mod
 import reloaded.discover as discover_mod
-from conftest import MONITORS, make_layout, make_window
+from conftest import cli_args, make_layout, make_window, MONITORS
 from reloaded.layout import Tab, save
 from reloaded.paths import norm
 
@@ -55,8 +54,7 @@ def desktop(tmp_path, monkeypatch):
 
 
 def _run(capsys, *, as_json):
-    args = types.SimpleNamespace(layout="default", repos_root=r"C:\repos",
-                                 json=as_json)
+    args = cli_args(json=as_json)
     rc = main_mod.cmd_status(args)
     return rc, capsys.readouterr().out
 

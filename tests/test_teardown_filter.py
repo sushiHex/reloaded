@@ -6,16 +6,13 @@ monkeypatched at the module boundary.
 from __future__ import annotations
 
 import reloaded.teardown as teardown_mod
+from conftest import OpaqueTab
 from reloaded.paths import norm
 
 REPOS = r"C:\Users\k\repos"
 CWD_A = r"C:\Users\k\repos\app-a"
 CWD_B = r"C:\Users\k\repos\app-b"
 CWD_C = r"C:\Users\k\repos\app-c"
-
-
-class _Item:
-    """Opaque stand-in for a TabItemControl."""
 
 
 def _stub(monkeypatch, windows: dict[int, list[str]], live: dict[str, int]):
@@ -26,7 +23,7 @@ def _stub(monkeypatch, windows: dict[int, list[str]], live: dict[str, int]):
     monkeypatch.setattr(
         teardown_mod.tabs,
         "list_tab_items",
-        lambda hwnd: [(t, _Item()) for t in windows[hwnd]],
+        lambda hwnd: [(t, OpaqueTab()) for t in windows[hwnd]],
     )
 
 
@@ -131,30 +128,22 @@ def test_an_unknown_repo_selects_nothing(monkeypatch):
 # ── execute_down, close_emptied ──────────────────────────────────────────
 
 
-def _exit_cleanly(monkeypatch):
-    """Every tab reports its pid gone on the first poll."""
-    import psutil
-
+def _exit_cleanly(monkeypatch, teardown_desktop):
+    """Every tab reports its pid gone on the first poll. Returns the windows
+    closed."""
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: True)
-    monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes", lambda *a, **k: None)
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: False)
-    closed = []
-    monkeypatch.setattr(
-        teardown_mod.win32, "close_window", lambda hwnd: closed.append(hwnd) or True
-    )
-    return closed
+    return teardown_desktop().closed
 
 
 def _one_tab_window():
     return teardown_mod.WindowPlan(
-        hwnd=1, total_tabs=1, targets=[teardown_mod.Target("app-a", CWD_A, 111, _Item())]
+        hwnd=1, total_tabs=1, targets=[teardown_mod.Target("app-a", CWD_A, 111, OpaqueTab())]
     )
 
 
-def test_execute_down_still_closes_an_emptied_window_by_default(monkeypatch):
-    closed = _exit_cleanly(monkeypatch)
+def test_execute_down_still_closes_an_emptied_window_by_default(monkeypatch, teardown_desktop):
+    closed = _exit_cleanly(monkeypatch, teardown_desktop)
 
     result = teardown_mod.execute_down([_one_tab_window()], log=lambda *_: None)
 
@@ -162,12 +151,12 @@ def test_execute_down_still_closes_an_emptied_window_by_default(monkeypatch):
     assert result["closed"] == [1]
 
 
-def test_close_emptied_false_leaves_the_window_standing(monkeypatch):
+def test_close_emptied_false_leaves_the_window_standing(monkeypatch, teardown_desktop):
     """A restarted tab relaunches inside the shell it already had, so its
     window must survive the exit. Left to its default, execute_down sees
     len(targets) == total_tabs on a single-session window and sends WM_CLOSE
     to the window the tab is about to come back in."""
-    closed = _exit_cleanly(monkeypatch)
+    closed = _exit_cleanly(monkeypatch, teardown_desktop)
 
     result = teardown_mod.execute_down(
         [_one_tab_window()], log=lambda *_: None, close_emptied=False
@@ -177,11 +166,11 @@ def test_close_emptied_false_leaves_the_window_standing(monkeypatch):
     assert result["closed"] == []
 
 
-def test_close_emptied_false_does_not_blame_non_claude_tabs(monkeypatch):
+def test_close_emptied_false_does_not_blame_non_claude_tabs(monkeypatch, teardown_desktop):
     """The default path explains a surviving window by saying it holds tabs we
     did not start. Under close_emptied=False that reason is invented — the
     window survived because the caller asked it to."""
-    _exit_cleanly(monkeypatch)
+    _exit_cleanly(monkeypatch, teardown_desktop)
     lines = []
 
     teardown_mod.execute_down(
@@ -191,9 +180,9 @@ def test_close_emptied_false_does_not_blame_non_claude_tabs(monkeypatch):
     assert not any("non-Claude tabs" in line for line in lines), lines
 
 
-def test_close_emptied_false_still_reports_which_sessions_exited(monkeypatch):
+def test_close_emptied_false_still_reports_which_sessions_exited(monkeypatch, teardown_desktop):
     """The caller needs the exit result to tell a relaunch from a timeout."""
-    _exit_cleanly(monkeypatch)
+    _exit_cleanly(monkeypatch, teardown_desktop)
 
     result = teardown_mod.execute_down(
         [_one_tab_window()], log=lambda *_: None, close_emptied=False

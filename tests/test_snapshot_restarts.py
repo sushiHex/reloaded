@@ -14,24 +14,19 @@ from a new direction.
 """
 from __future__ import annotations
 
-import types
-
 import pytest
 
 import reloaded.__main__ as main_mod
+from conftest import cli_args, OpaqueTab
 from reloaded.paths import norm
 
 CWD = r"C:\repos\thing"
 
 
-class _Item:
-    pass
-
-
 def _plans():
     return [main_mod.teardown_mod.WindowPlan(
         hwnd=7, total_tabs=1,
-        targets=[main_mod.teardown_mod.Target("thing", CWD, 111, _Item())])]
+        targets=[main_mod.teardown_mod.Target("thing", CWD, 111, OpaqueTab())])]
 
 
 @pytest.fixture
@@ -61,7 +56,7 @@ def sources(monkeypatch):
 
 
 def _snapshot(sources) -> main_mod._Restarting:
-    args = types.SimpleNamespace(layout="default")
+    args = cli_args()
     return main_mod._snapshot_restarts(_plans(), args)[0]
 
 

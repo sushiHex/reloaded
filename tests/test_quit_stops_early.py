@@ -22,6 +22,7 @@ import pytest
 
 import reloaded.tabs as tabs_mod
 import reloaded.teardown as teardown_mod
+from conftest import SelectableTab
 
 
 @pytest.fixture
@@ -94,22 +95,6 @@ def test_no_predicate_means_send_everything(keys):
 # ── what _send_exit asks ──────────────────────────────────────────────────
 
 
-class _Tab:
-    def __init__(self, selected=True):
-        self.selected = selected
-
-    def GetSelectionItemPattern(self):
-        tab = self
-
-        class _P:
-            IsSelected = property(lambda _self: tab.selected)
-
-            def Select(_self):
-                tab.selected = True
-
-        return _P()
-
-
 def _capture(monkeypatch):
     """Run _send_exit against fakes and hand back the predicate it built."""
     asked = {}
@@ -127,7 +112,7 @@ def test_a_dead_session_needs_no_more_keys(monkeypatch):
     import psutil
     monkeypatch.setattr(psutil, "pid_exists", lambda pid: False)
 
-    teardown_mod._send_exit(1, _Tab(), pid=4321)
+    teardown_mod._send_exit(1, SelectableTab(), pid=4321)
 
     assert asked["predicate"]() is False
 
@@ -139,7 +124,7 @@ def test_a_tab_that_lost_the_selection_needs_no_more_keys(monkeypatch):
     import psutil
     monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
 
-    teardown_mod._send_exit(1, _Tab(selected=False), pid=4321)
+    teardown_mod._send_exit(1, SelectableTab(selected=False), pid=4321)
 
     assert asked["predicate"]() is False
 
@@ -149,7 +134,7 @@ def test_a_live_session_in_a_selected_tab_gets_the_rest(monkeypatch):
     import psutil
     monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
 
-    teardown_mod._send_exit(1, _Tab(), pid=4321)
+    teardown_mod._send_exit(1, SelectableTab(), pid=4321)
 
     assert asked["predicate"]() is True
 
@@ -162,6 +147,6 @@ def test_claude_still_gets_its_enter(monkeypatch):
     import psutil
     monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
 
-    teardown_mod._send_exit(1, _Tab(), quit_keys=("/exit", "{Enter}"), pid=4321)
+    teardown_mod._send_exit(1, SelectableTab(), quit_keys=("/exit", "{Enter}"), pid=4321)
 
     assert asked["predicate"]() is True

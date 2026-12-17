@@ -10,7 +10,7 @@ import pytest
 
 import reloaded.deploy as deploy_mod
 import reloaded.editor as editor_mod
-from conftest import make_layout, make_window
+from conftest import drive_editor, one_window_layout
 from reloaded.layout import Tab
 
 
@@ -35,13 +35,9 @@ def test_the_editors_recapture_stands_down_during_a_restore(monkeypatch, capsys)
         raise AssertionError("recaptured while a restore was still starting")
 
     monkeypatch.setattr(editor_mod.capture_mod, "capture_live", _must_not_capture)
-    monkeypatch.setattr("builtins.input", lambda *a: next(_commands))
-    _commands = iter(["c", "q"])
 
-    lo = make_layout([make_window([0, 0, 800, 600],
-                                  [Tab(cwd=r"C:\repos\app", title="app")])])
-    editor_mod.run(lo, "layout.json", r"C:\repos",
-                   lambda *a: pytest.fail("nothing here saves"))
+    drive_editor(monkeypatch, one_window_layout("app"), "layout.json", ["c"],
+                 ending=("q",), save=lambda *a: pytest.fail("nothing here saves"))
 
     assert "still starting" in capsys.readouterr().out
 
@@ -50,16 +46,10 @@ def test_the_editor_recaptures_normally_when_no_restore_is_running(monkeypatch):
     captured = []
     monkeypatch.setattr(
         editor_mod.capture_mod, "capture_live",
-        lambda root, previous: captured.append(1) or make_layout(
-            [make_window([0, 0, 800, 600],
-                         [Tab(cwd=r"C:\repos\app", title="app")])]))
-    _commands = iter(["c", "q", "y"])
-    monkeypatch.setattr("builtins.input", lambda *a: next(_commands))
+        lambda root, previous: captured.append(1) or one_window_layout("app"))
 
-    lo = make_layout([make_window([0, 0, 800, 600],
-                                  [Tab(cwd=r"C:\repos\app", title="app")])])
-    editor_mod.run(lo, "layout.json", r"C:\repos",
-                   lambda *a: pytest.fail("nothing here saves"))
+    drive_editor(monkeypatch, one_window_layout("app"), "layout.json", ["c"],
+                 save=lambda *a: pytest.fail("nothing here saves"))
 
     assert captured == [1]
 

@@ -12,9 +12,7 @@ taught the reader that a restore had failed when it had not.
 """
 from __future__ import annotations
 
-import types
-
-from conftest import spawned, staggered_plan
+from conftest import cli_args, spawned, staggered_plan
 import reloaded.__main__ as main_mod
 import reloaded.deploy as deploy_mod
 from reloaded.paths import norm
@@ -65,8 +63,7 @@ def test_a_deploy_says_the_rest_are_still_coming(monkeypatch, capsys):
 
     main_mod._deploy_layout(
         main_mod.layout_mod.Layout(version=1, saved_ts="", monitors=[], windows=[]),
-        types.SimpleNamespace(repos_root=r"C:\repos", unattended=False,
-                              layout="default", dry_run=False),
+        cli_args(),
     )
 
     out = capsys.readouterr().out

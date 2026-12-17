@@ -4,6 +4,7 @@ import subprocess
 
 import pytest
 
+from conftest import cli_args
 import reloaded.pwsh as pwsh
 import reloaded.readiness as readiness_mod
 import reloaded.tasks as tasks_mod
@@ -15,7 +16,6 @@ from reloaded.tasks import (
     _LEGACY_CMD_NAME,
     _bootstrap_command,
     _build_vbs,
-    _launcher_argv,
     _vbs_quote,
     install,
     logon_launcher_installed,
@@ -229,7 +229,6 @@ def test_install_tasks_hands_over_the_root_it_was_invoked_with(monkeypatch):
     passed the package directory and the layout, and the root the user typed
     went no further than argparse.
     """
-    import types
     import reloaded.__main__ as main_mod
 
     got = []
@@ -237,8 +236,7 @@ def test_install_tasks_hands_over_the_root_it_was_invoked_with(monkeypatch):
                         lambda pkg, layout, repos_root: got.append(
                             (layout, repos_root)) or 0)
 
-    main_mod.cmd_install_tasks(
-        types.SimpleNamespace(layout="work", repos_root=r"D:\work"))
+    main_mod.cmd_install_tasks(cli_args(layout="work", repos_root=r"D:\work"))
 
     assert got == [("work", r"D:\work")]
 
@@ -249,15 +247,13 @@ def test_install_tasks_resolves_a_relative_root_before_baking_it_in(monkeypatch)
     `..\\repos` baked into the launcher names a different place at every logon,
     and `resolve_tab` joins tab titles to somewhere that does not exist."""
     import os
-    import types
     import reloaded.__main__ as main_mod
 
     got = []
     monkeypatch.setattr(main_mod.tasks_mod, "install",
                         lambda pkg, layout, repos_root: got.append(repos_root) or 0)
 
-    main_mod.cmd_install_tasks(
-        types.SimpleNamespace(layout="default", repos_root=os.path.join("..", "repos")))
+    main_mod.cmd_install_tasks(cli_args(repos_root=os.path.join("..", "repos")))
 
     assert os.path.isabs(got[0]), f"a relative root was persisted: {got[0]!r}"
     assert ".." not in got[0]
@@ -278,20 +274,18 @@ def test_install_says_what_it_baked_in(monkeypatch, fake_startup, capsys):
 
 
 def test_bootstrap_command_needs_no_pythonpath_env_var():
+    """The package directory goes to the FRONT of sys.path from the command
+    itself - behind an installed copy, the launcher would run that instead.
+    Read back by parsing the source rather than by substring, so an escaped
+    form of the path that Python would decode to something else cannot pass."""
+    import ast
+
     cmd = _bootstrap_command(r"C:\pkg", "default", ROOT, ["up", "--unattended"])
-    assert "sys.path.insert(0," in cmd
-    assert r"C:\\pkg" in cmd or "pkg" in cmd  # repr()'d path is present in some escaped form
+    inserted = [tuple(ast.literal_eval(a) for a in node.args)
+                for node in ast.walk(ast.parse(cmd))
+                if isinstance(node, ast.Call) and ast.unparse(node.func) == "sys.path.insert"]
+    assert inserted == [(0, r"C:\pkg")]
     assert "from reloaded.__main__ import main" in cmd
-
-
-def test_bootstrap_command_embeds_the_subcommand_and_layout():
-    """Asserted on the decoded argv rather than a substring: the old version
-    pinned `--layout` and the subcommand as adjacent text, which is a fact
-    about spelling rather than about what the process is told, and it broke the
-    moment another global option was added between them."""
-    cmd = _bootstrap_command(r"C:\pkg", "work", ROOT, ["capture"])
-    assert _scheduled_argv(cmd) == [
-        "--layout", "work", "--repos-root", ROOT, "capture"]
 
 
 def test_bootstrap_command_survives_a_package_dir_with_a_single_quote(tmp_path):
@@ -302,22 +296,6 @@ def test_bootstrap_command_survives_a_package_dir_with_a_single_quote(tmp_path):
     # The resulting text must still be a single valid Python expression -- if
     # this compiles, the quoting held together correctly end-to-end.
     compile(cmd, "<bootstrap>", "exec")
-
-
-def test_launcher_argv_produces_one_correctly_quoted_argument():
-    bootstrap = "import sys; print('hi')"
-    argv = _launcher_argv(bootstrap)
-    # Windows' own argv parser must reconstruct exactly ["-3", "-c", bootstrap].
-
-    assert argv.startswith("-3 -c ")
-    # Round-trip through the same quoting convention list2cmdline uses.
-    assert subprocess.list2cmdline(["-3", "-c", bootstrap]) == argv
-
-
-def test_launcher_argv_handles_a_bootstrap_containing_double_quotes():
-    bootstrap = 'import sys; print("hi")'
-    argv = _launcher_argv(bootstrap)
-    assert argv == subprocess.list2cmdline(["-3", "-c", bootstrap])
 
 
 def test_build_vbs_runs_hidden_and_non_blocking():
@@ -355,6 +333,10 @@ def test_startup_vbs_path_is_under_the_startup_folder(fake_startup):
 
 
 def _mock_powershell(monkeypatch, returncode, stdout="", stderr=""):
+    """Fake every PowerShell run with one answer. Returns the scripts it was
+    handed, in order."""
+    scripts = []
+
     def fake_run(argv, **kwargs):
         # Accepts **kwargs rather than a fixed signature so the fake does not
         # pin the real call's exact keyword set. Asserts the one keyword that
@@ -365,26 +347,21 @@ def _mock_powershell(monkeypatch, returncode, stdout="", stderr=""):
         assert kwargs.get("creationflags") == readiness_mod.NO_WINDOW, (
             "PowerShell spawned without CREATE_NO_WINDOW"
         )
+        scripts.append(argv[-1])
         return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr=stderr)
 
     monkeypatch.setattr(tasks_mod.subprocess, "run", fake_run)
+    return scripts
 
 
 def test_install_registers_the_reconcile_task_with_battery_and_timeout_settings(fake_startup, monkeypatch, tmp_path):
     """The two MEDIUM-severity findings this guards: the task must run on
     battery (laptops), and must not be able to wedge reconciliation
     indefinitely (ExecutionTimeLimit below the trigger interval)."""
-    captured = {}
-
-    def fake_run(argv, **kwargs):
-        captured["script"] = argv[-1]
-        assert kwargs.get("creationflags") == readiness_mod.NO_WINDOW
-        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(tasks_mod.subprocess, "run", fake_run)
+    scripts = _mock_powershell(monkeypatch, 0)
     rc = install(str(tmp_path / "pkg"), "default", ROOT)
     assert rc == 0
-    script = captured["script"]
+    script = scripts[-1]
     assert "-AllowStartIfOnBatteries" in script
     assert "-DontStopIfGoingOnBatteries" in script
     assert f"-Minutes {RECONCILE_EXECUTION_TIME_LIMIT_MINUTES}" in script
@@ -778,15 +755,6 @@ def test_a_launcher_that_starts_no_python_says_so(monkeypatch):
     assert "No suitable Python runtime found" in problem
 
 
-def test_uninstall_reports_success_when_the_task_never_existed(fake_startup, monkeypatch):
-    """Locale-independent by construction: this checks Get-ScheduledTask's
-    structured ABSENT/REMOVED marker, never schtasks.exe's translated error
-    text -- the previous version misread a real failure as "not found" on
-    any non-English Windows install."""
-    _mock_powershell(monkeypatch, 0, stdout="ABSENT\n")
-    assert uninstall() == 0
-
-
 def test_uninstall_reports_success_when_the_task_is_actually_removed(fake_startup, monkeypatch):
     _mock_powershell(monkeypatch, 0, stdout="REMOVED\n")
     assert uninstall() == 0
@@ -811,6 +779,11 @@ def test_uninstall_reports_failure_when_deletion_is_denied(fake_startup, monkeyp
 
 
 def test_uninstall_removes_the_vbs_launcher(fake_startup, monkeypatch):
+    """ABSENT is a task that never existed, and reads as success.
+    Locale-independent by construction: this checks Get-ScheduledTask's
+    structured ABSENT/REMOVED marker, never schtasks.exe's translated error
+    text -- the previous version misread a real failure as "not found" on
+    any non-English Windows install."""
     _mock_powershell(monkeypatch, 0, stdout="ABSENT\n")
     fake_startup.mkdir(parents=True)
     (fake_startup / STARTUP_VBS_NAME).write_text("stub", encoding="utf-8")

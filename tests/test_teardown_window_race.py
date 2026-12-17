@@ -17,59 +17,47 @@ import pytest
 
 import reloaded.tabs as tabs_mod
 import reloaded.teardown as teardown_mod
-import reloaded.win32 as win32_mod
+from conftest import OpaqueTab
 
 CWD = r"C:\repos\app"
 
 
-class _Item:
-    pass
-
-
 @pytest.fixture
-def desktop(monkeypatch):
-    seen = {"closed_windows": [], "tabs_now": []}
-
-    import psutil
-    monkeypatch.setattr(tabs_mod, "select_tab", lambda hwnd, item, **kw: True)
-    monkeypatch.setattr(tabs_mod, "send_quit_keystrokes", lambda keys, **kw: len(keys))
+def desktop(monkeypatch, teardown_desktop):
+    """`tabs_now` is what the window holds when teardown re-asks."""
+    desk = teardown_desktop(typed=len)
     monkeypatch.setattr(tabs_mod, "close_tab", lambda item: True)
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: False)
     monkeypatch.setattr(teardown_mod.time, "sleep", lambda s: None)
-    monkeypatch.setattr(win32_mod, "is_wt_window", lambda hwnd: True)
-    monkeypatch.setattr(win32_mod, "close_window",
-                        lambda hwnd: seen["closed_windows"].append(hwnd) or True)
-    monkeypatch.setattr(tabs_mod, "list_tab_items", lambda hwnd: seen["tabs_now"])
-    return seen
+    return desk
 
 
 def _plan():
     return teardown_mod.WindowPlan(
         hwnd=0x10, total_tabs=1,
-        targets=[teardown_mod.Target("app", CWD, 111, _Item())])
+        targets=[teardown_mod.Target("app", CWD, 111, OpaqueTab())])
 
 
 def test_an_emptied_window_is_still_closed(desktop):
     """The behaviour the re-count must not cost: nothing left, so close it."""
-    desktop["tabs_now"] = []
+    desktop.tabs_now = []
 
     teardown_mod.execute_down([_plan()], log=lambda *a: None)
 
-    assert desktop["closed_windows"] == [0x10]
+    assert desktop.closed == [0x10]
 
 
 def test_a_tab_opened_during_teardown_is_not_closed_over(desktop):
-    desktop["tabs_now"] = [("new-repo", _Item())]
+    desktop.tabs_now = [("new-repo", OpaqueTab())]
 
     teardown_mod.execute_down([_plan()], log=lambda *a: None)
 
-    assert desktop["closed_windows"] == []
+    assert desktop.closed == []
 
 
 def test_the_user_is_told_why_the_window_was_left(desktop):
     """Silence here reads as "it refused to close", which is a different
     problem with a different answer."""
-    desktop["tabs_now"] = [("new-repo", _Item())]
+    desktop.tabs_now = [("new-repo", OpaqueTab())]
     lines = []
 
     teardown_mod.execute_down([_plan()], log=lines.append)
@@ -79,7 +67,7 @@ def test_the_user_is_told_why_the_window_was_left(desktop):
 
 
 def test_that_window_is_reported_as_left_open(desktop):
-    desktop["tabs_now"] = [("new-repo", _Item())]
+    desktop.tabs_now = [("new-repo", OpaqueTab())]
 
     result = teardown_mod.execute_down([_plan()], log=lambda *a: None)
 
@@ -96,16 +84,16 @@ def test_an_unreadable_window_does_not_block_the_close(desktop, monkeypatch):
 
     teardown_mod.execute_down([_plan()], log=lambda *a: None)
 
-    assert desktop["closed_windows"] == [0x10]
+    assert desktop.closed == [0x10]
 
 
 def test_a_window_with_untouched_tabs_still_says_so(desktop):
     """The pre-existing reason for leaving a window open, which must not get
     reworded into the new one."""
-    desktop["tabs_now"] = []
+    desktop.tabs_now = []
     plan = teardown_mod.WindowPlan(
         hwnd=0x10, total_tabs=3,
-        targets=[teardown_mod.Target("app", CWD, 111, _Item())])
+        targets=[teardown_mod.Target("app", CWD, 111, OpaqueTab())])
     lines = []
 
     teardown_mod.execute_down([plan], log=lines.append)

@@ -18,42 +18,30 @@ import pytest
 
 import reloaded.tabs as tabs_mod
 import reloaded.teardown as teardown_mod
-import reloaded.win32 as win32_mod
+from conftest import OpaqueTab
 from reloaded.paths import norm
 
 CWD = r"C:\repos\demo"
 
 
-class _Item:
-    """Stands in for a UIA tab element. Never touched for real."""
-
-
 @pytest.fixture
-def desktop(monkeypatch):
-    """Fakes for every desktop effect execute_down reaches for."""
-    seen = {"selected": [], "typed": [], "closed_tabs": [], "closed_windows": []}
-
-    monkeypatch.setattr(tabs_mod, "select_tab",
-                        lambda hwnd, item, **kw: seen["selected"].append(hwnd) or True)
-    monkeypatch.setattr(tabs_mod, "send_quit_keystrokes",
-                        lambda keys, **kw: seen["typed"].append(tuple(keys)))
+def desktop(monkeypatch, teardown_desktop):
+    """Fakes for every desktop effect execute_down reaches for, the tab's own
+    close button included: `closed_tabs` records what it closed."""
+    desk = teardown_desktop()
+    desk.closed_tabs = []
     monkeypatch.setattr(tabs_mod, "close_tab",
-                        lambda item: seen["closed_tabs"].append(item) or True)
-    monkeypatch.setattr(win32_mod, "close_window",
-                        lambda hwnd: seen["closed_windows"].append(hwnd) or True)
-    monkeypatch.setattr(win32_mod, "is_wt_window", lambda hwnd: True)
+                        lambda item: desk.closed_tabs.append(item) or True)
 
     # The session ends the moment it is asked to. No polling, no waiting.
-    import psutil
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: False)
     monkeypatch.setattr(teardown_mod.time, "sleep", lambda s: None)
-    return seen
+    return desk
 
 
 def _plan(total_tabs=1, item=None):
     return teardown_mod.WindowPlan(
         hwnd=0x1234, total_tabs=total_tabs,
-        targets=[teardown_mod.Target("demo", CWD, 4321, item or _Item())],
+        targets=[teardown_mod.Target("demo", CWD, 4321, item or OpaqueTab())],
     )
 
 
@@ -65,7 +53,7 @@ def test_a_restart_leaves_the_tab_open_for_the_session_coming_back(desktop):
     teardown_mod.execute_down([_plan()], log=lambda *a: None,
                               close_emptied=False)
 
-    assert desktop["closed_tabs"] == []
+    assert desktop.closed_tabs == []
 
 
 def test_a_plain_down_still_closes_the_dead_tab(desktop):
@@ -73,7 +61,7 @@ def test_a_plain_down_still_closes_the_dead_tab(desktop):
     shell returns to a prompt and sits there. Nothing is coming back to it."""
     teardown_mod.execute_down([_plan(total_tabs=2)], log=lambda *a: None)
 
-    assert len(desktop["closed_tabs"]) == 1
+    assert len(desktop.closed_tabs) == 1
 
 
 def test_a_session_that_never_exited_keeps_its_tab(desktop, monkeypatch):
@@ -85,11 +73,11 @@ def test_a_session_that_never_exited_keeps_its_tab(desktop, monkeypatch):
 
     teardown_mod.execute_down([_plan(total_tabs=2)], log=lambda *a: None)
 
-    assert desktop["closed_tabs"] == []
+    assert desktop.closed_tabs == []
 
 
 def test_the_codex_keys_reach_a_codex_tab(desktop):
     teardown_mod.execute_down([_plan(total_tabs=2)], log=lambda *a: None,
                               kinds={norm(CWD): "codex"})
 
-    assert desktop["typed"] == [("{Ctrl}c", "{Ctrl}c")]
+    assert desktop.typed == [("{Ctrl}c", "{Ctrl}c")]

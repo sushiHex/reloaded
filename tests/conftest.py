@@ -29,6 +29,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from reloaded.layout import LAYOUT_VERSION, Layout, Monitor, Tab, Window  # noqa: E402
 
+# Every uiautomation attribute reached for during the current test.
+_TRIPS: list = []
+
+
 class _PoisonedUIAutomation:
     """Stands in for the real uiautomation package during tests.
 
@@ -38,9 +42,22 @@ class _PoisonedUIAutomation:
     module, and it cannot be renamed away. A test that genuinely exercises the
     keystroke path substitutes its own fake into sys.modules, which takes
     precedence over this.
+
+    Every refusal is also recorded in `trips`, because a refusal alone can go
+    unseen: the tab readers catch `Exception` and read a failure as "no tabs",
+    so a test that reached for the real module could pass on that answer
+    without anyone noticing. The fixture below fails any test that tripped.
+
+    The record is one list shared by every instance and emptied as each test
+    starts, so an instance some earlier test left a reference to still counts
+    against the test that trips it.
     """
 
+    def __init__(self):
+        self.trips = _TRIPS
+
     def __getattr__(self, name):
+        self.trips.append(name)
         raise AssertionError(
             f"uiautomation.{name} was called for real during a test. "
             "SendKeys goes to whatever window has focus, so this types into "
@@ -49,18 +66,23 @@ class _PoisonedUIAutomation:
         )
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "trips_the_blast_door: the test reaches the poisoned uiautomation on "
+        "purpose, so its trips are not a failure")
+
+
 @pytest.fixture(autouse=True)
-def _no_real_desktop_effects(monkeypatch):
+def _no_real_desktop_effects(monkeypatch, request):
     """Keep the suite off the real desktop. autouse, so it cannot be forgotten.
 
-    Two things are blocked, for two different reasons:
+    What is blocked, and why:
 
     `uiautomation` - everything that synthesizes input goes through it, and
     SendKeys targets whatever has focus rather than anything the caller named.
-    No fake argument can make that safe.
-
-    `win32.set_foreground` - moves the real focus via ctypes, without going
-    through uiautomation at all.
+    No fake argument can make that safe. Every refusal is recorded, and the
+    test fails afterwards if anything reached it - see _PoisonedUIAutomation.
 
     the four user32 calls that CHANGE a window - close it, move it, show it,
     focus it. Everything else win32.py calls only reads. Blocking the syscalls
@@ -69,8 +91,17 @@ def _no_real_desktop_effects(monkeypatch):
     under a stub, and `close_window` takes a raw HWND, so a test that passes a
     real one closes a real window with a real session in it.
 
-    `win32.set_foreground` stays blocked by name as well, purely so the common
-    mistake gets the clearer message.
+    `win32.set_foreground` - moves the real focus. Its syscall is one of the
+    four; the wrapper is blocked by name as well, purely so the common mistake
+    gets the clearer message.
+
+    `subprocess.Popen` of a terminal, an agent, or relaunch's helper; ending a
+    real process through psutil; and the kernel32 calls that attach to or type
+    into a real console. Each is explained where it is blocked, below.
+
+    Three answers are pinned rather than blocked - `win32.is_foreground`,
+    `discover.sessions` and `discover.running` - because they read the real
+    desktop and would make the suite depend on what the developer has open.
 
     Not blocked: select_tab, close_tab. Those act on the UIA element they are
     handed, so a test passing a fake acts on the fake. Blocking them would put
@@ -80,6 +111,7 @@ def _no_real_desktop_effects(monkeypatch):
     A test that genuinely needs one of these substitutes its own - monkeypatch
     inside a test runs after this fixture, so it wins.
     """
+    _TRIPS.clear()
     monkeypatch.setitem(sys.modules, "uiautomation", _PoisonedUIAutomation())
 
     import reloaded.win32 as win32_mod
@@ -122,9 +154,20 @@ def _no_real_desktop_effects(monkeypatch):
     # deliberately runs real PowerShell to exercise the launcher loop and the
     # relaunch script, and blocking that would cost more than it saves. What
     # nothing may do is open a terminal window or start an agent.
+    #
+    # The agents come from agents.AGENTS, the one place kinds differ, so a
+    # third kind is blocked the day it is added rather than the day someone
+    # remembers this list. Each name is listed with and without `.exe`: the
+    # check below compares the bare stem as well, so either spelling of a
+    # launch is caught.
     _real_popen = subprocess.Popen
-    _forbidden = ("wt.exe", "wt", "claude.exe", "claude",
-                  "codex.exe", "codex", "wscript.exe", "pyw.exe")
+    import reloaded.agents as agents_mod
+
+    _forbidden = {"wt", "wt.exe", "wscript", "wscript.exe", "pyw", "pyw.exe"}
+    for agent in agents_mod.AGENTS.values():
+        for exe in (agent.process, agent.binary):
+            stem = os.path.splitext(exe.lower())[0]
+            _forbidden |= {stem, stem + ".exe"}
 
     def _guarded_popen(argv, *a, **kw):
         head = argv[0] if isinstance(argv, (list, tuple)) and argv else argv
@@ -189,6 +232,20 @@ def _no_real_desktop_effects(monkeypatch):
             )
 
         monkeypatch.setattr(win32_mod._u32, name, _blocked)
+
+    yield
+
+    # A refusal raised inside production code can be swallowed there - the tab
+    # readers turn any exception into "no tabs" - and the test then passes on
+    # an answer it never chose. The record survives the swallowing.
+    if _TRIPS and not request.node.get_closest_marker("trips_the_blast_door"):
+        pytest.fail(
+            f"the test reached the real uiautomation ({', '.join(_TRIPS)}). "
+            "The refusal may have been caught and read as an answer - an "
+            "unreadable tab strip reads as no tabs - so the test passed on "
+            "something it did not set up. Stub what it reads: "
+            "tabs.list_tab_items, or a fake uiautomation module.",
+            pytrace=False)
 
 @pytest.fixture(autouse=True)
 def _no_real_state_dir(monkeypatch, tmp_path_factory):
@@ -278,6 +335,99 @@ def spawned(plan):
 
     return [deploy_mod.LaunchResult(window_id=e.id, hwnd=1, placed=True,
                                     spawned_at=0.0) for e in plan]
+
+
+class OpaqueTab:
+    """A UIA tab element the code under test only threads through.
+
+    Nothing about it is read. Code that does try gets an AttributeError, the
+    same as from a tab element that has gone away.
+    """
+
+
+class SelectableTab:
+    """A UIA tab element with a selection pattern and nothing else: selected
+    unless told otherwise, and Select() selects it."""
+
+    def __init__(self, selected=True):
+        self.selected = selected
+
+    def GetSelectionItemPattern(self):
+        tab = self
+
+        class _P:
+            IsSelected = property(lambda _self: tab.selected)
+
+            def Select(_self):
+                tab.selected = True
+
+        return _P()
+
+
+@pytest.fixture
+def teardown_desktop(monkeypatch):
+    """Fakes for every desktop effect `teardown.execute_down` reaches for.
+
+    A factory: `desk = teardown_desktop(typed=...)`. `typed` is what
+    `send_quit_keystrokes` reports - None, a count, or a function of the keys
+    (`len` for "every key went out") - and it is a parameter because it
+    changes which line execute_down logs for the target.
+
+    Every tab selects, every session has already ended, every window is a
+    Terminal window that closes, and no tab is left in any window.
+    `list_tab_items` says so explicitly: left alone it reads the poisoned
+    uiautomation, and teardown turns that failure into "no tabs" by accident.
+    A test that needs another answer sets it after calling this.
+
+    Returns the record: `selected` and `closed` (hwnds), `typed` (one tuple of
+    keys per send), and `tabs_now`, the list `list_tab_items` answers with.
+    """
+    import psutil
+
+    import reloaded.tabs as tabs_mod
+    import reloaded.win32 as win32_mod
+
+    def install(typed=None):
+        desk = types.SimpleNamespace(selected=[], typed=[], closed=[], tabs_now=[])
+
+        def send(keys, **kw):
+            desk.typed.append(tuple(keys))
+            return typed(keys) if callable(typed) else typed
+
+        monkeypatch.setattr(tabs_mod, "select_tab",
+                            lambda hwnd, item, **kw: desk.selected.append(hwnd) or True)
+        monkeypatch.setattr(tabs_mod, "send_quit_keystrokes", send)
+        monkeypatch.setattr(tabs_mod, "list_tab_items", lambda hwnd: desk.tabs_now)
+        monkeypatch.setattr(win32_mod, "close_window",
+                            lambda hwnd: desk.closed.append(hwnd) or True)
+        monkeypatch.setattr(win32_mod, "is_wt_window", lambda hwnd: True)
+        monkeypatch.setattr(psutil, "pid_exists", lambda pid: False)
+        return desk
+
+    return install
+
+
+def drive_editor(monkeypatch, layout, path, commands, *, ending=("q", "y"),
+                 save=None, prompts=None) -> int:
+    """Run the interactive editor over `layout`, typing `commands` and then
+    `ending` - by default quit, and yes to saving. A run that changed nothing
+    is never asked about saving, so it ends with ("q",) alone.
+
+    `save` defaults to the real layout.save, writing to `path`. `prompts`, if
+    given, collects every prompt the editor showed. Returns editor.run's code.
+    """
+    import reloaded.editor as editor_mod
+
+    typed = iter(list(commands) + list(ending))
+
+    def answer(prompt=""):
+        if prompts is not None:
+            prompts.append(prompt)
+        return next(typed)
+
+    monkeypatch.setattr("builtins.input", answer)
+    return editor_mod.run(layout, path, r"C:\repos",
+                          save or editor_mod.layout_mod.save)
 
 
 def stub_capture_world(monkeypatch, tmp_path, capture_live, **overrides):

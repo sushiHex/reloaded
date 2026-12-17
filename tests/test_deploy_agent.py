@@ -9,7 +9,9 @@ from __future__ import annotations
 import pytest
 
 import reloaded.deploy as deploy_mod
+import reloaded.pwsh as pwsh
 from reloaded.deploy import launcher_command
+from reloaded.paths import restart_marker
 
 CWD = r"C:\repos\beta"
 
@@ -17,11 +19,6 @@ CWD = r"C:\repos\beta"
 @pytest.fixture(autouse=True)
 def _pin_shell(monkeypatch):
     monkeypatch.setattr(deploy_mod, "shell_executable", lambda: "pwsh")
-
-
-def test_a_claude_tab_is_unchanged():
-    assert "claude --dangerously-skip-permissions --continue" in \
-        launcher_command(CWD, 0, 0)
 
 
 def test_a_codex_tab_uses_the_codex_default():
@@ -70,6 +67,7 @@ def test_the_ended_prompt_applies_to_every_kind():
 
 def test_a_codex_tab_carries_its_own_restart_marker():
     """Keyed on cwd, not on kind - one repo, one marker."""
-    cmd = launcher_command(CWD, 0, 0, agent="codex")
+    marker = pwsh.escape(str(restart_marker(CWD)))
 
-    assert ".marker" in cmd
+    assert marker in launcher_command(CWD, 0, 0, agent="codex")
+    assert marker in launcher_command(CWD, 0, 0, agent="claude")

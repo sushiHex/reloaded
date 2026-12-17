@@ -16,25 +16,18 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import cli_args, make_layout, make_window
+from conftest import cli_args, one_window_layout, stub_capture_world
 import reloaded.__main__ as main_mod
-from reloaded.layout import Tab
 from reloaded.paths import norm
 
 @pytest.fixture
 def restart(monkeypatch, tmp_path):
     """`cmd_restart` with the desktop replaced, and every destructive step
     recorded rather than performed."""
-    log = tmp_path / "reloaded.log"
-    did = {"saved": [], "exited": False, "deployed": False, "log": log}
+    world = stub_capture_world(monkeypatch, tmp_path,
+                               lambda *a, **k: one_window_layout("app"))
+    did = {"saved": [], "exited": False, "deployed": False, "log": world.log}
 
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "default.json")
-    monkeypatch.setattr(main_mod, "log_path", lambda: log)
-    monkeypatch.setattr(main_mod.capture_mod, "capture_live", lambda *a, **k: make_layout(
-        [make_window([0, 0, 800, 600], [Tab(cwd=r"C:\repos\app", title="app")])]))
-    monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: {})
-    monkeypatch.setattr(main_mod.discover_mod, "title_to_cwd", lambda idx: {})
-    monkeypatch.setattr(main_mod.discover_mod, "transcript_index", lambda: {})
     monkeypatch.setattr(main_mod.layout_mod, "save",
                         lambda lo, path: did["saved"].append(lo))
     monkeypatch.setattr(main_mod.teardown_mod, "plan_down", lambda *a, **k: [])
@@ -152,21 +145,13 @@ def test_a_real_refusal_is_recorded(restart):
 @pytest.fixture
 def wired(monkeypatch, tmp_path):
     """A real saved layout on disk, and a capture that came back short."""
-    path = tmp_path / "default.json"
+    # The capture only read one of the two windows. Each test says which
+    # sessions are running.
+    path = stub_capture_world(monkeypatch, tmp_path,
+                              lambda *a, **k: one_window_layout("app")).path
     did = {"saved": [], "exited": False, "path": path}
+    main_mod.layout_mod.save(one_window_layout("app", "beta"), path)
 
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: path)
-    monkeypatch.setattr(main_mod, "log_path", lambda: tmp_path / "reloaded.log")
-    main_mod.layout_mod.save(make_layout([make_window(
-        [0, 0, 800, 600],
-        [Tab(cwd=r"C:\repos\app", title="app"), Tab(cwd=r"C:\repos\beta", title="beta")],
-    )]), path)
-
-    # The capture only read one of the two windows.
-    monkeypatch.setattr(main_mod.capture_mod, "capture_live", lambda *a, **k: make_layout(
-        [make_window([0, 0, 800, 600], [Tab(cwd=r"C:\repos\app", title="app")])]))
-    monkeypatch.setattr(main_mod.discover_mod, "title_to_cwd", lambda idx: {})
-    monkeypatch.setattr(main_mod.discover_mod, "transcript_index", lambda: {})
     monkeypatch.setattr(main_mod.layout_mod, "save",
                         lambda lo, p: did["saved"].append(lo))
     monkeypatch.setattr(main_mod.teardown_mod, "plan_down", lambda *a, **k: [])

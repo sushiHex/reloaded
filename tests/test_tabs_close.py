@@ -64,10 +64,43 @@ def test_a_button_that_cannot_be_invoked_reports_failure():
     assert tabs_mod.close_tab(_Item(_Button(raises=True))) is False
 
 
-def test_a_non_button_named_close_is_not_invoked():
+def test_a_label_is_never_invoked():
     """Matching on the name alone would fire whatever happened to be called
-    that - a label, a tooltip, a menu item."""
-    assert tabs_mod.close_tab(_Item(_Text("Close Tab"))) is False
+    that - a label, a tooltip, a menu item. The button beside it is not named
+    in English, so only the control type can pick it over the label."""
+    button = _Button("schließen")
+
+    assert tabs_mod.close_tab(_Item(_Text("Close Tab"), button)) is True
+    assert button._pattern.invoked == 1
+
+
+# ── the close button does not have to speak English ──────────────────────
+
+
+def test_a_localized_close_button_is_still_found():
+    """Windows Terminal localizes the name. The English match finds nothing on
+    a German install, and a hand-launched tab is left dead in the strip with
+    no warning at all."""
+    button = _Button("Registerkarte schließen")
+
+    assert tabs_mod.close_tab(_Item(button)) is True
+    assert button._pattern.invoked == 1
+
+
+def test_two_unnamed_buttons_are_refused():
+    """Guessing which of them closes a tab is not the kind of guess this
+    package makes."""
+    eins, zwei = _Button("eins"), _Button("zwei")
+
+    assert tabs_mod.close_tab(_Item(eins, zwei)) is False
+    assert eins._pattern.invoked == zwei._pattern.invoked == 0
+
+
+def test_the_named_one_wins_when_there_are_several():
+    new, close = _Button("New Tab"), _Button("Close Tab")
+
+    assert tabs_mod.close_tab(_Item(new, close)) is True
+    assert (new._pattern.invoked, close._pattern.invoked) == (0, 1)
 
 
 # ── its consumer ─────────────────────────────────────────────────────────
@@ -140,17 +173,12 @@ def test_the_number_closed_is_reported():
 # ── wired into the real teardown ─────────────────────────────────────────
 
 
-def test_execute_down_closes_a_tab_the_shell_left_behind(monkeypatch):
+def test_execute_down_closes_a_tab_the_shell_left_behind(monkeypatch, teardown_desktop):
     """Without this the primitive has no production caller, and a
     hand-launched session leaves a dead prompt in the strip after `down`."""
-    import psutil
-
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: True)
-    monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes", lambda *a, **k: None)
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: False)
-    monkeypatch.setattr(teardown_mod.win32, "close_window", lambda hwnd: True)
+    teardown_desktop()
 
     button = _Button()
     teardown_mod.execute_down([_plan(_Item(button), total_tabs=2)],
@@ -159,17 +187,16 @@ def test_execute_down_closes_a_tab_the_shell_left_behind(monkeypatch):
     assert button._pattern.invoked == 1
 
 
-def test_execute_down_leaves_the_tab_of_a_session_that_would_not_exit(monkeypatch):
+def test_execute_down_leaves_the_tab_of_a_session_that_would_not_exit(
+        monkeypatch, teardown_desktop):
     """It is still running behind that tab."""
     import psutil
 
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
     monkeypatch.setattr(teardown_mod, "EXIT_RETRY_AFTER_SECONDS", 999)
-    monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: True)
-    monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes", lambda *a, **k: None)
+    teardown_desktop()
     monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
-    monkeypatch.setattr(teardown_mod.win32, "close_window", lambda hwnd: True)
 
     button = _Button()
     teardown_mod.execute_down([_plan(_Item(button), total_tabs=2)],

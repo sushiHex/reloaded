@@ -47,20 +47,15 @@ def test_a_restart_starting_mid_capture_does_not_save_either(monkeypatch, tmp_pa
     """`restart` has the same two-step: check, scan, save — and then deploys
     from what it saved, so the sessions it missed are not relaunched."""
     saved = []
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "default.json")
-    monkeypatch.setattr(main_mod, "log_path", lambda: tmp_path / "reloaded.log")
-    monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: {})
-    monkeypatch.setattr(main_mod.discover_mod, "title_to_cwd", lambda idx: {})
-    monkeypatch.setattr(main_mod.discover_mod, "transcript_index", lambda: {})
-    monkeypatch.setattr(main_mod.layout_mod, "save", lambda lo, p: saved.append(lo))
-    monkeypatch.setattr(main_mod.teardown_mod, "plan_down", lambda *a, **k: [])
-    monkeypatch.setattr(main_mod, "_deploy_layout", lambda lo, args: 0)
 
     def _slow_scan(*a, **k):
         deploy_mod.mark_restoring(staggered_plan(13))
         return one_window_layout("app")
 
-    monkeypatch.setattr(main_mod.capture_mod, "capture_live", _slow_scan)
+    stub_capture_world(monkeypatch, tmp_path, _slow_scan)
+    monkeypatch.setattr(main_mod.layout_mod, "save", lambda lo, p: saved.append(lo))
+    monkeypatch.setattr(main_mod.teardown_mod, "plan_down", lambda *a, **k: [])
+    monkeypatch.setattr(main_mod, "_deploy_layout", lambda lo, args: 0)
 
     assert main_mod.cmd_restart(cli_args()) == 1
     assert saved == []

@@ -18,17 +18,13 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import cli_args
+from conftest import cli_args, OpaqueTab
 import reloaded.__main__ as main_mod
 from reloaded.discover import HAND
 from reloaded.paths import norm
 
 CWD = r"C:\repos\safe-codex"
 SAFE = "codex resume --last"
-
-
-class _Item:
-    pass
 
 
 @pytest.fixture
@@ -66,7 +62,7 @@ def world(monkeypatch, tmp_path):
 
     def plan_down(repos_root, **kw):
         return [main_mod.teardown_mod.WindowPlan(
-            hwnd=1, total_tabs=2, targets=[main_mod.teardown_mod.Target("t", CWD, 111, _Item())])]
+            hwnd=1, total_tabs=2, targets=[main_mod.teardown_mod.Target("t", CWD, 111, OpaqueTab())])]
 
     monkeypatch.setattr(main_mod.teardown_mod, "plan_down", plan_down)
 

@@ -15,7 +15,7 @@ from collections import Counter
 
 import pytest
 
-from conftest import MONITORS, make_layout, make_window
+from conftest import cli_args, make_layout, make_window, MONITORS
 
 import reloaded.agents as agents
 import reloaded.capture as capture_mod
@@ -483,7 +483,7 @@ def test_status_names_a_live_session_the_saved_layout_lacks(tmp_path, monkeypatc
     monkeypatch.setattr(main_mod.readiness_mod, "check_wt_version",
                         lambda: (True, "ok"))
 
-    main_mod.cmd_status(types.SimpleNamespace(layout="default", repos_root=REPOS))
+    main_mod.cmd_status(cli_args(repos_root=REPOS))
 
     out = capsys.readouterr().out
     assert "[drift] 1 live session(s) are not in the layout" in out
@@ -517,7 +517,7 @@ def test_status_counts_a_directorys_missing_codex_tab(tmp_path, monkeypatch, cap
     monkeypatch.setattr(main_mod.readiness_mod, "check_wt_version",
                         lambda: (True, "ok"))
 
-    main_mod.cmd_status(types.SimpleNamespace(layout="default", repos_root=REPOS))
+    main_mod.cmd_status(cli_args(repos_root=REPOS))
 
     assert "`up` would launch 1 session(s)." in capsys.readouterr().out
 

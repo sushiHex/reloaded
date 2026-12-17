@@ -15,8 +15,7 @@ import copy
 import pytest
 
 import reloaded.editor as editor_mod
-from conftest import make_layout, make_window
-from reloaded.layout import Tab
+from conftest import drive_editor, one_window_layout
 
 SPACED = r"C:\work repos\client"
 
@@ -24,9 +23,7 @@ SPACED = r"C:\work repos\client"
 @pytest.fixture
 def editor(monkeypatch, tmp_path):
     """Run the editor over a two-tab window; returns (run, the layout, adds)."""
-    lo = make_layout([make_window([0, 0, 800, 600],
-                                  [Tab(cwd=r"C:\repos\one", title="one"),
-                                   Tab(cwd=r"C:\repos\two", title="two")])])
+    lo = one_window_layout("one", "two")
     dirs = []
     monkeypatch.setattr(editor_mod.os.path, "isdir",
                         lambda p: dirs.append(p) or True)
@@ -35,11 +32,8 @@ def editor(monkeypatch, tmp_path):
     prompts = []
 
     def run(*commands):
-        typed = iter(list(commands) + ["q", "y"])
-        monkeypatch.setattr("builtins.input",
-                            lambda prompt="": prompts.append(prompt) or next(typed))
-        editor_mod.run(lo, tmp_path / "default.json", r"C:\repos",
-                       editor_mod.layout_mod.save)
+        drive_editor(monkeypatch, lo, tmp_path / "default.json", commands,
+                     prompts=prompts)
         return lo
 
     run.prompts = prompts

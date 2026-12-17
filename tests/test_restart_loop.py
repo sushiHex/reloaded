@@ -119,9 +119,14 @@ def run_launcher(monkeypatch, tmp_path):
 
 
 def test_without_a_marker_the_session_launches_once(run_launcher):
+    """And its end is an ordinary quit. The stub is written moments before the
+    run - well within the updated-agent window - but before the session
+    started, so it is no update."""
     runs, marker_left, proc = run_launcher()
     assert runs == 1, proc.stderr
     assert not marker_left
+    assert "was updated" not in proc.stdout
+    assert "ended. Enter starts it again" in proc.stdout
 
 
 def test_enter_starts_the_ended_session_again_in_its_tab(run_launcher):
@@ -191,15 +196,6 @@ def test_a_typed_command_is_not_replayed_because_the_agent_updated(run_launcher)
     assert proc.stdout.splitlines().count("typed-ran") == 1, proc.stdout
     assert proc.stdout.count("ended. Enter starts it again") == 2
     assert "was updated" not in proc.stdout
-
-
-def test_an_agent_installed_before_the_session_started_is_no_update(run_launcher):
-    """The stub is written moments before the run - well within the window -
-    but before the session started, so the end is an ordinary quit."""
-    runs, _m, proc = run_launcher()
-    assert runs == 1, proc.stderr
-    assert "was updated" not in proc.stdout
-    assert "ended. Enter starts it again" in proc.stdout
 
 
 def _record():
@@ -429,9 +425,12 @@ def test_enter_brings_back_the_command_that_last_ran(run_launcher, tmp_path):
 
 def test_a_fresh_marker_relaunches_the_session_in_place(run_launcher):
     """The whole point: the tab does not close and reopen, it runs claude
-    again inside the shell it already had."""
+    again inside the shell it already had. And the marker is consumed, so the
+    next exit is final: left behind, one restart request would relaunch the
+    session forever."""
     runs, marker_left, proc = run_launcher(marker_body="restart")
     assert runs == 2, proc.stderr
+    assert not marker_left, proc.stderr
 
 
 def test_a_marker_holding_a_command_runs_that_command_once(run_launcher, tmp_path):
@@ -494,12 +493,6 @@ def test_a_marker_command_is_read_as_utf8(run_launcher, tmp_path, monkeypatch):
                               "-Value 'café' -Encoding UTF8"))
 
     assert out.read_text(encoding="utf-8-sig").strip() == "café"
-
-
-def test_the_marker_is_consumed_so_the_next_exit_is_final(run_launcher):
-    """Left behind, one restart request would relaunch the session forever."""
-    _runs, marker_left, proc = run_launcher(marker_body="restart")
-    assert not marker_left, proc.stderr
 
 
 def test_no_loop_semicolon_reaches_wt_unescaped(run_launcher):

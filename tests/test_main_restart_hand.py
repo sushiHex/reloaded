@@ -12,17 +12,13 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import cli_args
+from conftest import cli_args, OpaqueTab
 import reloaded.__main__ as main_mod
 from reloaded.discover import HAND, RELOADED
 from reloaded.paths import norm
 
 CWD_H = r"C:\repos\by-hand"
 CWD_R = r"C:\repos\by-reloaded"
-
-
-class _Item:
-    pass
 
 
 @pytest.fixture
@@ -54,7 +50,7 @@ def world(monkeypatch, tmp_path):
 
     def plan_down(repos_root, **kw):
         only = {norm(c) for c in (kw.get("only") or [])}
-        targets = [main_mod.teardown_mod.Target(f"t{i}", c, w["pids"][norm(c)], _Item())
+        targets = [main_mod.teardown_mod.Target(f"t{i}", c, w["pids"][norm(c)], OpaqueTab())
                    for i, c in enumerate([CWD_H, CWD_R])
                    if not only or norm(c) in only]
         if not targets:
