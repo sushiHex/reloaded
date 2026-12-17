@@ -1,12 +1,13 @@
 # win32.py loads user32.dll via ctypes at *import* time, so this only runs on
 # Windows — not a platform choice, a hard requirement (ctypes.WinDLL doesn't
-# exist on other platforms at all). The suite itself needs no live desktop or
-# real Windows Terminal: OS-facing calls are mocked at the unit level.
+# exist on other platforms at all). The suite needs no live desktop or real
+# Windows Terminal: tests/conftest.py guards the desktop at the module and
+# syscall boundary, and the launcher loop runs in real PowerShell.
 name: ci
 
 on:
   push:
-    branches: [main, master]
+    branches: [master]
   pull_request:
 
 jobs:

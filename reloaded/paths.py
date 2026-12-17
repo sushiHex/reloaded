@@ -147,6 +147,15 @@ def restart_marker(cwd: str) -> pathlib.Path:
     return restart_marker_dir() / f"{_digest(cwd)}.marker"
 
 
+def shell_file_parts(suffix: str) -> tuple[str, str]:
+    """A shell's own file under restart/, as the text either side of its pid.
+
+    The one spelling of these names: Python fills the pid in (shell_marker,
+    shell_stop), and the tab's loop puts its `$PID` there
+    (deploy.restart_loop), so both always name the same file."""
+    return str(restart_marker_dir() / "shell-"), f".{suffix}"
+
+
 def shell_marker(pid: int) -> pathlib.Path:
     """A restart request addressed to one tab's shell, by its pid.
 
@@ -155,15 +164,16 @@ def shell_marker(pid: int) -> pathlib.Path:
     - and with it the other session's resume command. A shell's own marker
     has one reader. deploy.restart_loop checks it before the directory's.
     """
-    return restart_marker_dir() / f"shell-{pid}.marker"
+    head, tail = shell_file_parts("marker")
+    return pathlib.Path(f"{head}{pid}{tail}")
 
 
 def shell_stop(pid: int) -> pathlib.Path:
     """`down`'s word to one tab's shell that its session is being ended for
     good: the tab closes when the session goes, instead of waiting for an
-    Enter (deploy.ended_prompt). Beside the shell's marker; the loop builds
-    both names from these two functions."""
-    return restart_marker_dir() / f"shell-{pid}.stop"
+    Enter (deploy.ended_prompt). Beside the shell's marker."""
+    head, tail = shell_file_parts("stop")
+    return pathlib.Path(f"{head}{pid}{tail}")
 
 
 def parked_dir(create: bool = True) -> pathlib.Path:

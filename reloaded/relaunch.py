@@ -474,7 +474,7 @@ def _end(session) -> None:
     """
     table = win32_mod.process_table()
     ours = set()
-    for pid in (os.getpid(), *discover_mod._ancestry(os.getpid(), table)):
+    for pid in (os.getpid(), *discover_mod.ancestry(os.getpid(), table)):
         if pid == session.pid:
             break
         ours.add(pid)
@@ -485,7 +485,7 @@ def _end(session) -> None:
     for child in children:
         try:
             if (child.pid in table and not
-                    {child.pid, *discover_mod._ancestry(child.pid, table)} & ours):
+                    {child.pid, *discover_mod.ancestry(child.pid, table)} & ours):
                 child.terminate()
         except Exception:
             pass
@@ -647,7 +647,7 @@ def _wait_until_outside(session_pid: int, seconds: float) -> bool:
         except Exception:
             table = {}
         if (os.getpid() in table
-                and session_pid not in discover_mod._ancestry(os.getpid(), table)):
+                and session_pid not in discover_mod.ancestry(os.getpid(), table)):
             return True
         if time.time() > deadline:
             return False

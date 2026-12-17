@@ -37,13 +37,6 @@ class _Proc:
     def parent(self):
         return self._parent
 
-    def parents(self):
-        line, p = [], self._parent
-        while p is not None:
-            line.append(p)
-            p = p._parent
-        return line
-
     def name(self):
         return self._name
 
