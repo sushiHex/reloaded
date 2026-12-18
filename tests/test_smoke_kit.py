@@ -117,10 +117,12 @@ def test_selection_is_asked_again_before_every_key(desk, monkeypatch):
 
 def test_git_bash_is_refused_before_anything_is_aimed(desk, monkeypatch):
     """By MSYSTEM, which Git Bash sets wherever it is installed - not by what
-    one install path looks like."""
+    one install path looks like. Even `/exit` as typed: the old check passed
+    it, and an install path without "Git" in it, too."""
     monkeypatch.setenv("MSYSTEM", "MINGW64")
     monkeypatch.setattr(smoke, "_tab", lambda repo: pytest.fail("aimed"))
 
-    with pytest.raises(SystemExit, match="PowerShell"):
-        smoke.keys("alpha", "D:/Tools/Git/exit")
+    for press in ("/exit", "D:/Tools/MSYS/exit"):
+        with pytest.raises(SystemExit, match="PowerShell"):
+            smoke.keys("alpha", press)
     assert desk.typed == []

@@ -3,23 +3,39 @@ process uses."""
 from __future__ import annotations
 
 import ast
+import locale
 import subprocess
+
+import pytest
 
 import reloaded.paths as paths_mod
 import reloaded.pwsh as pwsh
 import reloaded.readiness as readiness_mod
 
 
+def _undecodable() -> bytes:
+    """Bytes the encoding text-mode subprocess output is decoded with cannot
+    decode - which ones depends on the machine's code page."""
+    encoding = locale.getpreferredencoding(False)
+    for candidate in (b"\x81", b"\xff", b"\x80", b"\x81\x7f", b"\xc3\x28"):
+        try:
+            candidate.decode(encoding)
+        except UnicodeDecodeError:
+            return candidate
+    pytest.skip(f"no undecodable bytes found for {encoding}")
+
+
 def test_an_undecodable_byte_is_replaced_not_raised():
     """readiness ran its own copy of this without errors="replace", so a byte
-    the code page cannot decode raised out of `status`. 0x81 is undefined in
-    cp1252 and cannot open a UTF-8 sequence, so it fails either decoding.
-    Real PowerShell: what the decoder meets is what it really writes."""
+    the code page cannot decode raised out of `status`. Real PowerShell: what
+    the decoder meets is what it really writes."""
+    raw = _undecodable() + b"A"
+    written = ", ".join(f"0x{b:02x}" for b in raw)
     proc = pwsh.run("$o = [Console]::OpenStandardOutput(); "
-                    "$o.Write([byte[]](0x81, 0x41), 0, 2); $o.Flush()")
+                    f"$o.Write([byte[]]({written}), 0, {len(raw)}); $o.Flush()")
 
     assert proc.returncode == 0
-    assert proc.stdout.endswith("A")
+    assert proc.stdout == raw.decode(locale.getpreferredencoding(False), "replace")
     assert "\ufffd" in proc.stdout
 
 

@@ -10,7 +10,7 @@ it; `keys` refuses to run under it (MSYSTEM set).
     python -m reloaded --layout smoke up
     python tools/smoke.py wait 4
     python tools/smoke.py screen alpha
-    python tools/smoke.py keys alpha /exit {Enter}
+    python tools/smoke.py keys alpha /exit '{Enter}'   # quoted: {Enter} bare is a script block
     python tools/smoke.py end
     python tools/smoke.py teardown
 
@@ -186,8 +186,9 @@ def screen(repo: str, lines: str = "25") -> None:
 def keys(repo: str, *presses: str) -> None:
     """Send each press on its own, through teardown's own path and for its
     reasons: tabs.select_tab proves the tab selected and its window in front,
-    and both are asked again before every key, so a press is never typed
-    into whatever took focus in the pause before it."""
+    and both are asked again before every press, so a press is never typed
+    into whatever took focus in the pause before it. A press is one SendKeys
+    call: the characters within it are not re-checked."""
     if os.environ.get("MSYSTEM"):
         # Set by Git Bash (and MSYS2) for everything it starts, wherever it
         # is installed: under it an argument like `/exit` has already been

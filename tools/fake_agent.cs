@@ -5,11 +5,14 @@
 // and keeps no conversation, so `up`, a named `restart`, `down` and capture
 // can be run against it on a busy desktop without touching a real session.
 //
-// It quits on exactly the keys agents.py sends its kind, typed within five
-// seconds. `smoke setup` writes them beside it as quit-keys.txt, one line per
-// kind: the kind, then each keystroke, tab-separated - a character, `Enter`,
-// or `Ctrl+<letter>`. Read rather than written in here, so a change to the
-// quit keys cannot pass the smoke run while the real agents fail it.
+// It quits on exactly the keys agents.py sends its kind. `smoke setup` writes
+// them beside it as quit-keys.txt, one line per kind: the kind, then each
+// keystroke, tab-separated - a character, `Enter`, or `Ctrl+<letter>`. Read
+// rather than written in here, so a change to the quit keys cannot pass the
+// smoke run while the real agents fail it. Text ending in Enter is a command:
+// it quits when the line submitted, as edited, is that text and nothing else,
+// so `/exit` typed behind a draft does not quit it, as it would not quit
+// Claude Code. Anything else is a chord, typed within five seconds.
 //
 // Like both real agents it reads the console raw, so Ctrl+C arrives as a
 // key: left to the console, it is a signal to every process attached, the
@@ -31,6 +34,8 @@ static class FakeAgent
     const double QuitWithinSeconds = 5;
     static string kind;
     static string[] quit;
+    // The command line that quits, when the quit keys are text and Enter.
+    static string quitLine;
     static readonly List<string> strokes = new List<string>();
     static readonly List<DateTime> times = new List<DateTime>();
 
@@ -46,6 +51,7 @@ static class FakeAgent
                                     kind, rules);
             return 2;
         }
+        quitLine = CommandLine(quit);
         string dir = Path.GetFileName(Environment.CurrentDirectory.TrimEnd('\\'));
         Console.WriteLine("[fake {0}] pid {1} in {2}", kind,
                           Process.GetCurrentProcess().Id, Environment.CurrentDirectory);
@@ -57,10 +63,7 @@ static class FakeAgent
             while ((piped = Console.ReadLine()) != null)
             {
                 Console.WriteLine("[fake {0}] > {1}", kind, piped);
-                foreach (char c in piped)
-                    if (Pressed(c.ToString()))
-                        return Quit();
-                if (Pressed("Enter"))
+                if (Submitted(piped))
                     return Quit();
             }
             return 0;
@@ -76,6 +79,8 @@ static class FakeAgent
             {
                 Console.WriteLine();
                 Console.WriteLine("[fake {0}] > {1}", kind, line);
+                if (Submitted(line.ToString()))
+                    return Quit();
                 line.Clear();
             }
             else if (key.Key == ConsoleKey.Backspace)
@@ -99,9 +104,30 @@ static class FakeAgent
             // Anything else - Esc, which teardown sends first to clear an
             // overlay - is neither shown nor kept in the line: echoed, the
             // terminal read "\x1b/e" as an escape sequence.
-            if (Pressed(stroke))
+            if (quitLine == null && Pressed(stroke))
                 return Quit();
         }
+    }
+
+    // The text of quit keys that are characters and then Enter, or null.
+    static string CommandLine(string[] keys)
+    {
+        if (keys.Length < 2 || keys[keys.Length - 1] != "Enter")
+            return null;
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < keys.Length - 1; i++)
+        {
+            if (keys[i].Length != 1)
+                return null;
+            text.Append(keys[i]);
+        }
+        return text.ToString();
+    }
+
+    // A line submitted with Enter; true when it is the quit command.
+    static bool Submitted(string line)
+    {
+        return quitLine != null && line.Trim() == quitLine;
     }
 
     // This kind's quit keystrokes from `path`, or null when it has none.

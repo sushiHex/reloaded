@@ -6,9 +6,11 @@ the checklist and its results).
 
 The kit only acts on sessions under that root. It types only into a tab it has
 just proved selected and in front, and only when that tab's title is unique in
-its window, and it asks again before every key whether the tab is still
+its window, and it asks again before every press whether the tab is still
 selected and its window still in front, through the same `tabs.select_tab`
-and `tabs.send_quit_keystrokes` teardown uses. Run it from PowerShell. Git
+and `tabs.send_quit_keystrokes` teardown uses. A press is one SendKeys call,
+so the characters inside one (`/exit`, a prompt) are not re-checked between
+each other. Run it from PowerShell. Git
 Bash rewrites `/exit` into `C:/Program Files/Git/exit` before Python sees it;
 `keys` refuses to run wherever `MSYSTEM` is set, which Git Bash sets
 wherever it is installed, but any other command would pass such an argument
@@ -31,7 +33,7 @@ python -m reloaded --layout smoke up
 python tools/smoke.py wait 4
 python tools/smoke.py screen alpha              # the tab's last lines
 python -m reloaded --repos-root $HOME\reloaded-smoke restart alpha
-python tools/smoke.py keys alpha /exit {Enter}  # one press at a time
+python tools/smoke.py keys alpha /exit '{Enter}'  # one press at a time; quote braces
 python tools/smoke.py end                       # stop every smoke agent
 python tools/smoke.py teardown
 ```
@@ -72,10 +74,10 @@ agent. Use real agents for those.
 
 - **A fresh fixture is untrusted.** Claude Code shows its folder-trust dialog
   before it looks for a conversation, so `--continue`'s failure comes after the
-  dialog is answered, not at once. To answer: `keys <repo> {Down} {Enter}` for
-  Claude, `keys <repo> {Enter}` for Codex. Esc means "No, exit" to Claude.
+  dialog is answered, not at once. To answer: `keys <repo> '{Down}' '{Enter}'` for
+  Claude, `keys <repo> '{Enter}'` for Codex. Esc means "No, exit" to Claude.
 - **Codex records a session only after a prompt.** Checking Codex resume costs
-  one model reply (`keys beta "Reply with only the word ok" {Enter}`). Resume
+  one model reply (`keys beta "Reply with only the word ok" '{Enter}'`). Resume
   shows up as an event appended to the same rollout under
   `~/.codex/sessions/<date>/`, with no new rollout file.
 - **An agent's MCP servers can outlive it by a few seconds.** `teardown` waits

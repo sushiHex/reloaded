@@ -35,8 +35,10 @@ def _declare_dpi_aware() -> None:
     Declaring it here, at import of the lowest-level module, makes the
     coordinate system deterministic regardless of import order.
 
-    Its answer is not checked: it refuses only a process whose awareness is
-    already set, and there is nothing to do about that here.
+    Its answer is not checked, as it never was: a refusal (awareness already
+    set, by a manifest or an earlier call) returns FALSE rather than raising,
+    and leaves the process in whatever mode it was, which nothing here could
+    change anyway.
     """
     _u32.SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
 

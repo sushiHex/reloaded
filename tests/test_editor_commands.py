@@ -135,12 +135,19 @@ def test_a_new_window_in_an_empty_layout_has_a_default_place(monkeypatch, tmp_pa
     assert lo.windows[0].rect == [100, 100, 1168, 624]
 
 
-def test_quitting_with_changes_asks_and_no_keeps_editing(run):
-    """`n` to discarding keeps the editor open; the next `q`, `y` leaves."""
-    lo, out, rc = run("d 1.1", "q", "n")
+def test_quitting_with_changes_asks_and_no_keeps_editing(monkeypatch, tmp_path):
+    """`n` to discarding keeps the editor open: the command after it still
+    runs, and the next `q` asks again."""
+    monkeypatch.setattr(editor_mod, "_live_agent", lambda cwd: ("claude", ""))
+    prompts = []
+    lo = _two_windows()
+
+    rc = drive_editor(monkeypatch, lo, tmp_path / "x.json", ["d 1.1", "q", "n", "d 1.1"],
+                      prompts=prompts, save=lambda *a: pytest.fail("saved"))
 
     assert rc == 1
-    assert _titles(lo) == [["b"], ["c"]]
+    assert _titles(lo) == [["c"]]
+    assert sum("discard" in p for p in prompts) == 2
 
 
 def test_quitting_unchanged_does_not_ask(monkeypatch, tmp_path):
