@@ -7,15 +7,13 @@ from typing import NamedTuple
 
 from .layout import Monitor
 
+# No fallbacks for older Windows: Windows Terminal itself requires Windows 10
+# 2004 (build 19041), and everything below is there from 1703 at the latest -
+# SetProcessDpiAwarenessContext (1703), shcore's GetDpiForMonitor (8.1) and
+# dwmapi (Vista).
 _u32 = ctypes.WinDLL("user32", use_last_error=True)
-try:
-    _shcore = ctypes.WinDLL("shcore", use_last_error=True)
-except OSError:  # pragma: no cover - shcore exists on Win8.1+
-    _shcore = None
-try:
-    _dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
-except OSError:  # pragma: no cover - dwmapi exists on Vista+
-    _dwm = None
+_shcore = ctypes.WinDLL("shcore", use_last_error=True)
+_dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
 
 # The visible bounds of a window, as opposed to GetWindowRect's rect, which
 # also covers the invisible resize border around it.
@@ -36,22 +34,11 @@ def _declare_dpi_aware() -> None:
     150%-scaled display: the same window measured 1168x624 and then 1752x936.
     Declaring it here, at import of the lowest-level module, makes the
     coordinate system deterministic regardless of import order.
+
+    Its answer is not checked: it refuses only a process whose awareness is
+    already set, and there is nothing to do about that here.
     """
-    try:
-        _u32.SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-        return
-    except Exception:
-        pass
-    try:  # Windows 8.1 fallback: PROCESS_PER_MONITOR_DPI_AWARE
-        if _shcore is not None:
-            _shcore.SetProcessDpiAwareness(2)
-            return
-    except Exception:
-        pass
-    try:  # Vista+ fallback: system-DPI aware
-        _u32.SetProcessDPIAware()
-    except Exception:
-        pass
+    _u32.SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
 
 
 _declare_dpi_aware()
@@ -243,8 +230,6 @@ def process_table() -> dict[int, Proc]:
 
 
 def _dpi_for_monitor(hmon) -> int:
-    if _shcore is None:
-        return 96
     dx, dy = wintypes.UINT(), wintypes.UINT()
     try:
         _shcore.GetDpiForMonitor(hmon, 0, ctypes.byref(dx), ctypes.byref(dy))
@@ -298,8 +283,6 @@ def frame_inset(hwnd: int) -> list[int]:
     minimized window), which reproduces the old un-inset behaviour rather than
     inventing an offset.
     """
-    if _dwm is None:
-        return [0, 0, 0, 0]
     visible = RECT()
     if _dwm.DwmGetWindowAttribute(
         wintypes.HWND(hwnd),
