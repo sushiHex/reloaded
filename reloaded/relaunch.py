@@ -362,7 +362,9 @@ def _spawn_helper(session, shell, kind: str, command: str, marker,
     command. Measured: it died with the session and logged nothing.
 
     Bootstrapped through sys.path rather than the `reloaded` shim, which may
-    not be on the PATH this process hands down.
+    not be on the PATH this process hands down. The intermediate imports none
+    of this package (_INTERMEDIATE): this process builds the helper's command
+    line, and the intermediate only starts it.
 
     The attempt is recorded here, before the spawn, for the next `/relaunch`
     in this directory to read (report_earlier): a record only a helper that
@@ -380,7 +382,9 @@ def _spawn_helper(session, shell, kind: str, command: str, marker,
     lease = None if record is None else msvcrt.get_osfhandle(record.fileno())
     call += ("" if record is None else record.name,)
     try:
-        intermediate = _detached("_start_helper", (lease,) + call, lease)
+        intermediate = _detached(
+            [sys.executable, "-u", "-c", _INTERMEDIATE, str(lease or 0),
+             str(_DETACHED), str(log_path()), *_helper_argv(call)], lease)
         try:
             code = intermediate.wait(timeout=30)
         except subprocess.TimeoutExpired:
@@ -422,21 +426,42 @@ def _open_record(session):
     return record
 
 
-def _start_helper(lease, *call) -> None:
-    """Runs in the intermediate: start the helper, handing on the lease on its
-    record, and exit."""
-    _detached("bring_back", call, lease)
+# How every process here is started: windowless, its own process group, out
+# of any job (see _spawn_helper).
+_DETACHED = 0x08000000 | 0x00000200 | 0x01000000  # NO_WINDOW|NEW_GROUP|BREAKAWAY
+
+# The intermediate's whole program, standard library only: start the helper
+# the way _detached starts a process, handing on the lease and nothing else,
+# and exit. Importing this package to do that took 221 ms against 115 ms
+# (measured, #104), and the session waits on it. Its arguments: the lease (0
+# for none), the creation flags, the log, then the helper's command line.
+_INTERMEDIATE = """\
+import subprocess, sys
+lease, flags, log, argv = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4:]
+info = subprocess.STARTUPINFO()
+if lease:
+    info.lpAttributeList = {"handle_list": [lease]}
+try:
+    out = open(log, "a", buffering=1, encoding="utf-8")
+except OSError:
+    out = subprocess.DEVNULL
+subprocess.Popen(argv, creationflags=flags, stdin=subprocess.DEVNULL,
+                 stdout=out, stderr=out, close_fds=True, startupinfo=info)
+"""
 
 
-def _detached(function: str, call: tuple, lease: int | None = None):
-    """Run `function(*call)` from this module in a new process: windowless,
-    its own process group, out of any job, logging to the log file. `lease`
-    is a handle the process inherits, and nothing else is."""
+def _helper_argv(call: tuple) -> list:
+    """The helper's command line: `bring_back(*call)` from this module."""
     package_dir = str(pathlib.Path(__file__).resolve().parents[1])
-    bootstrap = (f"import sys; sys.path.insert(0, {package_dir!r}); "
-                 f"from reloaded.relaunch import {function}; "
-                 f"{function}(*{call!r})")
-    flags = 0x08000000 | 0x00000200 | 0x01000000  # NO_WINDOW|NEW_GROUP|BREAKAWAY
+    return [sys.executable, "-u", "-c",
+            f"import sys; sys.path.insert(0, {package_dir!r}); "
+            f"from reloaded.relaunch import bring_back; bring_back(*{call!r})"]
+
+
+def _detached(argv: list, lease: int | None = None):
+    """Start `argv` in a new process: windowless, its own process group, out
+    of any job, logging to the log file. `lease` is a handle the process
+    inherits, and nothing else is."""
     inherit = {}
     if lease is not None:
         info = subprocess.STARTUPINFO()
@@ -447,8 +472,7 @@ def _detached(function: str, call: tuple, lease: int | None = None):
     except OSError:
         account = subprocess.DEVNULL
     try:
-        return subprocess.Popen([sys.executable, "-u", "-c", bootstrap],
-                                creationflags=flags, stdin=subprocess.DEVNULL,
+        return subprocess.Popen(argv, creationflags=_DETACHED, stdin=subprocess.DEVNULL,
                                 stdout=account, stderr=account, close_fds=True,
                                 **inherit)
     finally:
@@ -470,10 +494,12 @@ def _end(session) -> None:
 
     Every line is read from one process table: psutil's parents() takes a
     snapshot of the machine per hop, and a session with 53 descendants took
-    9.2s (measured) before anything was ended. Taken first, so this process's
-    own line is read before the children are, and a child the table does not
-    hold - one started since, or gone - has no line to judge it by and is
-    spared, as one whose parents() failed always was.
+    9.2s (measured) before anything was ended. Its descendants come from that
+    table too, not from psutil's children(), a second snapshot: a process
+    started since, or gone, has no line in it to judge by and is spared, as
+    one whose parents() failed always was. One the table holds is ended only
+    if its pid still names that process - a reused pid is a stranger - and
+    only while the table's entry for the session is the session.
     """
     table = win32_mod.process_table()
     ours = set()
@@ -481,14 +507,18 @@ def _end(session) -> None:
         if pid == session.pid:
             break
         ours.add(pid)
+    ps = discover_mod._ps()
     try:
-        children = session.children(recursive=True)
+        here = discover_mod.same_process(session.pid, session.create_time(), table)
     except Exception:
-        children = []
-    for child in children:
+        here = False
+    for pid in table if here else ():
+        line = {pid, *discover_mod.ancestry(pid, table)}
+        if pid == session.pid or session.pid not in line or line & ours:
+            continue
         try:
-            if (child.pid in table and not
-                    {child.pid, *discover_mod.ancestry(child.pid, table)} & ours):
+            child = ps.Process(pid)
+            if discover_mod.same_start(child.create_time(), table[pid].created):
                 child.terminate()
         except Exception:
             pass
@@ -575,9 +605,7 @@ def _bring_back(session_pid, session_created, shell_pid, shell_created, kind,
                               "written to its tab")
 
     # A loop takes the marker on the line after its agent returns.
-    deadline = time.time() + LOOP_GRACE_SECONDS
-    while marker_path.exists() and time.time() < deadline:
-        time.sleep(0.1)
+    _wait_until(lambda: not marker_path.exists(), LOOP_GRACE_SECONDS)
     # The unlink is the decision, not the check before it: a loop that takes
     # the marker in between must not also get a command typed at its agent.
     try:
@@ -619,52 +647,80 @@ def _stop_replay(shell_pid: int, shell_created: float, kind: str) -> bool:
     """
     ps = discover_mod._ps()
     image = agents_mod.for_kind(kind).process
-    deadline = time.time() + REPLAY_WAIT_SECONDS
-    while _alive(shell_pid, shell_created):
+    replay = None
+
+    def appeared() -> bool:
+        nonlocal replay
+        if not _alive(shell_pid, shell_created):
+            return True  # nothing to wait for: the shell is gone
         try:
             replay = next((c for c in ps.Process(shell_pid).children()
                            if c.name().lower() == image), None)
         except Exception:
             replay = None
-        if replay is not None:
-            created = replay.create_time()
-            _end(replay)
-            return _wait_until_gone(replay.pid, created, REPLAY_WAIT_SECONDS)
-        if time.time() > deadline:
-            return False
-        time.sleep(0.1)
-    return False
+        return replay is not None
+
+    if not _wait_until(appeared, REPLAY_WAIT_SECONDS) or replay is None:
+        return False
+    created = replay.create_time()
+    _end(replay)
+    return _wait_until_gone(replay.pid, created, REPLAY_WAIT_SECONDS)
 
 
 def _wait_until_outside(session_pid: int, seconds: float) -> bool:
     """Whether, within `seconds`, no ancestor of this process is the session.
-    One process table a poll, not psutil's one per hop.
+
+    The line is walked once, from one process table. Windows never gives a
+    process a new parent, so inside the session's tree the only way out is a
+    link between this process and the session going - the intermediate that
+    started it, which exits at once - and each poll after the walk asks only
+    whether those few processes are still there, not for a snapshot of the
+    machine (27 ms a poll, measured, #104). Every link, not just the nearest:
+    from a venv, this process's parent is the python.exe redirector that
+    started it, which lives exactly as long as it does.
 
     A table that could not be read, or that does not hold this process, says
     nothing, and is asked again: read as "outside", it would have the session
-    quit while it could still take this process down with it."""
+    quit while it could still take this process down with it. So is a link
+    that cannot be looked at (discover.same_process reads it as there)."""
     deadline = time.time() + seconds
-    while True:
+    me = os.getpid()
+    line = []
+
+    def walked() -> bool:
         try:
             table = win32_mod.process_table()
         except Exception:
-            table = {}
-        if (os.getpid() in table
-                and session_pid not in discover_mod.ancestry(os.getpid(), table)):
-            return True
+            return False
+        if me not in table:
+            return False
+        line[:] = [(pid, table[pid].created)
+                   for pid in discover_mod.ancestry(me, table)]
+        return True
+
+    if not _wait_until(walked, seconds):
+        return False
+    pids = [pid for pid, _created in line]
+    if session_pid not in pids:
+        return True
+    links = line[:pids.index(session_pid)]
+    return _wait_until(lambda: not all(_alive(pid, created) for pid, created in links),
+                       deadline - time.time())
+
+
+def _wait_until(done, seconds: float, poll: float = 0.1) -> bool:
+    """Whether `done()` comes true within `seconds`, asking every `poll`."""
+    deadline = time.time() + seconds
+    while not done():
         if time.time() > deadline:
             return False
-        time.sleep(0.1)
+        time.sleep(poll)
+    return True
 
 
 def _wait_until_gone(pid: int, created: float, seconds: float) -> bool:
     """Whether `pid` is gone within `seconds`."""
-    deadline = time.time() + seconds
-    while _alive(pid, created):
-        if time.time() > deadline:
-            return False
-        time.sleep(0.1)
-    return True
+    return _wait_until(lambda: not _alive(pid, created), seconds)
 
 
 def _alive(pid: int, created: float) -> bool:

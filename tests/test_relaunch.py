@@ -463,10 +463,9 @@ def test_the_helper_is_started_through_an_intermediate(popen, tmp_path):
     descendant."""
     _spawn(tmp_path)
 
-    assert len(popen) == 1
-    assert "_start_helper(" in popen[0][0][-1]
-    relaunch_mod._start_helper(None, 20, 1.0, 10, 1.0, "claude", "claude", "m")
-    assert "bring_back(" in popen[1][0][-1]
+    ((argv, _flags),) = popen
+    assert argv[3] == relaunch_mod._INTERMEDIATE
+    assert "bring_back(*(20," in argv[-1], "the helper's command line is built here"
 
 
 def test_an_intermediate_that_fails_starts_nothing(popen, monkeypatch, tmp_path):
@@ -526,9 +525,10 @@ def test_the_helper_opens_no_window(popen, tmp_path):
     windowless console is inherited instead; the two flags are exclusive."""
     _spawn(tmp_path)
 
-    flags = popen[0][1]
+    argv, flags = popen[0]
     assert flags & 0x08000000, "CREATE_NO_WINDOW"
     assert not flags & 0x00000008, "DETACHED_PROCESS"
+    assert argv[5] == str(flags), "the helper is started the way its intermediate is"
 
 
 # ── the fallback: ending it by pid ───────────────────────────────────────
@@ -554,6 +554,38 @@ def test_this_process_and_what_hangs_off_it_are_spared(desk):
     assert not desk.bash.ended
     assert not desk.helper.ended
     assert not desk.helper_child.ended
+
+
+def test_its_descendants_come_from_the_process_table(desk):
+    """psutil's children() is a second snapshot of the machine; the table
+    already read holds the same lines."""
+    def _asked(recursive=False):
+        raise AssertionError("asked psutil for the children")
+
+    desk.session.children = _asked
+
+    relaunch_mod._end(desk.session)
+
+    assert desk.mcp.ended and desk.mcp_child.ended
+
+
+def test_a_descendant_whose_pid_was_handed_out_since_is_spared(desk):
+    desk.mcp_child.create_time = lambda: 160.0  # the table still says 100
+
+    relaunch_mod._end(desk.session)
+
+    assert desk.mcp.ended
+    assert not desk.mcp_child.ended
+
+
+def test_a_session_whose_pid_names_another_process_takes_no_one_with_it(desk):
+    """The table's entry at the session's pid is not the session: what
+    hangs off it is a stranger's."""
+    desk.session.create_time = lambda: 160.0
+
+    relaunch_mod._end(desk.session)
+
+    assert not desk.mcp.ended and not desk.mcp_child.ended
 
 
 def test_a_child_the_process_table_does_not_hold_is_spared(desk):
@@ -743,12 +775,23 @@ def _outside():
     return {os.getpid(): relaunch_mod.win32_mod.Proc(0, "python.exe", 2.0)}
 
 
-def _inside_until(helper, monkeypatch, moment):
-    """This process descends from the session (pid 20) until `moment`."""
+def _inside_until(helper, monkeypatch, moment, redirector=False):
+    """This process descends from the session (pid 20) through the
+    intermediate that started it (pid 15), which exits at `moment`. From a
+    venv, between the two is the redirector that runs this process (pid 16),
+    which lives as long as it does."""
     proc = relaunch_mod.win32_mod.Proc
+    line = {os.getpid(): proc(16 if redirector else 15, "python.exe", 2.0),
+            16: proc(15, "python.exe", 1.8), 15: proc(20, "python.exe", 1.5),
+            20: proc(0, "claude.exe", 1.0)}
+    reads = []
     monkeypatch.setattr(relaunch_mod.win32_mod, "process_table", lambda: (
-        {os.getpid(): proc(20, "python.exe", 2.0), 20: proc(0, "claude.exe", 1.0)}
-        if helper["now"] < moment else _outside()))
+        reads.append(1) or line if helper["now"] < moment else _outside()))
+    alive = relaunch_mod._alive
+    monkeypatch.setattr(relaunch_mod, "_alive", lambda pid, created: (
+        helper["now"] < moment if pid == 15 else True if pid == 16
+        else alive(pid, created)))
+    return reads
 
 
 def _unreadable():
@@ -781,6 +824,28 @@ def test_the_keys_wait_until_the_helper_is_outside_the_session(helper, monkeypat
     _bring_back(helper)
 
     assert sent_at and sent_at[0] >= 1.0
+
+
+def test_the_line_is_walked_once_and_then_only_its_links_are_asked(helper, monkeypatch):
+    """A process table is a snapshot of the machine, 27 ms a poll (measured).
+    Windows never gives a process a new parent, so once the line is read,
+    only a link of it going can take this process outside."""
+    reads = _inside_until(helper, monkeypatch, moment=1.0)
+
+    _bring_back(helper)
+
+    assert reads == [1]
+    assert helper["keys"]
+
+
+def test_a_venvs_redirector_does_not_keep_it_inside(helper, monkeypatch):
+    """The redirector lives exactly as long as this process. Waiting on the
+    nearest link alone, every restart from a venv would be called off."""
+    _inside_until(helper, monkeypatch, moment=1.0, redirector=True)
+
+    _bring_back(helper)
+
+    assert helper["keys"]
 
 
 def test_a_helper_that_never_gets_outside_calls_it_off(helper, monkeypatch):

@@ -260,7 +260,12 @@ Claude Code ends the process tree of the command it is running when it quits,
 and the command is still running then - waiting for that quit - so a helper
 started from it directly died with the session. It is spawned windowless and
 with breakaway-from-job, and nothing changes if Windows refuses that. The
-helper removes the marker if the session outlives its wait.
+dispatcher builds the helper's command line, and the intermediate runs a
+standard-library-only program that starts it: importing the package there
+roughly doubled its cost. Before sending the quit keys the helper waits to be
+outside the session's tree: it walks its line once, then asks only whether
+the processes between it and the session are still there. It removes the
+marker if the session outlives its wait.
 
 Once the session is gone, the helper has nobody to tell, so each attempt
 leaves a record in `~/.reloaded/attempts/` for the next `--self` in that
