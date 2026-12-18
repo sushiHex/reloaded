@@ -5,12 +5,15 @@ for a flat list of statements. This is the first construct in it with control
 flow, and a string match cannot tell a loop that runs twice from one that never
 stops, nor a guard that fires from one that is merely present. So these run the
 real command in a real shell, with a stub on PATH standing in for `claude`.
+
+Every test here runs under each installed PowerShell (conftest's `shell_exe`):
+pwsh 7, and Windows PowerShell 5.1, deploy.shell_executable's fallback. A
+tab keeps the shell it was opened with, so the loop has to hold in both.
 """
 from __future__ import annotations
 
 import os
 import pathlib
-import shutil
 import json
 import subprocess
 import sys
@@ -28,19 +31,17 @@ from reloaded.deploy import (
     new_tab_args,
 )
 
-# RELOADED_TEST_SHELL runs the file under another shell - Windows PowerShell
-# 5.1 is deploy.shell_executable's fallback - until the file is parametrized
-# over every installed shell (#104).
-SHELL = (os.environ.get("RELOADED_TEST_SHELL") or shutil.which("pwsh")
-         or shutil.which("powershell"))
-
-pytestmark = pytest.mark.skipif(SHELL is None, reason="no PowerShell on PATH")
-
 CWD = r"C:\repos\stub-repo"
 
+# What the profile probe prints, and exits with, when `claude` would not
+# run this test's stub.
+_SHADOWED = "RELOADED-TEST-SHADOWED"
+_SHADOWED_EXIT = 97
 
-def _refuse_a_shadowed_claude(tmp_path) -> None:
-    """Skip rather than launch the real agent, if the profile shadows the stub.
+
+def _refuse_a_shadowed_claude(stub_dir) -> str:
+    """PowerShell, run ahead of the launcher once the profile has loaded,
+    that ends the shell before anything runs if `claude` is not the stub.
 
     The stub works by owning PATH, and that is enough for an executable
     lookup. It is not enough for a function or an alias: PowerShell resolves
@@ -49,35 +50,38 @@ def _refuse_a_shadowed_claude(tmp_path) -> None:
 
     Nothing on this machine does that today. This exists so that the day
     someone adds it, the test says so instead of quietly starting an agent.
+    Asked in the launcher's own shell, after its own profile, rather than in
+    a second shell started only to ask: that was a shell start per run, and
+    it asked a different process than the one that would run `claude`.
     """
-    probe = subprocess.run(
-        [SHELL, "-Command",
-         "$c = Get-Command claude -ErrorAction SilentlyContinue; "
-         "if ($c) { \"$($c.CommandType)|$($c.Source)\" } else { 'none|' }"],
-        capture_output=True, text=True, timeout=60, cwd=str(tmp_path),
-        env={**os.environ, "PATH": str(tmp_path)},
-    )
-    kind, _, source = probe.stdout.strip().partition("|")
-    if kind != "Application" or pathlib.Path(source).parent != tmp_path:
-        pytest.skip(
-            f"the PowerShell profile resolves `claude` to a {kind} ({source!r}) "
-            "rather than this test's stub - running it would launch the real "
-            "agent"
-        )
+    return ("$testProbe = Get-Command claude -ErrorAction SilentlyContinue | "
+            "Select-Object -First 1; "
+            "if (-not $testProbe -or $testProbe.CommandType -ne 'Application' -or "
+            f"(Split-Path -Parent $testProbe.Source) -ne '{stub_dir}') {{ "
+            f"'{_SHADOWED}|' + $(if ($testProbe) {{ \"$($testProbe.CommandType)|"
+            "$($testProbe.Source)\" } else { 'none|' }); "
+            f"exit {_SHADOWED_EXIT} }}; ")
+
+
+def _own_file(suffix: str = "marker") -> str:
+    """The PowerShell expression naming the running shell's own `suffix`
+    file under restart/ - built from paths.shell_file_parts, the one
+    spelling the loop and Python share."""
+    head, tail = paths_mod.shell_file_parts(suffix)
+    return f"('{head}' + $PID + '{tail}')"
 
 
 def _own_marker_prelude(pending: pathlib.Path, suffix: str = "marker") -> str:
     """PowerShell, run in the tab's shell ahead of its launcher, that moves
     `pending` to that shell's own `suffix` file. Its pid is not known before
     the shell starts; a move keeps the file's write time, so its age too."""
-    head, tail = paths_mod.shell_file_parts(suffix)
     return (f"if (Test-Path -LiteralPath '{pending}') {{ Move-Item -LiteralPath "
-            f"'{pending}' -Destination ('{head}' + $PID + '{tail}') }}; ")
+            f"'{pending}' -Destination {_own_file(suffix)} }}; ")
 
 
 @pytest.fixture
-def run_launcher(monkeypatch, tmp_path):
-    """Run the real launcher command with `claude` stubbed.
+def run_launcher(monkeypatch, tmp_path, shell_exe):
+    """Run the real launcher command with `claude` stubbed, in `shell_exe`.
 
     The stub appends a line per invocation, so the return value is the number
     of times the loop actually launched a session. A marker given is the
@@ -117,20 +121,26 @@ def run_launcher(monkeypatch, tmp_path):
             cmd = new_tab_args(CWD, launcher(CWD, 0, 0))[-1].replace("\\;", ";")
         else:
             cmd = launcher(CWD, 0, 0, parked=parked)
-        if load_profile:
-            _refuse_a_shadowed_claude(tmp_path)
-        cmd = _own_marker_prelude(pending) + before + cmd
-        argv = [SHELL] + ([] if load_profile else ["-NoProfile"]) + ["-Command", cmd + after]
+        probe = _refuse_a_shadowed_claude(tmp_path) if load_profile else ""
+        cmd = probe + _own_marker_prelude(pending) + before + cmd
+        argv = [shell_exe] + ([] if load_profile else ["-NoProfile"]) + ["-Command", cmd + after]
         # The tab's answers when its session ends (deploy.ended_prompt); end
         # of input hands the shell back, so the launcher finishes.
         proc = subprocess.run(
             argv, input=answers, capture_output=True, text=True, timeout=60,
             cwd=str(tmp_path),
         )
+        if load_profile and proc.returncode == _SHADOWED_EXIT and _SHADOWED in proc.stdout:
+            seen = proc.stdout.split(_SHADOWED + "|", 1)[1].strip()
+            pytest.skip(
+                f"the PowerShell profile resolves `claude` to {seen!r} rather "
+                "than this test's stub - running it would launch the real agent")
         runs = len(tally.read_text(encoding="ascii").split()) if tally.exists() else 0
-        left = bool(list(tmp_path.glob("shell-*.marker*")))
+        head, tail = paths_mod.shell_file_parts("marker")
+        left = bool(list(tmp_path.glob(f"{pathlib.Path(head).name}*{tail}*")))
         return runs, left, proc
 
+    _run.shell = shell_exe
     return _run
 
 
@@ -155,14 +165,40 @@ def test_enter_starts_the_ended_session_again_in_its_tab(run_launcher):
 # How each installer leaves the agent's file (measured): Claude Code's
 # overwrites it, a new write time; Codex's extracts a new release, a new
 # creation time and the build's old write time.
-_REINSTALL = {
-    "claude": 'copy /b "%~f0"+,, "%~f0" >nul',
-    "codex": (f'"{SHELL}" -NoProfile -Command "$f=Get-Item -LiteralPath \'%~f0\'; '
-              "$f.LastWriteTime=(Get-Date).AddDays(-3); $f.CreationTime=Get-Date\""),
-}
+#
+# Codex's needs a creation time, which os.utime cannot set, so a few lines
+# of Python call SetFileTime: a Python start where a nested PowerShell to do
+# the same cost most of two seconds a run (#104).
+_SET_FILE_TIME = '''\
+import ctypes, sys, time
+from ctypes import wintypes
+k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+k32.CreateFileW.restype = wintypes.HANDLE
+def stamp(t):
+    n = int((t + 11644473600) * 10_000_000)
+    return ctypes.byref(wintypes.FILETIME(n & 0xFFFFFFFF, n >> 32))
+now = time.time()
+h = k32.CreateFileW(sys.argv[1], 0x0100, 7, None, 3, 0x80, None)  # FILE_WRITE_ATTRIBUTES
+if h in (None, wintypes.HANDLE(-1).value):
+    sys.exit("open failed: %d" % ctypes.get_last_error())
+ok = k32.SetFileTime(wintypes.HANDLE(h), stamp(now), None, stamp(now - 3 * 86400))
+k32.CloseHandle(wintypes.HANDLE(h))
+sys.exit(0 if ok else "SetFileTime failed: %d" % ctypes.get_last_error())
+'''
 
 
-@pytest.mark.parametrize("installer", sorted(_REINSTALL))
+def _reinstall(installer: str, tmp_path) -> str:
+    """The batch line that reinstalls the stub running it as `installer`
+    would."""
+    if installer == "claude":
+        return 'copy /b "%~f0"+,, "%~f0" >nul'
+    script = tmp_path / "set_file_time.py"
+    script.write_text(_SET_FILE_TIME, encoding="utf-8")
+    return f'"{sys.executable}" -I "{script}" "%~f0"'
+
+
+
+@pytest.mark.parametrize("installer", ["claude", "codex"])
 def test_a_session_that_updated_its_agent_starts_again_unasked(run_launcher, tmp_path,
                                                                installer):
     """Codex installs its update and exits saying to restart it. The stub's
@@ -172,7 +208,7 @@ def test_a_session_that_updated_its_agent_starts_again_unasked(run_launcher, tmp
     stub = tmp_path / "claude.cmd"
     stub.write_text(
         f"@echo run>>{tmp_path / 'runs.txt'}\r\n"
-        f'@if not exist "{flag}" (echo.>"{flag}" & {_REINSTALL[installer]})\r\n'
+        f'@if not exist "{flag}" (echo.>"{flag}" & {_reinstall(installer, tmp_path)})\r\n'
         # Exit 1 would read as a resume with nothing to resume, and the
         # loop's new-conversation fallback would add a run of its own.
         "@exit /b 0\r\n",
@@ -181,20 +217,23 @@ def test_a_session_that_updated_its_agent_starts_again_unasked(run_launcher, tmp
     assert runs == 2, proc.stderr
     assert proc.stdout.count("claude was updated; starting stub-repo again") == 1
     assert proc.stdout.count("ended. Enter starts it again") == 1
+    if installer == "codex":
+        # The reinstall really kept the build's old write time: a SetFileTime
+        # that failed would leave the write time new, and pass as Claude's.
+        assert stub.stat().st_mtime < time.time() - 86400
 
 
 def test_an_install_dated_in_the_future_is_no_update(run_launcher, tmp_path):
     """A file dated ahead of the clock would pass "installed since the session
     started, and recently" on every exit until the clock caught up."""
-    flag = tmp_path / "updated.flag"
-    (tmp_path / "claude.cmd").write_text(
-        f"@echo run>>{tmp_path / 'runs.txt'}\r\n"
-        # Python, not a second PowerShell: a write time is all this sets, and a
-        # shell start is most of a second.
-        f'@if not exist "{flag}" (echo.>"{flag}" & "{sys.executable}" -I -c '
-        '"import os,sys,time; t=time.time()+86400; os.utime(sys.argv[1], (t, t))" "%~f0")\r\n'
-        "@exit /b 0\r\n",
-        encoding="ascii")
+    stub = tmp_path / "claude.cmd"
+    stub.write_text(f"@echo run>>{tmp_path / 'runs.txt'}\r\n@exit /b 0\r\n",
+                    encoding="ascii")
+    # Dated ahead before the run rather than by the stub during it: the loop
+    # reads the time only once the session has ended, so it sees the same
+    # file either way, and no second process has to start mid-run.
+    ahead = time.time() + 86400
+    os.utime(stub, (ahead, ahead))
     runs, _m, proc = run_launcher()
     assert runs == 1, proc.stderr
     assert "was updated" not in proc.stdout
@@ -302,7 +341,7 @@ def test_a_parked_tab_is_open_exactly_while_its_shell_runs(run_launcher, tmp_pat
     from reloaded import win32
 
     cmd = launcher_command(CWD, 0, 0, parked=True)
-    proc = subprocess.Popen([SHELL, "-NoProfile", "-Command", cmd], stdin=subprocess.PIPE,
+    proc = subprocess.Popen([run_launcher.shell, "-NoProfile", "-Command", cmd], stdin=subprocess.PIPE,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             cwd=str(tmp_path))
     try:
@@ -341,7 +380,7 @@ def test_a_typed_command_is_restarted_by_a_marker(run_launcher, tmp_path, monkey
         f"Add-Content -LiteralPath '{tally}' 'typed'\n"
         f"if (-not (Test-Path '{tmp_path}\\filed')) {{\n"
         f"  New-Item '{tmp_path}\\filed' | Out-Null\n"
-        f"  Set-Content -LiteralPath ('{tmp_path}\\shell-' + $PID + '.marker') 'restart'\n"
+        f"  Set-Content -LiteralPath {_own_file()} 'restart'\n"
         f"}}\n", encoding="utf-8")
 
     _runs, _m, proc = run_launcher(answers="typed\n")
@@ -360,7 +399,7 @@ def test_down_s_stop_overwrites_a_restart_left_armed(run_launcher, tmp_path):
     (tmp_path / "claude.cmd").unlink()
     (tmp_path / "claude.ps1").write_text(
         f"Add-Content -LiteralPath '{tally}' 'run'\n"
-        f"Set-Content -LiteralPath ('{tmp_path}\\shell-' + $PID + '.marker') 'stop'\n",
+        f"Set-Content -LiteralPath {_own_file()} 'stop'\n",
         encoding="utf-8")
 
     runs, left, proc = run_launcher(marker_body="restart", answers="\n", after="; 'AFTER'")
@@ -486,8 +525,7 @@ def test_a_request_taken_earlier_and_left_over_does_not_block_the_next(run_launc
     leftover.write_text("old", encoding="utf-8")
 
     runs, left, proc = run_launcher(marker_body="restart", before=(
-        f"Move-Item -LiteralPath '{leftover}' -Destination ('{tmp_path}\\shell-' + $PID"
-        " + '.marker.taken'); "))
+        f"Move-Item -LiteralPath '{leftover}' -Destination ({_own_file()} + '.taken'); "))
 
     assert runs == 2, proc.stderr
     assert not left
@@ -499,7 +537,7 @@ def test_a_typed_command_cannot_overwrite_the_loop_s_variables(run_launcher, tmp
     scope of its own either way."""
     tally = tmp_path / "runs.txt"
     typed = (f"$rlOwn='{tmp_path}\\elsewhere'; Set-Content -LiteralPath "
-             f"('{tmp_path}\\shell-' + $PID + '.marker') 'restart'")
+             f"{_own_file()} 'restart'")
 
     runs, _m, proc = run_launcher(answers=typed + "\n")
 
@@ -528,7 +566,7 @@ def test_a_restart_after_an_exact_resume_that_updated_starts_again(run_launcher,
     flag = tmp_path / "updated.flag"
     (tmp_path / "claude.cmd").write_text(
         f"@echo %*>>{tally}\r\n"
-        f'@if "%1"=="--resume" if not exist "{flag}" (echo.>"{flag}" & {_REINSTALL["claude"]})\r\n'
+        f'@if "%1"=="--resume" if not exist "{flag}" (echo.>"{flag}" & {_reinstall("claude", tmp_path)})\r\n'
         "@exit /b 0\r\n", encoding="ascii")
 
     _runs, _m, proc = run_launcher(marker_body="claude --resume abc-123")
@@ -578,17 +616,13 @@ def test_v1_closes_on_a_stop_file_before_a_restart(run_launcher, tmp_path):
     assert "AFTER" not in proc.stdout
 
 
-WINDOWS_POWERSHELL = shutil.which("powershell")  # before any fixture narrows PATH
-
-
-@pytest.mark.skipif(WINDOWS_POWERSHELL is None, reason="no Windows PowerShell 5.1")
-def test_a_marker_command_is_read_as_utf8(run_launcher, tmp_path, monkeypatch):
+@pytest.mark.parametrize("shell_exe", ["powershell"], indirect=True)
+def test_a_marker_command_is_read_as_utf8(run_launcher, tmp_path):
     """Python writes the marker as BOM-less UTF-8, and Windows PowerShell 5.1 -
     the fallback shell - reads such a file in the ANSI code page unless told
-    otherwise, mangling a non-ASCII path or name. Run under 5.1 because pwsh 7
-    defaults to UTF-8 and would pass either way. What the shell read is
+    otherwise, mangling a non-ASCII path or name. Run under 5.1 alone because
+    pwsh 7 defaults to UTF-8 and would pass either way. What the shell read is
     written back by PowerShell itself, so no console re-encoding intervenes."""
-    monkeypatch.setattr(sys.modules[__name__], "SHELL", WINDOWS_POWERSHELL)
     out = tmp_path / "read.txt"
 
     run_launcher(marker_body=(f"Set-Content -LiteralPath '{out}' "
@@ -597,7 +631,7 @@ def test_a_marker_command_is_read_as_utf8(run_launcher, tmp_path, monkeypatch):
     assert out.read_text(encoding="utf-8-sig").strip() == "café"
 
 
-def test_no_loop_semicolon_reaches_wt_unescaped(run_launcher):
+def test_no_loop_semicolon_reaches_wt_unescaped():
     """wt treats `;` as a subcommand separator inside an argument. The loop
     added ten semicolons to a command that had four; one left raw tears the
     launcher into fragments and the tab runs something else entirely.
@@ -638,7 +672,7 @@ def test_a_marker_that_cannot_be_taken_does_not_spin_forever(run_launcher, tmp_p
     take is no request at all.
     """
     runs, _left, proc = run_launcher(before=(
-        f"$d = '{tmp_path}\\shell-' + $PID + '.marker'; New-Item -ItemType Directory $d "
+        f"$d = {_own_file()}; New-Item -ItemType Directory $d "
         "| Out-Null; Set-Content -LiteralPath ($d + '\\occupied.txt') 'x'; "))
 
     assert runs == 1, f"relaunched {runs} times on an undeletable marker"
@@ -648,7 +682,7 @@ def test_a_locked_marker_is_no_request(run_launcher, tmp_path):
     """Held open without sharing delete, it cannot be renamed: nothing runs
     from it, and the loop does not spin."""
     runs, _left, proc = run_launcher(marker_body="restart", before=(
-        f"$rlLock=[IO.File]::Open(('{tmp_path}\\shell-' + $PID + '.marker'), "
+        f"$rlLock=[IO.File]::Open({_own_file()}, "
         "'Open', 'Read', 'Read'); "), after="; $rlLock.Close()")
 
     assert runs == 1, proc.stderr

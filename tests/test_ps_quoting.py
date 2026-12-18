@@ -10,16 +10,12 @@ it was given.
 from __future__ import annotations
 
 import base64
-import shutil
 import subprocess
 
 import pytest
 
 import reloaded.agents as agents_mod
 from reloaded.agents import format_command
-
-SHELLS = [s for s in (shutil.which("pwsh"), shutil.which("powershell")) if s]
-pytestmark = pytest.mark.skipif(not SHELLS, reason="no PowerShell on PATH")
 
 ARGS = [
     "id’; Write-Output INJECTED; #",
@@ -83,10 +79,10 @@ def _slice(proc, i) -> list[str]:
     return lines[lines.index(f"CASE {i}") + 1:lines.index(f"END {i}")]
 
 
-@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.xdist_group("ps-quoting-batch")  # one worker starts each shell once
 @pytest.mark.parametrize("arg", ARGS)
-def test_an_argument_arrives_as_itself(batch, shell, arg):
-    out = _slice(batch(shell), ARGS.index(arg))
+def test_an_argument_arrives_as_itself(batch, shell_exe, arg):
+    out = _slice(batch(shell_exe), ARGS.index(arg))
 
     assert not any("INJECTED" in line for line in out), out
     assert not any(line.startswith("ERROR: ") for line in out), out
