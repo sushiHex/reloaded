@@ -203,38 +203,55 @@ def _plan(hwnd, total_tabs, targets):
 
 
 @pytest.fixture
-def world(fake_desktop, fake_processes, fake_clock):
+def world(fake_desktop, fake_processes, fake_clock, monkeypatch):
     """Window 1 holding app-a's tab, its Claude session pid 111 running.
 
     The session quits on the `quits_on`-th Enter typed into its tab - the
     first, unless a test changes it; None never quits. `plan(total_tabs)` is
-    the teardown plan for that one target."""
+    the teardown plan for that one target. `enters` holds the clock's time at
+    each Enter, `polls` counts the looks at the session, and `log` records
+    each line with its time."""
     [tab] = fake_desktop.window(1, "app-a")
     fake_processes.add(111, "claude.exe", created=0.0)
     world = types.SimpleNamespace(desk=fake_desktop, clock=fake_clock, tab=tab,
-                                  quits_on=1, enters=0)
+                                  quits_on=1, enters=[], polls=0, logs=[])
 
     def quit_on_enter(into, key):
         if into is tab and key == "{Enter}":
-            world.enters += 1
-            if world.enters == world.quits_on:
+            world.enters.append(fake_clock.now)
+            if len(world.enters) == world.quits_on:
                 fake_processes.end(111)
 
     fake_desktop.on_key(quit_on_enter)
+    looked = discover_mod.same_process
+
+    def counted(*a, **kw):
+        world.polls += 1
+        return looked(*a, **kw)
+
+    # Counts, and answers from fake_processes all the same.
+    monkeypatch.setattr(discover_mod, "same_process", counted)
     world.plan = lambda total_tabs=1: _plan(
         1, total_tabs=total_tabs, targets=[target("app-a", CWD_A, 111, tab)])
+    world.log = lambda line: world.logs.append((fake_clock.now, line))
     return world
 
 
-def test_execute_down_closes_a_window_once_all_its_tabs_exit(world):
-    result = teardown_mod.execute_down([world.plan()], log=lambda *_: None)
+def _typed(world, keys):
+    """Every key typed, where it landed: all of them into app-a's tab."""
+    return [(1, world.tab, k) for k in keys]
 
-    assert world.desk.keys(world.tab) == FIRST
+
+def test_execute_down_closes_a_window_once_all_its_tabs_exit(world):
+    result = teardown_mod.execute_down([world.plan()], log=world.log)
+
+    assert world.desk.typed == _typed(world, FIRST)
     assert result["exited"] == [("app-a", CWD_A)]
     assert result["timed_out"] == []
     assert result["closed"] == [1]
     # Its dead tab first, through the tab's own button, then the window.
     assert world.desk.closed_tabs == [world.tab]
+    assert world.desk.close_attempts == [1]
     assert world.desk.closed_windows == [1]
 
 
@@ -247,11 +264,16 @@ def test_execute_down_resends_exit_after_a_partial_wait(world):
     cancel that very confirmation instead of answering it."""
     world.quits_on = 2
 
-    result = teardown_mod.execute_down([world.plan()], log=lambda *_: None)
+    result = teardown_mod.execute_down([world.plan()], log=world.log)
 
-    assert world.desk.keys(world.tab) == FIRST + RESEND
+    assert world.desk.typed == _typed(world, FIRST + RESEND)
     assert world.desk.focused == [1, 1]  # re-foregrounded before resending
-    assert world.clock.now >= teardown_mod.EXIT_RETRY_AFTER_SECONDS
+    # Resent - the window brought forward again - at the first poll past
+    # EXIT_RETRY_AFTER_SECONDS, counted from the first send: not before, and
+    # not a poll later.
+    waited = world.desk.focused_at[1] - world.enters[0]
+    assert teardown_mod.EXIT_RETRY_AFTER_SECONDS <= waited
+    assert waited < teardown_mod.EXIT_RETRY_AFTER_SECONDS + 2 * teardown_mod.EXIT_POLL_SECONDS
     assert result["exited"] == [("app-a", CWD_A)]
     assert result["timed_out"] == []
 
@@ -261,12 +283,17 @@ def test_execute_down_only_resends_once(world):
     normally - the resend is a single extra attempt, not a repeated poke."""
     world.quits_on = None
 
-    result = teardown_mod.execute_down([world.plan()], log=lambda *_: None)
+    result = teardown_mod.execute_down([world.plan()], log=world.log)
 
-    assert world.desk.keys(world.tab) == FIRST + RESEND  # never more
-    assert world.clock.now >= teardown_mod.EXIT_TIMEOUT_SECONDS
+    assert world.desk.typed == _typed(world, FIRST + RESEND)  # never more
+    # Given up EXIT_TIMEOUT_SECONDS after the first send, at the first poll
+    # past it.
+    [(gave_up, _)] = [(t, line) for t, line in world.logs if "did not exit" in line]
+    waited = gave_up - world.enters[0]
+    assert teardown_mod.EXIT_TIMEOUT_SECONDS <= waited
+    assert waited < teardown_mod.EXIT_TIMEOUT_SECONDS + 2 * teardown_mod.EXIT_POLL_SECONDS
     assert result["timed_out"] == [("app-a", CWD_A)]
-    assert world.desk.closed_windows == [], "closed a holdout's window"
+    assert world.desk.close_attempts == [], "tried to close a holdout's window"
 
 
 def test_execute_down_logs_when_the_resend_cannot_foreground(world):
@@ -277,37 +304,43 @@ def test_execute_down_logs_when_the_resend_cannot_foreground(world):
     # The window takes the focus once, then refuses it.
     world.desk.on_key(lambda into, key: key == "{Enter}" and world.desk.unfocusable.add(1))
 
-    logs = []
-    teardown_mod.execute_down([world.plan()], log=logs.append)
+    teardown_mod.execute_down([world.plan()], log=world.log)
 
-    assert world.desk.keys(world.tab) == FIRST, "typed without the focus"
-    assert any("resend" in line and "app-a" in line for line in logs)
-    assert world.desk.closed_windows == [], "closed the window of a session that never exited"
+    assert world.desk.typed == _typed(world, FIRST), "typed without the focus"
+    assert any("resend" in line and "app-a" in line for _, line in world.logs)
+    assert world.desk.close_attempts == [], "tried to close the window of a session that never exited"
 
 
 def test_execute_down_leaves_window_open_when_a_tab_times_out(world):
     world.quits_on = None
 
-    result = teardown_mod.execute_down([world.plan()], log=lambda *_: None)
+    result = teardown_mod.execute_down([world.plan()], log=world.log)
 
     assert result["timed_out"] == [("app-a", CWD_A)]
     assert result["exited"] == []
     assert result["closed"] == []
     assert result["left_open"] == [1]
-    assert world.desk.closed_tabs == [] and world.desk.closed_windows == []
+    assert world.desk.closed_tabs == [] and world.desk.close_attempts == []
 
 
-def test_execute_down_never_closes_a_window_with_a_non_claude_tab(world):
-    # A manual/plain tab shares the window: two tabs, one target.
-    world.desk.windows[1].append(type(world.tab)(world.desk, 1, "Windows PowerShell"))
+@pytest.mark.parametrize("other", ["visible", "unread"])
+def test_execute_down_never_closes_a_window_with_a_non_claude_tab(world, other):
+    """A manual/plain tab shares the window: two tabs, one target. Whether
+    the strip still shows it afterwards ("visible") or not ("unread": gone
+    from the strip, or never read from it), the plan said the window holds
+    a tab this teardown did not touch, and that alone keeps it open - the
+    recount after the tabs close is a second guard, not this one."""
+    if other == "visible":
+        world.desk.windows[1].append(type(world.tab)(world.desk, 1, "Windows PowerShell"))
 
-    result = teardown_mod.execute_down([world.plan(total_tabs=2)], log=lambda *_: None)
+    result = teardown_mod.execute_down([world.plan(total_tabs=2)], log=world.log)
 
+    assert world.desk.typed == _typed(world, FIRST)
     assert result["exited"] == [("app-a", CWD_A)]
     assert result["closed"] == []
     assert result["left_open"] == [1]
-    assert world.desk.closed_windows == []
-    assert [t.Name for t in world.desk.windows[1]] == ["Windows PowerShell"]
+    assert world.desk.close_attempts == []
+    assert any("tabs this teardown did not touch" in line for _, line in world.logs)
 
 
 def test_execute_down_never_types_into_a_window_that_did_not_actually_foreground(world):
@@ -316,14 +349,15 @@ def test_execute_down_never_types_into_a_window_that_did_not_actually_foreground
     unrelated window actually has focus. Must skip, not guess."""
     world.desk.unfocusable.add(1)
 
-    result = teardown_mod.execute_down([world.plan()], log=lambda *_: None)
+    result = teardown_mod.execute_down([world.plan()], log=world.log)
 
     assert world.desk.typed == []
-    # Nor waited on a session that was never asked to quit.
+    # Nor waited on, or looked at, a session that was never asked to quit.
     assert world.clock.now == 0
+    assert world.polls == 0
     assert result["timed_out"] == [("app-a", CWD_A)]
     assert result["left_open"] == [1]
-    assert world.desk.closed_windows == []
+    assert world.desk.close_attempts == []
 
 
 def test_execute_down_reports_close_failure_without_crashing(world):
@@ -331,8 +365,9 @@ def test_execute_down_reports_close_failure_without_crashing(world):
     # which is what makes this a reportable failure instead of a self-close.
     world.desk.refuse_close.add(1)
 
-    result = teardown_mod.execute_down([world.plan()], log=lambda *_: None)
+    result = teardown_mod.execute_down([world.plan()], log=world.log)
 
+    assert world.desk.close_attempts == [1]
     assert result["closed"] == []
     assert result["left_open"] == [1]
 
@@ -347,7 +382,7 @@ def test_execute_down_counts_a_self_closed_window_as_closed(world):
     """
     world.desk.closes_when_empty = True
 
-    result = teardown_mod.execute_down([world.plan()], log=lambda *_: None)
+    result = teardown_mod.execute_down([world.plan()], log=world.log)
 
     assert world.desk.closed_windows == [], "the window went with its last tab"
     assert result["closed"] == [1]

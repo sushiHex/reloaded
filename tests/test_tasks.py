@@ -669,12 +669,20 @@ def _run_batch(cases, folder) -> dict:
     case's `exit` from ending the batch: in a script file it ends the script
     and sets $LASTEXITCODE, the code `-Command` would have exited with. A
     throw that leaves the script is what `-Command` reports as exit 1 with
-    the error on stderr, so it is caught and reported as that. Every global
-    the fakes read is cleared between cases, and the fakes defined again.
+    the error on stderr, so it is caught and reported as that; an error the
+    script writes without leaving is that case's stderr too, as it would be
+    the process's. Every global the fakes read is cleared between cases, and
+    the fakes defined again.
     `test_a_batched_case_reads_as_its_own_powershell_would` holds this to
-    real single runs.
+    real single runs, every case.
+
+    Scripts run from files, so the batch sets a process-scoped execution
+    policy first: `-Command` text is not subject to one, a .ps1 is, and a
+    machine set to Restricted would otherwise fail every case here while
+    production's own runs were fine.
     """
-    lines = ["[Console]::OutputEncoding=[Text.Encoding]::UTF8"]
+    lines = ["[Console]::OutputEncoding=[Text.Encoding]::UTF8",
+             "Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force"]
     for i, (setup, script) in enumerate(cases):
         path = folder / f"case{i}.ps1"
         path.write_text(script, encoding="utf-8-sig")
@@ -684,7 +692,10 @@ def _run_batch(cases, folder) -> dict:
             + ",".join(_GLOBALS),
             _FAKE_CMDLETS + setup,
             "try { $global:LASTEXITCODE = 0; & "
-            f"{pwsh.literal(str(path))}; 'RC:' + $global:LASTEXITCODE }} "
+            f"{pwsh.literal(str(path))} 2>&1 | ForEach-Object {{ "
+            "if ($_ -is [Management.Automation.ErrorRecord]) { 'ERR:' + "
+            "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($_ | Out-String))) "
+            "} else { $_ } }; 'RC:' + $global:LASTEXITCODE } "
             "catch { 'RC:1'; 'ERR:' + [Convert]::ToBase64String("
             "[Text.Encoding]::UTF8.GetBytes(($_ | Out-String))) }",
             f"'STATE:' + $global:defs['{TASK_RECONCILE}']; 'RESTORES:' + $global:restored",
@@ -812,25 +823,37 @@ def test_an_unreadable_task_fails_the_uninstall(fake_startup, monkeypatch, sched
     assert "unreadable" in capsys.readouterr().out
 
 
-@_ONE_WORKER
-@pytest.mark.parametrize("setup, which", [
-    (_FAILED_REGISTRATIONS[0][0], 0),  # a throw leaves the script: exit 1
-    (_REMOVALS[1][0], 1),              # `exit 0` part way through
-    (_REMOVALS[0][0], 1),              # runs to its end
-], ids=["throws", "exits", "ends"])
-def test_a_batched_case_reads_as_its_own_powershell_would(scheduler, setup, which):
-    """The batch stands in for a PowerShell start per case, so it has to
-    report what that start would: the same exit code, the same output, and
-    the same error. Each way a script ends, run alone and in the batch."""
-    script = _scripts()[which]
+_EVERY_CASE = ([(case[0], 0) for case in _FAILED_REGISTRATIONS]
+               + [(_REGISTERED, 0)]
+               + [(case[0], 1) for case in _REMOVALS])
 
+
+# Not in the batch's xdist_group: each case's own PowerShell start is the
+# cost here, and it spreads across workers. A worker that runs one of these
+# without the group starts its own batch, once.
+@pytest.mark.parametrize("setup, which", _EVERY_CASE,
+                         ids=[f"register{i}" for i in range(len(_FAILED_REGISTRATIONS))]
+                         + ["registered"] + [f"remove{i}" for i in range(len(_REMOVALS))])
+def test_a_batched_case_reads_as_its_own_powershell_would(scheduler, monkeypatch,
+                                                          setup, which):
+    """The batch stands in for a PowerShell start per case, so it has to
+    report what that start would - every case, alone and in the batch. As
+    tasks.py reads it (`_schedule`): the exit code, the outcome it said and
+    why, and whether there was an error and what its first line says; and
+    the task table each leaves."""
+    script = _scripts()[which]
     alone = _real_run_powershell(_wrapped(setup, script))
     batched = scheduler(setup, script)
 
-    assert batched.returncode == alone.returncode
-    assert batched.stdout.split() == alone.stdout.split()
-    first = (alone.stderr.strip().splitlines() or [""])[0]
-    assert (batched.stderr.strip().splitlines() or [""])[0] == first
+    def read(proc):
+        monkeypatch.setattr(pwsh, "run", lambda s: proc)
+        run = tasks_mod._schedule(script)
+        error = run.error.splitlines()[0] if run.error else ""
+        state = [line for line in (proc.stdout or "").splitlines()
+                 if line.startswith(("STATE:", "RESTORES:"))]
+        return run.code, run.said, run.why, error, state
+
+    assert read(batched) == read(alone)
 
 
 def test_removal_and_registration_share_one_lookup(monkeypatch):

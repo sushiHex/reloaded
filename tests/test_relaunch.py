@@ -463,11 +463,9 @@ def test_a_table_entry_that_is_not_the_session_ends_nothing(desk, monkeypatch):
 def test_a_child_the_process_table_does_not_hold_is_spared(desk, fake_processes):
     """Started since the table was read, or gone already, it has no line to be
     judged by - so it is left, as one whose parents() failed always was.
-    psutil still finds it under the session; the table does not hold it."""
+    psutil reads it, under the session; the table does not hold it."""
     late = fake_processes.add(80, "node.exe", ppid=desk.session.pid, created=100.0)
-    fake_processes.end(80)
-    listed = desk.session.children
-    desk.session.children = lambda recursive=False: listed(recursive) + [late]
+    late.in_table = False
 
     relaunch_mod._end(desk.session, 100.0)
 

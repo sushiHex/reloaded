@@ -25,6 +25,7 @@ import frozen_v1_loop
 import reloaded.deploy as deploy_mod
 import reloaded.parked as parked_mod
 import reloaded.paths as paths_mod
+import reloaded.pwsh as pwsh_mod
 from reloaded.deploy import (
     RESTART_MARKER_TTL_SECONDS,
     launcher_command,
@@ -39,9 +40,9 @@ _SHADOWED = "RELOADED-TEST-SHADOWED"
 _SHADOWED_EXIT = 97
 
 
-def _refuse_a_shadowed_claude(stub_dir) -> str:
+def _refuse_a_shadowed_claude(stub) -> str:
     """PowerShell, run ahead of the launcher once the profile has loaded,
-    that ends the shell before anything runs if `claude` is not the stub.
+    that ends the shell before anything runs unless `claude` is the stub.
 
     The stub works by owning PATH, and that is enough for an executable
     lookup. It is not enough for a function or an alias: PowerShell resolves
@@ -53,13 +54,22 @@ def _refuse_a_shadowed_claude(stub_dir) -> str:
     Asked in the launcher's own shell, after its own profile, rather than in
     a second shell started only to ask: that was a shell start per run, and
     it asked a different process than the one that would run `claude`.
+
+    Fails closed: the answer is 'OK' only when the lookup positively names
+    the stub file, and any error inside - a profile that redefines a cmdlet
+    the probe uses, say - is caught and is not 'OK'. The check outside the
+    block is a string comparison, which cannot fail, so there is no error
+    path that falls through to the launcher.
     """
-    return ("$testProbe = Get-Command claude -ErrorAction SilentlyContinue | "
-            "Select-Object -First 1; "
-            "if (-not $testProbe -or $testProbe.CommandType -ne 'Application' -or "
-            f"(Split-Path -Parent $testProbe.Source) -ne '{stub_dir}') {{ "
-            f"'{_SHADOWED}|' + $(if ($testProbe) {{ \"$($testProbe.CommandType)|"
-            "$($testProbe.Source)\" } else { 'none|' }); "
+    return ("$testProbe = & { $ErrorActionPreference = 'Stop'; try { "
+            "$c = @(Get-Command claude); "
+            "if ($c.Count -lt 1) { 'none|' } "
+            "elseif ($c[0].CommandType -ne 'Application' -or -not "
+            f"[string]::Equals([string]$c[0].Source, {pwsh_mod.literal(str(stub))}, "
+            "[StringComparison]::OrdinalIgnoreCase)) "
+            "{ [string]$c[0].CommandType + '|' + [string]$c[0].Source } "
+            "else { 'OK' } } catch { 'error|' + [string]$_ } }; "
+            f"if ($testProbe -cne 'OK') {{ \"{_SHADOWED}|$testProbe\"; "
             f"exit {_SHADOWED_EXIT} }}; ")
 
 
@@ -68,15 +78,15 @@ def _own_file(suffix: str = "marker") -> str:
     file under restart/ - built from paths.shell_file_parts, the one
     spelling the loop and Python share."""
     head, tail = paths_mod.shell_file_parts(suffix)
-    return f"('{head}' + $PID + '{tail}')"
+    return f"({pwsh_mod.literal(str(head))} + $PID + {pwsh_mod.literal(str(tail))})"
 
 
 def _own_marker_prelude(pending: pathlib.Path, suffix: str = "marker") -> str:
     """PowerShell, run in the tab's shell ahead of its launcher, that moves
     `pending` to that shell's own `suffix` file. Its pid is not known before
     the shell starts; a move keeps the file's write time, so its age too."""
-    return (f"if (Test-Path -LiteralPath '{pending}') {{ Move-Item -LiteralPath "
-            f"'{pending}' -Destination {_own_file(suffix)} }}; ")
+    return (f"if (Test-Path -LiteralPath {pwsh_mod.literal(str(pending))}) {{ Move-Item -LiteralPath "
+            f"{pwsh_mod.literal(str(pending))} -Destination {_own_file(suffix)} }}; ")
 
 
 @pytest.fixture
@@ -121,7 +131,7 @@ def run_launcher(monkeypatch, tmp_path, shell_exe):
             cmd = new_tab_args(CWD, launcher(CWD, 0, 0))[-1].replace("\\;", ";")
         else:
             cmd = launcher(CWD, 0, 0, parked=parked)
-        probe = _refuse_a_shadowed_claude(tmp_path) if load_profile else ""
+        probe = _refuse_a_shadowed_claude(stub) if load_profile else ""
         cmd = probe + _own_marker_prelude(pending) + before + cmd
         argv = [shell_exe] + ([] if load_profile else ["-NoProfile"]) + ["-Command", cmd + after]
         # The tab's answers when its session ends (deploy.ended_prompt); end
@@ -377,7 +387,7 @@ def test_a_typed_command_is_restarted_by_a_marker(run_launcher, tmp_path, monkey
     monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: tmp_path)
     tally = tmp_path / "runs.txt"
     (tmp_path / "typed.ps1").write_text(
-        f"Add-Content -LiteralPath '{tally}' 'typed'\n"
+        f"Add-Content -LiteralPath {pwsh_mod.literal(str(tally))} 'typed'\n"
         f"if (-not (Test-Path '{tmp_path}\\filed')) {{\n"
         f"  New-Item '{tmp_path}\\filed' | Out-Null\n"
         f"  Set-Content -LiteralPath {_own_file()} 'restart'\n"
@@ -398,7 +408,7 @@ def test_down_s_stop_overwrites_a_restart_left_armed(run_launcher, tmp_path):
     tally = tmp_path / "runs.txt"
     (tmp_path / "claude.cmd").unlink()
     (tmp_path / "claude.ps1").write_text(
-        f"Add-Content -LiteralPath '{tally}' 'run'\n"
+        f"Add-Content -LiteralPath {pwsh_mod.literal(str(tally))} 'run'\n"
         f"Set-Content -LiteralPath {_own_file()} 'stop'\n",
         encoding="utf-8")
 
@@ -525,7 +535,7 @@ def test_a_request_taken_earlier_and_left_over_does_not_block_the_next(run_launc
     leftover.write_text("old", encoding="utf-8")
 
     runs, left, proc = run_launcher(marker_body="restart", before=(
-        f"Move-Item -LiteralPath '{leftover}' -Destination ({_own_file()} + '.taken'); "))
+        f"Move-Item -LiteralPath {pwsh_mod.literal(str(leftover))} -Destination ({_own_file()} + '.taken'); "))
 
     assert runs == 2, proc.stderr
     assert not left
@@ -625,7 +635,7 @@ def test_a_marker_command_is_read_as_utf8(run_launcher, tmp_path):
     written back by PowerShell itself, so no console re-encoding intervenes."""
     out = tmp_path / "read.txt"
 
-    run_launcher(marker_body=(f"Set-Content -LiteralPath '{out}' "
+    run_launcher(marker_body=(f"Set-Content -LiteralPath {pwsh_mod.literal(str(out))} "
                               "-Value 'café' -Encoding UTF8"))
 
     assert out.read_text(encoding="utf-8-sig").strip() == "café"
@@ -660,6 +670,36 @@ def test_the_loop_still_works_with_the_real_profile_loaded(run_launcher):
     a function can bind to this loop and skip marker consumption entirely."""
     runs, _left, proc = run_launcher(marker_body="restart", load_profile=True)
     assert runs == 2, proc.stderr or proc.stdout
+
+
+@pytest.mark.parametrize("profile, refused", [
+    ("", False),                                            # the stub: go on
+    ("function claude { 'REAL' }; ", True),                 # shadowed
+    ("Set-Alias claude cmd.exe; ", True),                   # aliased
+    ("function Get-Command { throw 'redefined' }; ", True),  # the probe broken
+    ("function Get-Command { 'not a command' }; ", True),   # the probe misled
+])
+def test_the_profile_probe_fails_closed(tmp_path, shell_exe, profile, refused):
+    """The probe stands between a profile and a real agent, so whatever a
+    profile does to it - shadow `claude`, or break or fool the cmdlet it
+    asks - ends the shell before the line after it runs. Only the stub
+    itself lets that line run."""
+    stub = tmp_path / "claude.cmd"
+    stub.write_text("@echo stub\r\n", encoding="ascii")
+    env = dict(os.environ, PATH=str(tmp_path) + ";" + os.environ.get("PATH", ""))
+    script = profile + _refuse_a_shadowed_claude(stub) + "'LAUNCHER RAN'"
+
+    proc = subprocess.run([shell_exe, "-NoProfile", "-Command", script],
+                          capture_output=True, text=True, timeout=60, env=env,
+                          cwd=str(tmp_path))
+
+    if refused:
+        assert proc.returncode == _SHADOWED_EXIT, proc.stderr or proc.stdout
+        assert _SHADOWED in proc.stdout
+        assert "LAUNCHER RAN" not in proc.stdout
+    else:
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        assert "LAUNCHER RAN" in proc.stdout
 
 
 def test_a_marker_that_cannot_be_taken_does_not_spin_forever(run_launcher, tmp_path):
@@ -708,9 +748,9 @@ def _claude_without_a_conversation(tmp_path):
     started = tmp_path / "started"
     (tmp_path / "claude.cmd").unlink()
     (tmp_path / "claude.ps1").write_text(
-        f"Add-Content -LiteralPath '{tally}' ($args -join ' ')\n"
-        f"if ($args -notcontains '--continue') {{ New-Item -Force '{started}' | Out-Null }}\n"
-        f"elseif (-not (Test-Path '{started}')) {{ exit 1 }}\n"
+        f"Add-Content -LiteralPath {pwsh_mod.literal(str(tally))} ($args -join ' ')\n"
+        f"if ($args -notcontains '--continue') {{ New-Item -Force {pwsh_mod.literal(str(started))} | Out-Null }}\n"
+        f"elseif (-not (Test-Path {pwsh_mod.literal(str(started))})) {{ exit 1 }}\n"
         "exit 0\n", encoding="utf-8")
     return lambda: tally.read_text(encoding="utf-8").splitlines()
 

@@ -278,6 +278,23 @@ def _no_real_state_dir(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(paths_mod, "state_dir", lambda: root)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_shell_lookup():
+    """deploy.shell_executable caches its PATH lookup for the process. A test
+    that narrows PATH (test_restart_loop's stub directory) and resolves it
+    there would leave "powershell" cached for every later test in that
+    process - which, under xdist, depends on which worker drew what. Each
+    test starts and ends with nothing cached."""
+    import reloaded.deploy as deploy_mod
+
+    # Held, not looked up again after: a test may have swapped the name
+    # for a lambda by then.
+    lookup = deploy_mod.shell_executable
+    lookup.cache_clear()
+    yield
+    lookup.cache_clear()
+
+
 # ── shared fakes (tests/fakes.py) ────────────────────────────────────────
 #
 # Opt-in, each at a boundary rather than a function name: a test asks for
@@ -337,7 +354,7 @@ def fake_desktop(monkeypatch, fake_clock):
 
     from fakes import FakeDesktop
 
-    desk = FakeDesktop()
+    desk = FakeDesktop(clock=fake_clock)
     monkeypatch.setitem(sys.modules, "uiautomation", desk.uiautomation)
     for name in ("set_foreground", "is_foreground", "is_wt_window",
                  "list_wt_windows", "close_window"):

@@ -43,30 +43,41 @@ class FakeClock:
         self._hooks: list = []
         self._reads = 0
 
-    def _read(self) -> None:
+    def _stalled(self) -> None:
+        """Counts a clock operation that did not move time; too many in a
+        row is a loop spinning on a clock that will never move - reads with
+        no sleep, or sleeps of zero."""
         self._reads += 1
         if self._reads > self.BUSY_READS:
             raise AssertionError(
-                f"the clock was read {self.BUSY_READS} times with no sleep "
-                "between: a wait loop that never sleeps never sees fake_clock "
-                "move")
+                f"the clock was used {self.BUSY_READS} times without time "
+                "passing: a wait loop that never sleeps, or sleeps 0, never "
+                "sees fake_clock move")
 
     def monotonic(self) -> float:
-        self._read()
+        self._stalled()
         return self.now
 
     def time(self) -> float:
-        self._read()
+        self._stalled()
         return self.epoch + self.now
 
     def sleep(self, seconds: float) -> None:
-        self._reads = 0
+        seconds = float(seconds)
+        if seconds < 0:
+            # As time.sleep does.
+            raise ValueError("sleep length must be non-negative")
         self.sleeps.append(seconds)
-        self.now += max(0.0, float(seconds))
+        if seconds > 0:
+            self._reads = 0
+            self.now += seconds
+        else:
+            self._stalled()
         for hook in list(self._hooks):
             hook(self)
 
     def advance(self, seconds: float) -> None:
+        self._reads = 0
         self.now += seconds
 
     def on_sleep(self, hook) -> None:
@@ -99,6 +110,9 @@ class FakeProcess:
         self.files = list(files)
         self.fail = dict(fail or {})
         self.ended = False
+        # False for a process psutil can read but the kernel's process list
+        # did not hold when it was read: started since, say.
+        self.in_table = True
 
     def _raise_if(self, what: str) -> None:
         if what in self.fail:
@@ -127,7 +141,10 @@ class FakeProcess:
         return [types.SimpleNamespace(path=p) for p in self.files]
 
     def parent(self):
-        return self._machine.procs.get(self.ppid)
+        # As psutil does: a parent pid younger than its child has been
+        # handed out again, and names a stranger.
+        proc = self._machine.procs.get(self.ppid)
+        return proc if proc is not None and proc.created <= self.created else None
 
     def parents(self):
         line, seen, proc = [], {self.pid}, self.parent()
@@ -143,15 +160,20 @@ class FakeProcess:
         while frontier:
             pid = frontier.pop(0)
             for p in self._machine.procs.values():
-                if p.ppid == pid and p.pid != pid and p not in found:
+                if (p.ppid == pid and p.pid != pid and p not in found
+                        and p.parent() is not None):
                     found.append(p)
                     if recursive:
                         frontier.append(p.pid)
         return found
 
     def terminate(self):
+        """Ended: `ended` says it was asked, and the process is gone from
+        both readers, as one that exits is."""
         self.ended = True
         self._machine.ended.append(self.pid)
+        if self._machine.procs.get(self.pid) is self:
+            self._machine.end(self.pid)
 
     kill = terminate
 
@@ -202,7 +224,7 @@ class FakeProcesses:
 
     def table(self) -> dict:
         return {p.pid: win32_mod.Proc(p.ppid, p.image, p.created)
-                for p in self.procs.values()}
+                for p in self.procs.values() if p.in_table}
 
 
 def install_processes(monkeypatch) -> FakeProcesses:
@@ -313,14 +335,20 @@ class FakeDesktop:
     """Windows Terminal windows and their tabs, behind a fake `uiautomation`
     module and the win32 wrappers that act on a window.
 
-    Records every effect: `typed` - (hwnd, tab title, key) for each SendKeys,
-    aimed at the focused window's selected tab, as SendKeys is; `focused` -
-    each window brought to the foreground; `closed_tabs` and
-    `closed_windows`. `on_key(hook)` lets the test's world react to a key, as
-    a session that quits on its Enter does.
+    Records every effect: `typed` - (hwnd, tab, key) for each SendKeys,
+    aimed at the focused window's selected tab as SendKeys is, the tab None
+    when no Terminal window had focus; `focused` - each window brought to the
+    foreground; `closed_tabs` and `closed_windows`; `close_attempts` - every
+    window `close_window` was asked to close, refused or not. A test asserts
+    on the whole of a record, not on a filtered view, so a key typed where it
+    should not have been cannot hide. `on_key(hook)` lets the test's world
+    react to a key, as a session that quits on its Enter does.
     """
 
-    def __init__(self):
+    def __init__(self, clock: FakeClock | None = None):
+        # With a clock, `focused_at` holds its time at each focus.
+        self.clock = clock
+        self.focused_at: list[float] = []
         self.windows: dict[int, list[FakeTab]] = {}
         self.selected: dict[int, FakeTab] = {}
         self.foreground: int | None = None
@@ -334,6 +362,7 @@ class FakeDesktop:
         self.focused: list[int] = []
         self.closed_tabs: list[FakeTab] = []
         self.closed_windows: list[int] = []
+        self.close_attempts: list[int] = []
         self._key_hooks: list = []
         desk = self
         self.uiautomation = types.SimpleNamespace(
@@ -351,9 +380,9 @@ class FakeDesktop:
         return tabs
 
     def keys(self, tab: FakeTab | None = None) -> list[str]:
-        """The keys typed, into `tab` if given."""
-        return [k for hwnd, title, k in self.typed
-                if tab is None or (hwnd == tab.hwnd and title == tab.Name)]
+        """The keys typed - all of them, or those that landed in `tab` (that
+        tab object: two tabs may share a title)."""
+        return [k for hwnd, into, k in self.typed if tab is None or into is tab]
 
     def on_key(self, hook) -> None:
         """Call `hook(tab, key)` after each key lands; `tab` is None when no
@@ -363,7 +392,7 @@ class FakeDesktop:
     def _send_keys(self, key, *a, **kw):
         hwnd = self.foreground
         tab = self.selected.get(hwnd) if hwnd in self.windows else None
-        self.typed.append((hwnd, tab.Name if tab else None, key))
+        self.typed.append((hwnd, tab, key))
         for hook in list(self._key_hooks):
             hook(tab, key)
 
@@ -390,6 +419,8 @@ class FakeDesktop:
             return False
         self.foreground = hwnd
         self.focused.append(hwnd)
+        if self.clock is not None:
+            self.focused_at.append(self.clock.now)
         return True
 
     def is_foreground(self, hwnd: int) -> bool:
@@ -402,6 +433,7 @@ class FakeDesktop:
         return list(self.windows)
 
     def close_window(self, hwnd: int) -> bool:
+        self.close_attempts.append(hwnd)
         if hwnd not in self.windows or hwnd in self.refuse_close:
             return False
         del self.windows[hwnd]

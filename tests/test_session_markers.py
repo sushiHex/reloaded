@@ -29,6 +29,18 @@ from reloaded.deploy import RESTART_MARKER_TTL_SECONDS, launcher_command
 CWD = r"C:\repos\shared"
 
 
+def test_a_shells_files_keep_the_names_open_tabs_read(tmp_path, monkeypatch):
+    """Written out, not derived: the tests that hand a loop its marker build
+    the name from paths.shell_file_parts, as the loop does, so a renamed
+    prefix would move both together and pass - while every tab already open
+    goes on reading the old name, its loop text fixed when it started."""
+    monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: tmp_path)
+
+    assert paths_mod.shell_marker(4321) == tmp_path / "shell-4321.marker"
+    assert paths_mod.shell_stop(4321) == tmp_path / "shell-4321.stop"
+    assert paths_mod.shell_file_parts("marker") == (str(tmp_path / "shell-"), ".marker")
+
+
 # Built when asked, not at import: a launcher names the restart directory,
 # which is created where it is named - before conftest points the state
 # directory away from the real one.
