@@ -125,7 +125,9 @@ that quit to update its agent, as Codex does when you accept its update
 prompt, starts again on its own.
 Hand-started sessions are upgraded to Reloaded's launcher during a named
 restart, after which their tab behaves the same way. A tab keeps the launcher
-it started with until Reloaded next launches it. See [restart behavior](docs/usage.md#restarting-sessions)
+it started with until Reloaded next launches it; one launched before
+2026-10-01 is refused by a named restart and `--self`, and has to be reopened
+(`reloaded open <repo>`) once. See [restart behavior](docs/usage.md#restarting-sessions)
 for timeouts, fallback tabs, and concurrent restart limits.
 
 ### Hand a session off
