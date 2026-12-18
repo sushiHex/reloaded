@@ -727,7 +727,7 @@ RELAUNCH_POLL_SECONDS = 1.0
 # How long a relaunched pid has to stay the session at its directory before it
 # counts. A relaunch can start and die at once: Claude Code's `--continue`
 # with nothing to continue exits 1 about two seconds in (measured, 2.1.296),
-# and the tab's fallback starts another (deploy.nothing_to_resume).
+# and the tab's fallback starts another (agents.nothing_to_resume).
 RELAUNCH_SETTLE_SECONDS = 5.0
 
 

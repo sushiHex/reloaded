@@ -174,7 +174,7 @@ takes the next argument even when it starts with `-`; an optional value
 Where `--continue` finds no conversation, Claude exits 1. That is at once, or,
 in a directory not yet trusted, once its folder-trust question is answered.
 The tab then runs the same command without the resume
-(`deploy.nothing_to_resume`), but only when Claude's folder for that directory
+(`agents.nothing_to_resume`), but only when Claude's folder for that directory
 holds no `*.jsonl` (`agents.conversations_dir`). The folder is the path with
 every character but a letter or digit replaced by `-`, under `projects` in
 `CLAUDE_CONFIG_DIR` or `~/.claude`. A name over 200 characters is cut and
@@ -292,10 +292,11 @@ bytes beside the transcript as `.torn`. `capture` prunes these backups after
 30 days. The repair index remains Claude-only so a Codex rollout is never
 truncated on a Claude session's behalf.
 
-The launcher clears `CLAUDE_CODE_CHILD_SESSION` for its child and sets
-`CLAUDE_CODE_RESUME_TOKEN_THRESHOLD=999999999`. The project observed that the
-latter suppresses Claude's resume-summary choice without changing automatic
-compaction; this is version-dependent behavior, not a guaranteed API contract.
+A Claude tab's launcher clears `CLAUDE_CODE_CHILD_SESSION` for its child and
+sets `CLAUDE_CODE_RESUME_TOKEN_THRESHOLD=999999999` (`agents.Agent.launch_env`;
+a Codex tab runs neither). The project observed that the latter suppresses
+Claude's resume-summary choice without changing automatic compaction; this is
+version-dependent behavior, not a guaranteed API contract.
 
 ## Automation
 

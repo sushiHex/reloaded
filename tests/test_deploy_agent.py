@@ -1,13 +1,15 @@
 """Each tab relaunches with its own agent's command.
 
-Only the invocation in the middle differs by kind. The environment hygiene
-around it, the restart loop and the ended prompt are properties of the
-shell and apply to every tab.
+The invocation, the environment set up ahead of it and the fallback where it
+finds nothing to resume differ by kind, and are the agent's (agents.py). The
+restart loop and the ended prompt are properties of the shell and apply to
+every tab.
 """
 from __future__ import annotations
 
 import pytest
 
+import reloaded.agents as agents
 import reloaded.deploy as deploy_mod
 import reloaded.pwsh as pwsh
 from reloaded.deploy import launcher_command
@@ -54,11 +56,25 @@ def test_the_restart_loop_wraps_a_codex_tab_too():
     assert "while ($true)" in launcher_command(CWD, 0, 0, agent="codex")
 
 
-def test_the_environment_hygiene_applies_to_every_kind():
-    """CLAUDE_CODE_CHILD_SESSION is inherited by any child of this session, so
-    it must be cleared whatever ends up running in the tab."""
-    assert "$env:CLAUDE_CODE_CHILD_SESSION=$null" in \
-        launcher_command(CWD, 0, 0, agent="codex")
+def test_each_kind_sets_up_only_its_own_environment():
+    """Claude Code's variables are Claude Code's setup (agents.Agent.
+    launch_env): a Codex tab used to run them too, as every tab did."""
+    claude = launcher_command(CWD, 0, 0, agent="claude")
+    codex = launcher_command(CWD, 0, 0, agent="codex")
+
+    for statement in agents.CLAUDE.launch_env:
+        assert statement in claude
+        assert statement not in codex
+    assert "CLAUDE_CODE" not in codex
+    assert codex.startswith("Write-Host '[reloaded] beta'")
+
+
+def test_a_codex_tab_has_no_new_conversation_fallback():
+    """Codex's `resume --last` starts a new conversation by itself where
+    there is none (measured, 0.162.1); only Claude's exits 1 there."""
+    assert agents.nothing_to_resume("codex", CWD) == ""
+    assert "$LASTEXITCODE -eq 1" not in launcher_command(CWD, 0, 0, agent="codex")
+    assert "$LASTEXITCODE -eq 1" in launcher_command(CWD, 0, 0, agent="claude")
 
 
 def test_the_ended_prompt_applies_to_every_kind():
