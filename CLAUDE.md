@@ -7,8 +7,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```powershell
-python -m pip install -e ".[dev]"      # editable install + pytest
-python -m pytest -v                    # full suite, as CI runs it
+python -m pip install -e ".[dev]"      # editable install + pytest, pytest-xdist
+python -m pytest -v -n auto --dist loadgroup   # full suite, as CI runs it
+python -m pytest -q                    # the same, serially
 python -m pytest tests/test_layout.py -q                                   # one module
 python -m pytest tests/test_layout.py::test_every_field_survives_a_roundtrip -q  # one test
 python -m pip wheel . --no-deps -w dist                                    # build
@@ -66,6 +67,14 @@ State lives under `~/.reloaded/` (`layouts/`, `restart/`, `relaunch/`, `attempts
 ## Testing conventions
 
 Files `test_*.py`, functions `test_<behavior>`. Use `tmp_path` for filesystem state and `monkeypatch` for OS boundaries. The suite deliberately runs real PowerShell to exercise the launcher loop and relaunch script — what is forbidden is opening a terminal window or starting an agent. Add a regression test for behavior changes, and a serialization round-trip test when layout fields change.
+
+Shared fakes, opt-in from `conftest.py` (`tests/fakes.py`), each at a boundary rather than a function name:
+- `fake_clock` — virtual `time.time`/`monotonic`/`sleep`. A wait loop runs to production's own timeout instantly; don't shrink `*_SECONDS` constants to make a test fast.
+- `fake_processes` — one machine behind `win32.process_table` and psutil (`discover._ps`), so discovery and `same_process` run for real.
+- `fake_desktop` — Terminal windows and tabs behind a recording `uiautomation` module, so `select_tab`/`send_quit_keystrokes` run for real; `key_log` records keys and sleeps in order.
+- `shell_exe` — each installed PowerShell (pwsh 7, Windows PowerShell 5.1) for a test running generated script in a real shell. CI sets `RELOADED_REQUIRE_SHELLS`, so a missing shell fails instead of skipping.
+
+The suite runs under pytest-xdist: state goes through `tmp_path` or the redirected `paths.state_dir`, never a shared path. Tests sharing one expensive batch (a PowerShell start) carry one `xdist_group`.
 
 ## Mainframe
 
