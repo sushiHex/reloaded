@@ -5,15 +5,15 @@ import subprocess
 import pytest
 
 from conftest import cli_args
+import reloaded.paths as paths_mod
 import reloaded.pwsh as pwsh
-import reloaded.readiness as readiness_mod
 import reloaded.tasks as tasks_mod
 from reloaded.tasks import (
     RECONCILE_EXECUTION_TIME_LIMIT_MINUTES,
     RECONCILE_INTERVAL_MINUTES,
     STARTUP_VBS_NAME,
     TASK_RECONCILE,
-    _LEGACY_CMD_NAME,
+    Said,
     _bootstrap_command,
     _build_vbs,
     _vbs_quote,
@@ -28,7 +28,7 @@ ROOT = r"C:\repos"
 
 # The real ones, taken before the fixture below replaces them on the module.
 _real_preflight = tasks_mod._preflight
-_real_run_powershell = tasks_mod._run_powershell
+_real_run_powershell = pwsh.run
 
 
 @pytest.fixture(autouse=True)
@@ -172,8 +172,7 @@ def test_the_root_reaches_both_launchers_intact(root, monkeypatch):
     of at least one of those.
     """
     scripts = []
-    monkeypatch.setattr(tasks_mod, "_run_powershell",
-                        lambda script: scripts.append(script) or _ok())
+    monkeypatch.setattr(pwsh, "run", lambda script: scripts.append(script) or _ok())
     tasks_mod._register_reconcile_task(r"C:\pkg", "default", root)
 
     bootstrap = _scheduled_argv(
@@ -344,7 +343,7 @@ def _mock_powershell(monkeypatch, returncode, stdout="", stderr=""):
         # flag it gets a visible window - and install/uninstall are reachable
         # from a windowless parent.
         assert argv[0] == "powershell", f"not PowerShell: {argv[0]!r}"
-        assert kwargs.get("creationflags") == readiness_mod.NO_WINDOW, (
+        assert kwargs.get("creationflags") == pwsh.NO_WINDOW, (
             "PowerShell spawned without CREATE_NO_WINDOW"
         )
         scripts.append(argv[-1])
@@ -371,15 +370,12 @@ def test_install_registers_the_reconcile_task_with_battery_and_timeout_settings(
     assert TASK_RECONCILE in script
 
 
-def test_install_writes_a_vbs_and_migrates_away_the_legacy_cmd(fake_startup, monkeypatch, tmp_path):
+def test_install_writes_a_vbs(fake_startup, monkeypatch, tmp_path):
     _mock_powershell(monkeypatch, 0)
-    fake_startup.mkdir(parents=True)
-    (fake_startup / _LEGACY_CMD_NAME).write_text("stub", encoding="utf-8")
 
     rc = install(str(tmp_path / "pkg"), "default", ROOT)
     assert rc == 0
     assert (fake_startup / STARTUP_VBS_NAME).exists()
-    assert not (fake_startup / _LEGACY_CMD_NAME).exists()
 
 
 def test_install_writes_a_vbs_windows_script_host_can_actually_read(
@@ -494,16 +490,6 @@ def test_a_launcher_that_cannot_be_read_is_never_taken_for_absent(
     assert install(str(tmp_path / "pkg"), "default", ROOT) == 1
 
 
-def test_a_failed_install_keeps_the_legacy_launcher(fake_startup, monkeypatch, tmp_path):
-    fake_startup.mkdir(parents=True)
-    (fake_startup / _LEGACY_CMD_NAME).write_text("stub", encoding="utf-8")
-    _mock_powershell(monkeypatch, 1, stdout="TASK:KEPT\n", stderr="denied")
-
-    install(str(tmp_path / "pkg"), "default", ROOT)
-
-    assert (fake_startup / _LEGACY_CMD_NAME).exists()
-
-
 def test_powershell_that_will_not_start_still_rolls_the_launcher_back(
         fake_startup, monkeypatch, tmp_path, capsys):
     """No exit code to look at, and it was once outside every handler."""
@@ -539,7 +525,7 @@ def test_a_launcher_that_cannot_be_put_back_says_what_it_will_run(
     fake_startup.mkdir(parents=True)
     (fake_startup / STARTUP_VBS_NAME).write_bytes(b"previous launcher")
     _mock_powershell(monkeypatch, 1, stdout="TASK:KEPT\n", stderr="denied")
-    real_publish = tasks_mod._publish
+    real_publish = paths_mod.write_atomic
     calls = []
 
     def publish(path, data):
@@ -548,7 +534,7 @@ def test_a_launcher_that_cannot_be_put_back_says_what_it_will_run(
             raise PermissionError(13, "Access is denied")
         real_publish(path, data)
 
-    monkeypatch.setattr(tasks_mod, "_publish", publish)
+    monkeypatch.setattr(paths_mod, "write_atomic", publish)
 
     install(str(tmp_path / "pkg"), "work", r"D:\work")
 
@@ -581,10 +567,15 @@ $global:defs = @{}
 $global:restored = 0
 function Root($TaskPath) { if ($TaskPath -ne '\') { throw "wrong folder: $TaskPath" } }
 function Get-ScheduledTask {
-    param($TaskPath, $TaskName)
+    # Advanced, as the real cmdlet is, so -ErrorAction is honoured: a script
+    # that asked for SilentlyContinue would read every error here as no task.
+    # The ids are the real ones (measured on 5.1); a missing module shares
+    # ObjectNotFound with a missing task, and only the id tells them apart.
+    [CmdletBinding()] param($TaskPath, $TaskName)
     Root $TaskPath
-    if ($global:unreadable) { Write-Error -Category PermissionDenied 'unreadable' }
-    if (-not $global:defs.ContainsKey($TaskName)) { Write-Error -Category ObjectNotFound 'none' }
+    if ($global:unreadable) { Write-Error -Category PermissionDenied -ErrorId 'HRESULT 0x80070005' 'unreadable'; return }
+    if ($global:noModule) { Write-Error -Category ObjectNotFound -ErrorId 'CommandNotFoundException' 'no scheduler module'; return }
+    if (-not $global:defs.ContainsKey($TaskName)) { Write-Error -Category ObjectNotFound -ErrorId 'CmdletizationQuery_NotFound' 'none'; return }
     [pscustomobject]@{ TaskName = $TaskName }
 }
 function Export-ScheduledTask { param($TaskPath, $TaskName) Root $TaskPath; $global:defs[$TaskName] }
@@ -607,7 +598,9 @@ function Unregister-ScheduledTask { param($TaskPath, $TaskName, $Confirm) Root $
 """
 
 
-def _run_with_fake_cmdlets(monkeypatch, setup: str):
+def _fake_cmdlets(monkeypatch, setup: str):
+    """Run every scheduled-task script over the fake cmdlets, in real
+    PowerShell. Returns a function reading the last run's (state, restores)."""
     runs = []
 
     def run(script):
@@ -617,12 +610,21 @@ def _run_with_fake_cmdlets(monkeypatch, setup: str):
         runs.append(_real_run_powershell(wrapped))
         return runs[-1]
 
-    monkeypatch.setattr(tasks_mod, "_run_powershell", run)
+    monkeypatch.setattr(pwsh, "run", run)
+
+    def after():
+        out = runs[-1].stdout.splitlines()
+        state = next(l[6:] for l in out if l.startswith("STATE:"))
+        restores = int(next(l[9:] for l in out if l.startswith("RESTORES:")))
+        return state, restores
+
+    return after
+
+
+def _run_with_fake_cmdlets(monkeypatch, setup: str):
+    after = _fake_cmdlets(monkeypatch, setup)
     rc, detail, kept = tasks_mod._register_reconcile_task(r"C:\pkg", "default", ROOT)
-    out = runs[0].stdout
-    state = next(l[6:] for l in out.splitlines() if l.startswith("STATE:"))
-    restores = int(next(l[9:] for l in out.splitlines() if l.startswith("RESTORES:")))
-    return rc, kept, state, restores
+    return (rc, kept, *after())
 
 
 def _existing(xml):
@@ -643,6 +645,8 @@ def _existing(xml):
      "$global:registerFails = 1; $global:restoreFails = 1", False, "<Task>a</Task>", 1),
     # Could not read what was there: nothing touched, and never read as absent.
     (_existing("<Task>A</Task>") + "; $global:unreadable = 1", True, "<Task>A</Task>", 0),
+    # Nor when the scheduler cmdlets will not load, which is ObjectNotFound too.
+    (_existing("<Task>A</Task>") + "; $global:noModule = 1", True, "<Task>A</Task>", 0),
 ])
 def test_a_failed_registration_puts_the_task_back(monkeypatch, setup, kept, state, restores):
     rc, got_kept, got_state, got_restores = _run_with_fake_cmdlets(monkeypatch, setup)
@@ -657,6 +661,104 @@ def test_a_successful_registration_reports_success(monkeypatch):
 
     assert rc == 0
     assert (state, restores) == ("<Task>new</Task>", 0)
+
+
+# ── removal, through the same lookup and the same fakes ───────────────────
+#
+# Every fake cmdlet refuses a call without `-TaskPath '\'`, so a run that
+# passes these touched only the root folder's task.
+
+
+@pytest.mark.parametrize("setup, ok, said, state", [
+    (_existing("<Task>A</Task>"), True, "Removed", ""),
+    ("", True, "No scheduled task named", ""),
+    # The bug: -ErrorAction SilentlyContinue read this as "no task", and
+    # uninstall-tasks exited 0 over a task still scheduled.
+    (_existing("<Task>A</Task>") + "; $global:unreadable = 1", False,
+     "could not remove", "<Task>A</Task>"),
+    # Same category as a missing task, ObjectNotFound: the id decides.
+    (_existing("<Task>A</Task>") + "; $global:noModule = 1", False,
+     "no scheduler module", "<Task>A</Task>"),
+])
+def test_removal_tells_absent_from_unreadable(monkeypatch, setup, ok, said, state):
+    after = _fake_cmdlets(monkeypatch, setup)
+
+    got_ok, message = tasks_mod._remove_reconcile_task()
+
+    assert (got_ok, after()[0]) == (ok, state)
+    assert said in message
+
+
+def test_an_unreadable_task_fails_the_uninstall(fake_startup, monkeypatch, capsys):
+    _fake_cmdlets(monkeypatch, _existing("<Task>A</Task>") + "; $global:unreadable = 1")
+
+    assert uninstall() == 1
+    assert "unreadable" in capsys.readouterr().out
+
+
+def test_removal_and_registration_share_one_lookup(monkeypatch):
+    scripts = []
+    monkeypatch.setattr(pwsh, "run", lambda script: scripts.append(script) or _ok())
+
+    tasks_mod._register_reconcile_task(r"C:\pkg", "default", ROOT)
+    tasks_mod._remove_reconcile_task()
+
+    lookup = tasks_mod._lookup(pwsh.literal(TASK_RECONCILE))
+    assert all(lookup in s for s in scripts)
+    assert not any("SilentlyContinue" in s for s in scripts)
+
+
+def test_powershell_that_will_not_start_fails_the_removal(monkeypatch):
+    """Registration already caught this; removal let it escape as a traceback."""
+    monkeypatch.setattr(pwsh, "run", lambda script: (_ for _ in ()).throw(
+        FileNotFoundError(2, "no powershell")))
+
+    ok, message = tasks_mod._remove_reconcile_task()
+
+    assert not ok
+    assert "no powershell" in message
+
+
+# ── the scheduler seam ────────────────────────────────────────────────────
+
+
+def _says(monkeypatch, stdout, returncode=0, stderr=""):
+    monkeypatch.setattr(pwsh, "run", lambda script: subprocess.CompletedProcess(
+        [], returncode, stdout=stdout, stderr=stderr))
+    return tasks_mod._schedule("script")
+
+
+def test_the_one_word_is_the_outcome(monkeypatch):
+    run = _says(monkeypatch, "noise\nTASK:CHANGED access denied\n", 1, " boom ")
+
+    assert run == tasks_mod.TaskRun(1, Said.CHANGED, "access denied", "boom")
+
+
+@pytest.mark.parametrize("stdout", [
+    "TASK:MAYBE\n",
+    "TASK:REMOVED\nTASK:ABSENT\n",
+    "TASK:REMOVED\nTASK:UNKNOWN\n",
+])
+def test_an_unknown_or_second_word_decides_nothing(monkeypatch, stdout):
+    """Every script says one thing. Read as success, noise like this would
+    be an uninstall reporting what it cannot know."""
+    assert _says(monkeypatch, stdout).said is None
+
+
+def test_an_uninstall_that_said_two_things_fails(fake_startup, monkeypatch):
+    _mock_powershell(monkeypatch, 0, stdout="TASK:REMOVED\nTASK:ABSENT\n")
+
+    assert uninstall() == 1
+
+
+def test_a_word_must_open_its_line(monkeypatch):
+    assert _says(monkeypatch, "said TASK:REMOVED\n").said is None
+
+
+def test_powershell_that_never_started_has_no_exit_code(monkeypatch):
+    monkeypatch.setattr(pwsh, "run", lambda script: (_ for _ in ()).throw(OSError("gone")))
+
+    assert tasks_mod._schedule("script") == tasks_mod.TaskRun(None, None, "", "gone")
 
 
 # ── the interpreter the launchers will start (#22) ────────────────────────
@@ -681,12 +783,23 @@ INTERPRETER = "interpreter 'C:\\\\NoSuchPython\\\\pythonw.exe'\n"
 
 
 def test_the_preflight_runs_what_the_launchers_run(monkeypatch):
-    """`pyw.exe -3`, not sys.executable: that is whatever ran this install."""
+    """Exactly the argv both launchers start, decoded from each, up to the
+    code: not sys.executable, which is whatever ran this install."""
     seen = _interpreter(monkeypatch, 0, INTERPRETER + "imports ok\n")
-
     assert _real_preflight(r"C:\pkg") == ""
-    assert seen[0][:2] == ["pyw.exe", "-3"]
-    assert "psutil" in seen[0][3] and "uiautomation" in seen[0][3]
+    scripts = []
+    monkeypatch.setattr(pwsh, "run", lambda script: scripts.append(script) or _ok())
+    tasks_mod._register_reconcile_task(r"C:\pkg", "default", ROOT)
+
+    vbs = _build_vbs(r"C:\pkg", "default", ROOT)
+    run = vbs[vbs.index('shell.Run "') + len('shell.Run "'):vbs.rindex('", 0, False')]
+    logon = _win_argv(run.replace('""', '"'))
+    execute = scripts[0].split("-Execute ")[1].split(" -Argument")[0]
+    argument = scripts[0].split("-Argument '")[1].split("'\n")[0].replace("''", "'")
+    reconcile = _win_argv(execute.strip("'") + " " + argument)
+
+    assert seen[0][:-1] == logon[:-1] == reconcile[:-1] == ["pyw.exe", "-3", "-c"]
+    assert "psutil" in seen[0][-1] and "uiautomation" in seen[0][-1]
 
 
 def test_a_missing_dependency_names_the_interpreter_and_the_fix(monkeypatch):
@@ -756,8 +869,22 @@ def test_a_launcher_that_starts_no_python_says_so(monkeypatch):
 
 
 def test_uninstall_reports_success_when_the_task_is_actually_removed(fake_startup, monkeypatch):
-    _mock_powershell(monkeypatch, 0, stdout="REMOVED\n")
+    _mock_powershell(monkeypatch, 0, stdout="TASK:REMOVED\n")
     assert uninstall() == 0
+
+
+def test_a_launcher_that_cannot_be_removed_fails_the_uninstall(
+        fake_startup, monkeypatch, capsys):
+    """Not "no logon deploy": exists() answered False for a file it could not
+    stat, and the launcher stayed behind a success."""
+    _mock_powershell(monkeypatch, 0, stdout="TASK:REMOVED\n")
+    monkeypatch.setattr(tasks_mod.pathlib.Path, "unlink",
+                        lambda self, *a: (_ for _ in ()).throw(PermissionError(13, "denied")))
+
+    assert uninstall() == 1
+    out = capsys.readouterr().out
+    assert "could not remove" in out
+    assert "No logon deploy" not in out
 
 
 def test_logon_launcher_installed_true_when_the_vbs_exists(fake_startup):
@@ -784,16 +911,8 @@ def test_uninstall_removes_the_vbs_launcher(fake_startup, monkeypatch):
     structured ABSENT/REMOVED marker, never schtasks.exe's translated error
     text -- the previous version misread a real failure as "not found" on
     any non-English Windows install."""
-    _mock_powershell(monkeypatch, 0, stdout="ABSENT\n")
+    _mock_powershell(monkeypatch, 0, stdout="TASK:ABSENT\n")
     fake_startup.mkdir(parents=True)
     (fake_startup / STARTUP_VBS_NAME).write_text("stub", encoding="utf-8")
     assert uninstall() == 0
     assert not (fake_startup / STARTUP_VBS_NAME).exists()
-
-
-def test_uninstall_also_removes_a_legacy_cmd_launcher_from_an_older_install(fake_startup, monkeypatch):
-    _mock_powershell(monkeypatch, 0, stdout="ABSENT\n")
-    fake_startup.mkdir(parents=True)
-    (fake_startup / _LEGACY_CMD_NAME).write_text("stub", encoding="utf-8")
-    assert uninstall() == 0
-    assert not (fake_startup / _LEGACY_CMD_NAME).exists()

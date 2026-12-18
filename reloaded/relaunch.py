@@ -429,10 +429,8 @@ def _detached(function: str, call: tuple, lease: int | None = None):
     """Run `function(*call)` from this module in a new process: windowless,
     its own process group, out of any job, logging to the log file. `lease`
     is a handle the process inherits, and nothing else is."""
-    package_dir = str(pathlib.Path(__file__).resolve().parents[1])
-    bootstrap = (f"import sys; sys.path.insert(0, {package_dir!r}); "
-                 f"from reloaded.relaunch import {function}; "
-                 f"{function}(*{call!r})")
+    bootstrap = paths_mod.bootstrap(paths_mod.package_dir(),
+                                    f"from reloaded.relaunch import {function}; {function}(*{call!r})")
     flags = 0x08000000 | 0x00000200 | 0x01000000  # NO_WINDOW|NEW_GROUP|BREAKAWAY
     inherit = {}
     if lease is not None:

@@ -271,3 +271,15 @@ def test_close_window_refuses_a_hwnd_that_is_no_longer_a_wt_window(monkeypatch):
 
     monkeypatch.setattr(win32_mod._u32, "PostMessageW", boom)
     assert close_window(12345) is False
+
+
+def test_the_process_reads_physical_pixels():
+    """Declared at import with no fallbacks: per-monitor v2, which every
+    Windows that runs Windows Terminal (10 2004+) has. Read-only."""
+    u32 = ctypes.WinDLL("user32")
+    u32.GetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+    u32.AreDpiAwarenessContextsEqual.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+
+    assert u32.AreDpiAwarenessContextsEqual(
+        u32.GetThreadDpiAwarenessContext(),
+        win32_mod.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)

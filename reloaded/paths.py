@@ -25,6 +25,26 @@ def resolve_repo(repo: str, repos_root: str) -> str:
     return repo if os.path.isabs(repo) else os.path.join(repos_root, repo)
 
 
+def package_dir() -> str:
+    """The directory holding the `reloaded` package: what a process started
+    outside it puts on sys.path to import this checkout and no other."""
+    return str(pathlib.Path(__file__).resolve().parents[1])
+
+
+def bootstrap(package_dir: str, body: str) -> str:
+    """Python source for `-c`: put `package_dir` at the front of sys.path, then
+    run `body`.
+
+    The one spelling for every process reloaded starts from itself - the logon
+    launcher, the reconcile task, the install preflight and `/relaunch`'s
+    helper. At the front, because behind an installed copy the import would
+    find that instead. repr() writes the path as a Python literal whatever it
+    holds - a backslash, a quote of either kind, non-ASCII - rather than this
+    re-deriving the escaping by hand.
+    """
+    return f"import sys; sys.path.insert(0, {package_dir!r}); {body}"
+
+
 def write_atomic(path, data: bytes) -> None:
     """Replace `path` with `data`, or leave it exactly as it was.
 
