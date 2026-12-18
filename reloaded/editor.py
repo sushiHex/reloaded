@@ -99,20 +99,21 @@ def split_input(raw: str) -> list[str]:
     return tokens
 
 
-def _parse_ref(token: str) -> tuple[int, int] | None:
+def _find_tab(lo: Layout, ref: str) -> tuple[int, int] | None:
+    """The 0-based (window, tab) a 1-based `W.T` names, or None when it is
+    malformed or names no tab in `lo`."""
     try:
-        w, t = token.split(".")
-        return int(w) - 1, int(t) - 1
-    except Exception:
+        w, t = ref.split(".")
+        wi, ti = int(w) - 1, int(t) - 1
+    except ValueError:
         return None
+    if _has_window(lo, wi) and 0 <= ti < len(lo.windows[wi].tabs):
+        return wi, ti
+    return None
 
 
-def _valid(lo: Layout, wi: int, ti: int | None = None) -> bool:
-    if wi < 0 or wi >= len(lo.windows):
-        return False
-    if ti is None:
-        return True
-    return 0 <= ti < len(lo.windows[wi].tabs)
+def _has_window(lo: Layout, wi: int) -> bool:
+    return 0 <= wi < len(lo.windows)
 
 
 def _parse_index(token: str, label: str) -> int | None:
@@ -129,12 +130,169 @@ def _drop_empty_windows(lo: Layout) -> None:
     lo.windows = [w for w in lo.windows if w.tabs]
 
 
+class _Session:
+    """What the editor carries from one command to the next."""
+
+    def __init__(self, lo: Layout, layout_file, repos_root: str, save):
+        self.lo = lo
+        self.layout_file = layout_file
+        self.repos_root = repos_root
+        self.save = save
+        self.dirty = False
+
+
+# Each handler takes the session and the command's arguments, and returns an
+# exit code to leave the editor or None to carry on.
+
+
+def _quit(s: _Session, args: list[str]) -> int | None:
+    if s.dirty:
+        confirm = input("unsaved changes — discard? [y/N] ").strip().lower()
+        if confirm != "y":
+            return None
+    return 1
+
+
+def _save(s: _Session, args: list[str]) -> int | None:
+    s.save(s.lo, s.layout_file)
+    print(f"saved -> {s.layout_file}")
+    return 0
+
+
+def _recapture(s: _Session, args: list[str]) -> None:
+    left = deploy_mod.restoring_for()
+    if left:
+        # The third way to write a layout missing every session that has not
+        # started yet. `capture` and `restart` already stand down;
+        # recapturing here and saving with `s` would do the same damage by a
+        # different door.
+        print(f"a restore is still starting ({math.ceil(left)}s left) "
+              "— not recapturing yet.")
+        print("    Sessions that have not started read as closed. "
+              "Try again shortly.")
+        return
+    try:
+        fresh = capture_mod.capture_live(s.repos_root, s.lo)
+    except tabs_mod.UIAUnavailable as exc:
+        print(f"[reloaded] {exc}")
+        print(tabs_mod.install_hint())
+        return
+    if not fresh.windows:
+        print("no Claude tabs found — keeping the current layout")
+        return
+    s.lo = fresh
+    s.dirty = True
+
+
+def _new_window(s: _Session, args: list[str]) -> None:
+    template = s.lo.windows[-1] if s.lo.windows else None
+    s.lo.windows.append(
+        Window(
+            monitor=template.monitor if template else "",
+            rect=list(template.rect) if template else [100, 100, 1168, 624],
+            state="normal",
+            dpi=template.dpi if template else 96,
+            tabs=[],
+        )
+    )
+    s.dirty = True
+
+
+def _delete(s: _Session, args: list[str]) -> None:
+    ref = _find_tab(s.lo, args[0])
+    if ref is None:
+        print("no such tab")
+        return
+    wi, ti = ref
+    removed = s.lo.windows[wi].tabs.pop(ti)
+    _drop_empty_windows(s.lo)
+    print(f"removed {removed.title}")
+    s.dirty = True
+
+
+def _move(s: _Session, args: list[str]) -> None:
+    dest = _parse_index(args[1], "destination window")
+    if dest is None:
+        return
+    ref = _find_tab(s.lo, args[0])
+    if ref is None or not _has_window(s.lo, dest):
+        print("no such tab or window")
+        return
+    wi, ti = ref
+    tab = s.lo.windows[wi].tabs.pop(ti)
+    s.lo.windows[dest].tabs.append(tab)
+    _drop_empty_windows(s.lo)
+    print(f"moved {tab.title}")
+    s.dirty = True
+
+
+def _reorder(s: _Session, args: list[str]) -> None:
+    pos = _parse_index(args[1], "position")
+    if pos is None:
+        return
+    ref = _find_tab(s.lo, args[0])
+    if ref is None:
+        print("no such tab")
+        return
+    wi, ti = ref
+    tabs_list = s.lo.windows[wi].tabs
+    pos = max(0, min(pos, len(tabs_list) - 1))
+    tab = tabs_list.pop(ti)
+    tabs_list.insert(pos, tab)
+    print(f"reordered {tab.title}")
+    s.dirty = True
+
+
+def _add(s: _Session, args: list[str]) -> None:
+    wi = _parse_index(args[0], "window")
+    if wi is None:
+        return
+    if not _has_window(s.lo, wi):
+        print("no such window")
+        return
+    if not args[1].strip():
+        # Only quoting can produce this, and resolved it is the repos root
+        # itself - which exists, and would be added and pinned.
+        print("no repo given")
+        return
+    cwd = resolve_repo(args[1], s.repos_root)
+    if not os.path.isdir(cwd):
+        print(f"not a directory: {cwd}")
+        return
+    # If something is running here right now, that is the best evidence of
+    # what this tab should launch. Without asking, every repo added by hand
+    # is recorded as Claude Code - including a Codex one that is running in
+    # front of the user as they type the command.
+    agent, command = _live_agent(cwd)
+    # Pinned: this repo may not be running, and a capture only sees live
+    # sessions. Without the flag the next reconcile would erase it.
+    tab = Tab(cwd=cwd, title=tab_title(cwd), pinned=True,
+              agent=agent, command=command)
+    s.lo.windows[wi].tabs.append(tab)
+    print(f"added {cwd}{layout_mod.tab_flags(tab)}")
+    s.dirty = True
+
+
+# Command -> (how many arguments it takes, None for any; its handler). A
+# command given another number of arguments is unrecognized.
+_COMMANDS = {
+    "q": (None, _quit),
+    "s": (None, _save),
+    "c": (None, _recapture),
+    "n": (None, _new_window),
+    "d": (1, _delete),
+    "m": (2, _move),
+    "o": (2, _reorder),
+    "a": (2, _add),
+}
+
+
 def run(lo: Layout, layout_file, repos_root: str, save) -> int:
     """Edit `lo` interactively. `save(lo, path)` writes it on `s`: required, so
     that no caller can skip the record every other writer keeps."""
-    dirty = False
+    s = _Session(lo, layout_file, repos_root, save)
     while True:
-        _render(lo)
+        _render(s.lo)
         print(MENU)
         try:
             raw = input("reloaded> ").strip()
@@ -148,132 +306,10 @@ def run(lo: Layout, layout_file, repos_root: str, save) -> int:
             continue
         if not parts:
             continue
-        cmd = parts[0].lower()
-
-        if cmd == "q":
-            if dirty:
-                confirm = input("unsaved changes — discard? [y/N] ").strip().lower()
-                if confirm != "y":
-                    continue
-            return 1
-
-        if cmd == "s":
-            save(lo, layout_file)
-            print(f"saved -> {layout_file}")
-            return 0
-
-        if cmd == "c":
-            left = deploy_mod.restoring_for()
-            if left:
-                # The third way to write a layout missing every session that
-                # has not started yet. `capture` and `restart` already stand
-                # down; recapturing here and saving with `s` would do the same
-                # damage by a different door.
-                print(f"a restore is still starting ({math.ceil(left)}s left) "
-                      "— not recapturing yet.")
-                print("    Sessions that have not started read as closed. "
-                      "Try again shortly.")
-                continue
-            try:
-                fresh = capture_mod.capture_live(repos_root, lo)
-            except tabs_mod.UIAUnavailable as exc:
-                print(f"[reloaded] {exc}")
-                print(tabs_mod.install_hint())
-                continue
-            if not fresh.windows:
-                print("no Claude tabs found — keeping the current layout")
-                continue
-            lo = fresh
-            dirty = True
+        arity, handler = _COMMANDS.get(parts[0].lower(), (None, None))
+        if handler is None or (arity is not None and len(parts) - 1 != arity):
+            print("unrecognized command")
             continue
-
-        if cmd == "n":
-            template = lo.windows[-1] if lo.windows else None
-            lo.windows.append(
-                Window(
-                    monitor=template.monitor if template else "",
-                    rect=list(template.rect) if template else [100, 100, 1168, 624],
-                    state="normal",
-                    dpi=template.dpi if template else 96,
-                    tabs=[],
-                )
-            )
-            dirty = True
-            continue
-
-        if cmd == "d" and len(parts) == 2:
-            ref = _parse_ref(parts[1])
-            if not ref or not _valid(lo, *ref):
-                print("no such tab")
-                continue
-            wi, ti = ref
-            removed = lo.windows[wi].tabs.pop(ti)
-            _drop_empty_windows(lo)
-            print(f"removed {removed.title}")
-            dirty = True
-            continue
-
-        if cmd == "m" and len(parts) == 3:
-            ref = _parse_ref(parts[1])
-            dest = _parse_index(parts[2], "destination window")
-            if dest is None:
-                continue
-            if not ref or not _valid(lo, *ref) or not _valid(lo, dest):
-                print("no such tab or window")
-                continue
-            wi, ti = ref
-            tab = lo.windows[wi].tabs.pop(ti)
-            lo.windows[dest].tabs.append(tab)
-            _drop_empty_windows(lo)
-            print(f"moved {tab.title}")
-            dirty = True
-            continue
-
-        if cmd == "o" and len(parts) == 3:
-            ref = _parse_ref(parts[1])
-            pos = _parse_index(parts[2], "position")
-            if pos is None:
-                continue
-            if not ref or not _valid(lo, *ref):
-                print("no such tab")
-                continue
-            wi, ti = ref
-            tabs_list = lo.windows[wi].tabs
-            pos = max(0, min(pos, len(tabs_list) - 1))
-            tab = tabs_list.pop(ti)
-            tabs_list.insert(pos, tab)
-            print(f"reordered {tab.title}")
-            dirty = True
-            continue
-
-        if cmd == "a" and len(parts) == 3:
-            wi = _parse_index(parts[1], "window")
-            if wi is None:
-                continue
-            if not _valid(lo, wi):
-                print("no such window")
-                continue
-            if not parts[2].strip():
-                # Only quoting can produce this, and resolved it is the repos
-                # root itself - which exists, and would be added and pinned.
-                print("no repo given")
-                continue
-            cwd = resolve_repo(parts[2], repos_root)
-            if not os.path.isdir(cwd):
-                print(f"not a directory: {cwd}")
-                continue
-            # If something is running here right now, that is the best evidence
-            # of what this tab should launch. Without asking, every repo added
-            # by hand is recorded as Claude Code - including a Codex one that
-            # is running in front of the user as they type the command.
-            agent, command = _live_agent(cwd)
-            # Pinned: this repo may not be running, and a capture only sees live
-            # sessions. Without the flag the next reconcile would erase it.
-            tab = Tab(cwd=cwd, title=tab_title(cwd), pinned=True,
-                      agent=agent, command=command)
-            lo.windows[wi].tabs.append(tab)
-            print(f"added {cwd}{layout_mod.tab_flags(tab)}")
-            dirty = True
-            continue
-
-        print("unrecognized command")
+        code = handler(s, parts[1:])
+        if code is not None:
+            return code

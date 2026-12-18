@@ -6,9 +6,15 @@ the checklist and its results).
 
 The kit only acts on sessions under that root. It types only into a tab it has
 just proved selected and in front, and only when that tab's title is unique in
-its window. Run it from PowerShell. Git Bash rewrites `/exit` into
-`C:/Program Files/Git/exit` before Python sees it; `keys` refuses that, but
-any other command would pass it on to the agent as a prompt.
+its window, and it asks again before every press whether the tab is still
+selected and its window still in front, through the same `tabs.select_tab`
+and `tabs.send_quit_keystrokes` teardown uses. A press is one SendKeys call,
+so the characters inside one (`/exit`, a prompt) are not re-checked between
+each other. Run it from PowerShell. Git
+Bash rewrites `/exit` into `C:/Program Files/Git/exit` before Python sees it;
+`keys` refuses to run wherever `MSYSTEM` is set, which Git Bash sets
+wherever it is installed, but any other command would pass such an argument
+on to the agent as a prompt.
 
 **A run takes the desktop.** `up` opens windows that take keyboard focus, and
 so does `keys`. On 2026-10-15 four focus grabs landed while the desktop's user
@@ -27,7 +33,7 @@ python -m reloaded --layout smoke up
 python tools/smoke.py wait 4
 python tools/smoke.py screen alpha              # the tab's last lines
 python -m reloaded --repos-root $HOME\reloaded-smoke restart alpha
-python tools/smoke.py keys alpha /exit {Enter}  # one press at a time
+python tools/smoke.py keys alpha /exit '{Enter}'  # one press at a time; quote braces
 python tools/smoke.py end                       # stop every smoke agent
 python tools/smoke.py teardown
 ```
@@ -50,9 +56,12 @@ tab in place of its agent. `setup` compiles it with the C# compiler Windows
 already carries, as `claude.exe` and `codex.exe` under `~/reloaded-smoke/.fakes`.
 Discovery knows an agent by its image name, so the fakes are found, placed and
 quit like real ones, but they cost nothing and hold no conversation. A fake
-prints its kind, pid, directory and arguments. It quits on `/exit` (Claude
-Code) or on two Ctrl+C within five seconds (either kind), the keys `agents.py`
-sends. Like a hand-opened Codex tab, it titles its tab `<dir> | <dir>` behind a
+prints its kind, pid, directory, arguments and quit keys. It quits on exactly
+the keys `agents.py` sends its kind, typed within five seconds: `/exit` and
+Enter for Claude Code, two Ctrl+C for Codex. `setup` writes them from
+`agents.AGENTS` into `quit-keys.txt` beside the fakes, so a change to the
+quit keys reaches the fakes too, and a fake with no `quit-keys.txt` refuses
+to start. Like a hand-opened Codex tab, it titles its tab `<dir> | <dir>` behind a
 spinner, which shows only where the tab does not suppress application titles.
 
 The fake's full path is the tab's command, and the tab's own loop replays that
@@ -65,10 +74,10 @@ agent. Use real agents for those.
 
 - **A fresh fixture is untrusted.** Claude Code shows its folder-trust dialog
   before it looks for a conversation, so `--continue`'s failure comes after the
-  dialog is answered, not at once. To answer: `keys <repo> {Down} {Enter}` for
-  Claude, `keys <repo> {Enter}` for Codex. Esc means "No, exit" to Claude.
+  dialog is answered, not at once. To answer: `keys <repo> '{Down}' '{Enter}'` for
+  Claude, `keys <repo> '{Enter}'` for Codex. Esc means "No, exit" to Claude.
 - **Codex records a session only after a prompt.** Checking Codex resume costs
-  one model reply (`keys beta "Reply with only the word ok" {Enter}`). Resume
+  one model reply (`keys beta "Reply with only the word ok" '{Enter}'`). Resume
   shows up as an event appended to the same rollout under
   `~/.codex/sessions/<date>/`, with no new rollout file.
 - **An agent's MCP servers can outlive it by a few seconds.** `teardown` waits

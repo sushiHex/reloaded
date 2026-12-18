@@ -452,10 +452,9 @@ subprocess.Popen(argv, creationflags=flags, stdin=subprocess.DEVNULL,
 
 def _helper_argv(call: tuple) -> list:
     """The helper's command line: `bring_back(*call)` from this module."""
-    package_dir = str(pathlib.Path(__file__).resolve().parents[1])
-    return [sys.executable, "-u", "-c",
-            f"import sys; sys.path.insert(0, {package_dir!r}); "
-            f"from reloaded.relaunch import bring_back; bring_back(*{call!r})"]
+    return [sys.executable, "-u", "-c", paths_mod.bootstrap(
+        paths_mod.package_dir(),
+        f"from reloaded.relaunch import bring_back; bring_back(*{call!r})")]
 
 
 def _detached(argv: list, lease: int | None = None):
