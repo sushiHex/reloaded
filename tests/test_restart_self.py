@@ -6,6 +6,7 @@ that: the refusals, and the walk up the process tree that finds the session.
 """
 from __future__ import annotations
 
+import os
 import types
 
 import pytest
@@ -13,6 +14,8 @@ import pytest
 from conftest import cli_args
 import reloaded.__main__ as main_mod
 import reloaded.discover as discover_mod
+import reloaded.win32 as win32_mod
+from reloaded.win32 import Proc
 
 CWD = r"C:\repos\app"
 
@@ -119,13 +122,24 @@ class _Proc:
             raise self._cwd_raises
         return self._cwd
 
-    def parent(self):
-        return self._parent
+    def create_time(self):
+        return self._created
 
 
 def _chain(monkeypatch, leaf):
-    fake = types.SimpleNamespace(Process=lambda pid: leaf)
-    monkeypatch.setattr(discover_mod, "_ps", lambda: fake)
+    """This process is `leaf`: the process table holds its line, each process
+    older than the one below it, and psutil reads each one by pid."""
+    table, procs = {}, {}
+    pid, proc, age = os.getpid(), leaf, 100.0
+    while proc is not None and pid not in table:
+        parent = proc._parent
+        table[pid] = Proc(parent.pid if parent is not None else 0, proc._image, age)
+        procs[pid] = proc
+        proc._created = age
+        pid, proc, age = (parent.pid if parent is not None else 0), parent, age - 1
+    monkeypatch.setattr(win32_mod, "process_table", lambda: table)
+    monkeypatch.setattr(discover_mod, "_ps", lambda: types.SimpleNamespace(
+        Process=lambda pid: procs[pid]))
 
 
 def test_the_agent_above_this_process_is_found(monkeypatch):
@@ -225,11 +239,37 @@ def test_an_unreadable_directory_still_reports_the_session(monkeypatch):
     assert discover_mod.owning_session() == (111, "", "claude")
 
 
-def test_an_unreadable_parent_ends_the_walk(monkeypatch):
-    class _Blind(_Proc):
-        def parent(self):
-            raise PermissionError("denied")
+def test_a_process_table_that_cannot_be_read_ends_the_walk(monkeypatch):
+    _chain(monkeypatch, _Proc(222, "pwsh.exe", parent=_Proc(111, "claude.exe")))
 
-    _chain(monkeypatch, _Blind(222, "pwsh.exe"))
+    def _unreadable():
+        raise OSError("NtQuerySystemInformation failed")
+
+    monkeypatch.setattr(win32_mod, "process_table", _unreadable)
 
     assert discover_mod.owning_session() is None
+
+
+def test_an_agent_whose_pid_was_handed_out_again_ends_the_walk(monkeypatch):
+    """The table named a Claude session there; psutil now reads a process
+    that started later. Walking past it could reach an outer session."""
+    agent = _Proc(111, "claude.exe", parent=_Proc(1, "claude.exe"))
+    _chain(monkeypatch, _Proc(222, "pwsh.exe", parent=agent))
+    agent._created += 60
+
+    assert discover_mod.owning_session() is None
+
+
+def test_the_line_is_read_from_one_process_table(monkeypatch):
+    """psutil's parent() snapshots every process on the machine, once per
+    hop; the walk reads one table and asks psutil only about the agent."""
+    agent = _Proc(111, "claude.exe", parent=_Proc(1, "WindowsTerminal.exe"))
+    _chain(monkeypatch, _Proc(333, "python.exe",
+                              parent=_Proc(222, "pwsh.exe", parent=agent)))
+    reads = []
+    table = win32_mod.process_table()
+    monkeypatch.setattr(win32_mod, "process_table",
+                        lambda: reads.append(1) or table)
+
+    assert discover_mod.owning_session() == (111, CWD, "claude")
+    assert reads == [1]

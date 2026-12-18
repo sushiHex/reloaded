@@ -108,22 +108,27 @@ def relaunch(pid: int, cwd: str, kind: str, *, dry_run: bool = False,
     """Have session `pid` quit and its tab bring it back. 0 on hand-off."""
     if not dry_run:
         report_earlier(cwd, say)
-    ps = discover_mod._ps()
+    found = discover_mod.shell_of(pid)
     try:
-        session = ps.Process(pid)
-        shell = session.parent()
-        shell_name = shell.name().lower()
+        if found is None:
+            raise LookupError("not in the process table")
+        session = discover_mod._ps().Process(pid)
+        shell = discover_mod._ps().Process(found.pid)
     except Exception as exc:
         say(f"Cannot read session {pid} or the shell it runs in: {exc}")
         return 1
 
+    # Its command line, read once: what launched the tab, and which marker
+    # its loop reads. Unreadable reads as a hand-started tab, as everywhere
+    # (discover.launcher_kind).
+    loop = found.command
     # Checked before anything is ended: a loop tab needs no shell of ours, but
     # a plain one has to be something the resume command can be written into.
     # Ending a session under, say, cmd.exe would leave it at a prompt that
     # cannot parse what the helper writes.
-    looping = discover_mod.launcher_kind(pid) == discover_mod.RELOADED
-    if not looping and shell_name not in SHELLS:
-        say(f"{cwd} runs directly under {shell.name()}, not a PowerShell "
+    looping = discover_mod.launched_by(loop) == discover_mod.RELOADED
+    if not looping and found.name.lower() not in SHELLS:
+        say(f"{cwd} runs directly under {found.name}, not a PowerShell "
             "prompt, so there is nothing to bring it back into.")
         say("    Quit it and start it again yourself.")
         return 1
@@ -146,9 +151,7 @@ def relaunch(pid: int, cwd: str, kind: str, *, dry_run: bool = False,
     # their own. The directory's marker is shared with every tab there, so a
     # sibling exiting first would take this session's command. Only a loop
     # older than that still needs the directory's, the one file it watches.
-    try:
-        loop = " ".join(shell.cmdline()) if looping else ""
-    except Exception:
+    if not looping:
         loop = ""
     own = not looping or discover_mod.OWN_MARKER in loop
     marker = shell_marker(shell.pid) if own else restart_marker(cwd)

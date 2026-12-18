@@ -21,6 +21,11 @@ import reloaded.discover as discover_mod
 import reloaded.relaunch as relaunch_mod
 
 CWD = r"C:\repos\app"
+# A loop from before shells had markers of their own, reading commands
+# from its directory's.
+LOOP = ["pwsh", "-NoExit", "-Command",
+        "$rlNext=$null; while ($true) { $rlStart=Get-Date; claude }"]
+HAND_SHELL = [r"C:\Program Files\PowerShell\7\pwsh.exe"]
 
 
 class _Proc:
@@ -57,7 +62,7 @@ class _Proc:
 def desk(monkeypatch, tmp_path):
     """A Claude session in a PowerShell tab, with this process running inside
     it the way a `!` step does: session -> bash -> us."""
-    shell = _Proc(10, "pwsh.exe")
+    shell = _Proc(10, "pwsh.exe", cmdline=LOOP)
     session = _Proc(20, "claude.exe", parent=shell,
                     cmdline=["claude", "--dangerously-skip-permissions",
                              "--continue"])
@@ -86,8 +91,6 @@ def desk(monkeypatch, tmp_path):
         p.pid: relaunch_mod.win32_mod.Proc(p._parent.pid if p._parent else 0,
                                            p._name, p._created)
         for p in table.values()})
-    monkeypatch.setattr(discover_mod, "launcher_kind",
-                        lambda pid: discover_mod.RELOADED)
     marker = tmp_path / "m.marker"
     monkeypatch.setattr(relaunch_mod, "restart_marker", lambda cwd: marker)
     own_marker = tmp_path / "shell.marker"
@@ -132,7 +135,8 @@ def test_a_loop_that_reads_its_own_marker_is_addressed_by_it(desk):
     """The directory's marker is shared by every tab in it: in one holding a
     Claude and a Codex tab, the other exiting first took this session's
     resume command. A loop with a marker of its own gets the request there."""
-    desk.shell._cmdline = ["pwsh", "-Command", "$rlNext=$null; $rlOwn='x' + $PID"]
+    desk.shell._cmdline = ["pwsh", "-Command",
+                           "$rlNext=$null; $rlOwn='x' + $PID; $rlStart=Get-Date"]
 
     _run(desk)
 
@@ -142,7 +146,7 @@ def test_a_loop_that_reads_its_own_marker_is_addressed_by_it(desk):
 
 def test_a_loop_older_than_that_still_gets_the_directory_marker(desk):
     """It watches nothing else."""
-    desk.shell._cmdline = ["pwsh", "-Command", "while ($true) { claude }"]
+    desk.shell._cmdline = ["pwsh", "-Command", "$rlStart=Get-Date; while ($true) { claude }"]
 
     _run(desk)
 
@@ -254,8 +258,32 @@ def test_a_loop_that_reads_commands_but_not_its_own_marker_is_never_stopped(
     assert desk.marker.exists() and not desk.own_marker.exists()
 
 
+def test_the_shells_command_line_is_read_once(desk):
+    """What launched the tab and which marker its loop reads are one fact,
+    read from one line."""
+    reads = []
+    line = desk.shell.cmdline
+    desk.shell.cmdline = lambda: reads.append(1) or line()
+
+    _run(desk)
+
+    assert reads == [1]
+
+
+def test_a_shell_whose_pid_was_handed_out_again_is_not_read(desk):
+    """The table named the session's shell; the process at that pid now
+    started later and is something else, whose command line would decide
+    how the tab is brought back."""
+    desk.shell.create_time = lambda: 160.0  # the table still says 100
+
+    assert relaunch_mod.relaunch(desk.session.pid, CWD, "claude",
+                                 say=lambda *_: None) == 1
+    assert not desk.spawned
+
+
 def test_a_loop_that_cannot_be_read_is_not_judged_stale(desk):
-    """Stopping a replay that was the right command costs the session."""
+    """Stopping a replay that was the right command costs the session. It
+    reads as started by hand, as discover.launcher_kind reads it."""
     def unreadable():
         raise PermissionError
     desk.shell.cmdline = unreadable
@@ -267,8 +295,7 @@ def test_a_loop_that_cannot_be_read_is_not_judged_stale(desk):
 
 
 def test_a_plain_tab_has_no_loop_to_stop(desk, monkeypatch):
-    monkeypatch.setattr(discover_mod, "launcher_kind",
-                        lambda pid: discover_mod.HAND)
+    desk.shell._cmdline = HAND_SHELL
 
     _run(desk)
 
@@ -277,8 +304,7 @@ def test_a_plain_tab_has_no_loop_to_stop(desk, monkeypatch):
 
 def test_a_plain_tab_is_addressed_by_its_shell(desk, monkeypatch):
     """Nothing but the helper reads it, so no sibling can take it."""
-    monkeypatch.setattr(discover_mod, "launcher_kind",
-                        lambda pid: discover_mod.HAND)
+    desk.shell._cmdline = HAND_SHELL
 
     _run(desk)
 
@@ -319,8 +345,7 @@ def test_a_plain_powershell_tab_is_not_refused(desk, monkeypatch):
     """What the old design refused, for the sake of not upgrading the tab.
     Nothing is upgraded now: the helper writes the resume command into the
     plain shell and it stays a plain shell."""
-    monkeypatch.setattr(discover_mod, "launcher_kind",
-                        lambda pid: discover_mod.HAND)
+    desk.shell._cmdline = HAND_SHELL
 
     assert _run(desk) == 0
 
@@ -328,8 +353,7 @@ def test_a_plain_powershell_tab_is_not_refused(desk, monkeypatch):
 def test_a_plain_tab_under_something_else_is_refused_first(desk, monkeypatch):
     """The resume command is quoted for PowerShell, so a session under any
     other parent would be ended into a prompt that cannot run it back."""
-    monkeypatch.setattr(discover_mod, "launcher_kind",
-                        lambda pid: discover_mod.HAND)
+    desk.shell._cmdline = HAND_SHELL
     desk.shell._name = "cmd.exe"
 
     assert _run(desk) == 1

@@ -20,7 +20,9 @@ import pytest
 import reloaded.__main__ as main_mod
 import reloaded.discover as discover_mod
 import reloaded.teardown as teardown_mod
+import reloaded.win32 as win32_mod
 from reloaded.deploy import RESTART_MARKER_TTL_SECONDS
+from reloaded.win32 import Proc
 
 NEW_LOOP = ["pwsh", "-NoExit", "-Command",
             "$rlNext=$null; $rlOwn='C:\\x\\shell-' + $PID + '.marker'; "
@@ -36,17 +38,17 @@ def _table(monkeypatch, shell_cmdline=None, unreadable=False):
             raise PermissionError("denied")
         return list(shell_cmdline)
 
-    shell = types.SimpleNamespace(pid=10, cmdline=cmdline)
-    session = types.SimpleNamespace(pid=20, parent=lambda: shell)
-    procs = {20: session, 10: shell}
+    shell = types.SimpleNamespace(pid=10, cmdline=cmdline, create_time=lambda: 1.0)
 
     def process(pid):
-        if pid not in procs:
+        if pid != 10:
             raise LookupError(pid)
-        return procs[pid]
+        return shell
 
     monkeypatch.setattr(discover_mod, "_ps",
                         lambda: types.SimpleNamespace(Process=process))
+    monkeypatch.setattr(win32_mod, "process_table", lambda: {
+        20: Proc(10, "claude.exe", 2.0), 10: Proc(0, "pwsh.exe", 1.0)})
 
 
 def test_a_loop_with_its_own_marker_is_addressed_by_its_shell(monkeypatch):

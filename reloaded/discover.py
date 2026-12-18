@@ -132,35 +132,20 @@ def owning_session(pid: int | None = None, depth: int = 12) -> tuple | None:
     `depth` bounds the walk. A parent chain should be three or four processes
     here; anything longer is a pid loop or a surprise, and neither is worth
     hanging on.
+
+    The line is read from one `win32.process_table`, not a psutil parent()
+    per hop, each of which snapshots every process on the machine. psutil is
+    asked only about the agent the walk stops at.
     """
-    from . import agents as agents_mod
-
-    by_process = agents_mod.BY_PROCESS
-    try:
-        proc = _ps().Process(os.getpid() if pid is None else pid)
-    except Exception:
-        return None
-
-    for _step in range(depth):
-        try:
-            proc = proc.parent()
-        except Exception:
-            return None
-        if proc is None:
-            return None
-        try:
-            kind = by_process.get((proc.name() or "").lower())
-        except Exception:
-            return None
-        if kind is None:
-            continue
+    for ancestor, kind, proc in _agents_above(os.getpid() if pid is None else pid,
+                                              depth):
         # A kind's background server runs commands for every session attached
         # to it - Codex 0.162.1's shared daemon runs each tab's tool calls
         # (measured) - so it is nobody's session, and nothing above it is
-        # this process's either: the walk ends. So does one whose command
-        # line cannot be read - walking past it could reach an outer
-        # session, and --self ends what it finds.
-        if _serving(proc, kind, unreadable=True):
+        # this process's either: the walk ends. So does an agent that cannot
+        # be read, or whose command line cannot - walking past it could
+        # reach an outer session, and --self ends what it finds.
+        if proc is None or _serving(proc, kind, unreadable=True):
             return None
         try:
             cwd = proc.cwd()
@@ -170,8 +155,34 @@ def owning_session(pid: int | None = None, depth: int = 12) -> tuple | None:
             # wrong answer, when the truthful one is "inside one I cannot
             # fully read".
             cwd = ""
-        return proc.pid, cwd, kind
+        return ancestor, cwd, kind
     return None
+
+
+def _agents_above(pid: int, depth: int) -> Iterator[tuple[int, str, object]]:
+    """(pid, kind, psutil process) for each agent among the `depth` nearest
+    ancestors of `pid`, nearest first, from one process table. The process
+    is None when psutil cannot read it, or the pid now names a process that
+    started at another time. Nothing when the table cannot be read."""
+    from . import agents as agents_mod
+    from . import win32
+
+    try:
+        table = win32.process_table()
+        ps = _ps()
+    except Exception:
+        return
+    for ancestor in itertools.islice(ancestry(pid, table), depth):
+        kind = agents_mod.BY_PROCESS.get(table[ancestor].name.lower())
+        if kind is None:
+            continue
+        try:
+            proc = ps.Process(ancestor)
+            if not same_start(proc.create_time(), table[ancestor].created):
+                proc = None
+        except Exception:
+            proc = None
+        yield ancestor, kind, proc
 
 
 def held_threads(pid: int, kind: str) -> list[str]:
@@ -219,18 +230,8 @@ def server_above(depth: int = 12) -> str | None:
     """The kind whose background server this process runs under, if any -
     what `owning_session` walked past. A command Codex's shared daemon runs
     for a tab has no line back to that tab's process."""
-    from . import agents as agents_mod
-
-    try:
-        line = _ps().Process(os.getpid()).parents()[:depth]
-    except Exception:
-        return None
-    for proc in line:
-        try:
-            kind = agents_mod.BY_PROCESS.get((proc.name() or "").lower())
-        except Exception:
-            continue
-        if kind and _serving(proc, kind):
+    for _pid, kind, proc in _agents_above(os.getpid(), depth):
+        if proc is not None and _serving(proc, kind):
             return kind
     return None
 
@@ -250,11 +251,46 @@ def launcher_kind(pid: int) -> str:
     means typing into a shell that a reloaded tab, having closed itself, is not
     around to receive.
     """
+    shell = shell_of(pid)
+    return launched_by(shell.command if shell else "")
+
+
+def launched_by(command: str) -> str:
+    """RELOADED for a shell command line that runs the launcher, else HAND -
+    launcher_kind's reading, for a caller that already holds the line."""
+    return RELOADED if _LAUNCHER_MARK in command else HAND
+
+
+class Shell(NamedTuple):
+    """The process a session runs under - its tab's shell - as one process
+    table and one psutil read saw it. `command` is "" when unreadable."""
+    pid: int
+    name: str
+    created: float
+    command: str
+
+
+def shell_of(pid: int) -> Shell | None:
+    """The process session `pid` runs under, from one `win32.process_table`
+    and one read of its command line. None when the session or its parent is
+    not in the table, or that pid now names a process started since."""
+    from . import win32
+
     try:
-        parent = _ps().Process(_ps().Process(pid).ppid())
-        return RELOADED if _LAUNCHER_MARK in " ".join(parent.cmdline()) else HAND
+        table = win32.process_table()
+        parent = next(ancestry(pid, table), None)
+        if parent is None:
+            return None
+        proc = _ps().Process(parent)
+        if not same_start(proc.create_time(), table[parent].created):
+            return None
     except Exception:
-        return HAND
+        return None
+    try:
+        command = " ".join(proc.cmdline())
+    except Exception:
+        command = ""
+    return Shell(parent, table[parent].name, table[parent].created, command)
 
 
 # In the command line of a loop launched since shells had markers of their
@@ -270,11 +306,8 @@ def marker_shell(pid: int) -> int | None:
     does not carry OWN_MARKER, or one that cannot be read: those are sent the
     directory's, which every loop reads.
     """
-    try:
-        shell = _ps().Process(pid).parent()
-        return shell.pid if OWN_MARKER in " ".join(shell.cmdline()) else None
-    except Exception:
-        return None
+    shell = shell_of(pid)
+    return shell.pid if shell and OWN_MARKER in shell.command else None
 
 
 # Codex also runs as a child of its desktop app, where it is not a terminal tab
