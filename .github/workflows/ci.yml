@@ -28,14 +28,25 @@ jobs:
       # finished install back there first skips all of that. 3.9.13 is the
       # last 3.9 with a Windows build, which is what "3.9" resolves to.
       - name: Restore Python 3.9 into the tool cache
+        id: python39
         if: matrix.python-version == '3.9'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.tool_cache }}/Python/3.9.13
           key: toolcache-python-3.9.13-${{ runner.os }}-${{ runner.arch }}-v1
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      # Saved here, straight after the install, not in a post-job step: by
+      # then `pip install` has put the checkout and every dependency into
+      # this interpreter, and a cached copy would keep testing those
+      # versions long after the pip cache below moved on.
+      - name: Save Python 3.9's fresh install
+        if: matrix.python-version == '3.9' && steps.python39.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.tool_cache }}/Python/3.9.13
+          key: toolcache-python-3.9.13-${{ runner.os }}-${{ runner.arch }}-v1
       # pip's cache, under a key that changes each month. setup-python's own
       # key is only a hash of pyproject.toml, and an exact hit is never saved
       # again: the unpinned dependencies' new releases were downloaded on
