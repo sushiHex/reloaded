@@ -338,8 +338,12 @@ def _capture_shrinkage(fresh, path, census) -> str:
     only ever grow. A repo that is still in `live` but absent from the capture
     is the opposite: it did not go anywhere, so the capture failed to see it.
 
-    `census` is the capture's own (_capture_layout), so the guard judges the
-    capture against the machine it was taken from, not a later walk.
+    `census` is the capture's own (_capture_layout), so a capture that kept
+    every saved session costs no second walk. One that dropped a saved tab is
+    judged again against a walk of its own: a session whose process could not
+    be read during the capture's walk is missing from the capture *and* its
+    census, and judged by that census alone it would read as closed and be
+    saved away.
     """
     try:
         previous = layout_mod.load(path)
@@ -354,32 +358,43 @@ def _capture_shrinkage(fresh, path, census) -> str:
     # finds one of its own unclaimed.
     # Counted, not a set: two saved Claude tabs in one directory need two
     # captured to be matched.
-    unclaimed = census.running()
-    live = census.live()
-    captured = Counter()
-    # A parked tab answers to no live session (parked.py): counted, it would
-    # stand in for a live sibling of its directory and kind that this capture
-    # lost.
-    for w in fresh.windows:
-        for t in w.tabs:
-            if t.parked:
-                continue
-            discover_mod.claim_running(unclaimed, live, t.cwd, t.agent)
-            captured[layout_mod.session_key(t)] += 1
-    lost_cwds = set()
-    # Saved parked and parked still: one taken back since is a session again,
-    # and a live sibling of its directory and kind was never parked.
     held = parked_mod.by_key(parked_mod.load_all())
-    for w in previous.windows:
-        for t in w.tabs:
-            key = layout_mod.session_key(t)
-            if t.parked and key in held:
-                continue
-            if captured[key] > 0:
-                captured[key] -= 1
-            elif discover_mod.claim_running(unclaimed, live, t.cwd, t.agent):
-                lost_cwds.add(t.cwd)
-    lost = sorted(lost_cwds)
+
+    def lost_against(running, live) -> tuple[list, bool]:
+        """The saved tabs' directories still running in `running` but missing
+        from the capture, and whether any saved tab went uncaptured at all."""
+        unclaimed = Counter(running)
+        captured = Counter()
+        # A parked tab answers to no live session (parked.py): counted, it
+        # would stand in for a live sibling of its directory and kind that
+        # this capture lost.
+        for w in fresh.windows:
+            for t in w.tabs:
+                if t.parked:
+                    continue
+                discover_mod.claim_running(unclaimed, live, t.cwd, t.agent)
+                captured[layout_mod.session_key(t)] += 1
+        lost_cwds, dropped = set(), False
+        # Saved parked and parked still: one taken back since is a session
+        # again, and a live sibling of its directory and kind was never parked.
+        for w in previous.windows:
+            for t in w.tabs:
+                key = layout_mod.session_key(t)
+                if t.parked and key in held:
+                    continue
+                if captured[key] > 0:
+                    captured[key] -= 1
+                    continue
+                dropped = True
+                if discover_mod.claim_running(unclaimed, live, t.cwd, t.agent):
+                    lost_cwds.add(t.cwd)
+        return sorted(lost_cwds), dropped
+
+    lost, dropped = lost_against(census.running(), census.live())
+    if not lost and dropped:
+        # Its directory fallback read from the same walk, not the capture's.
+        again = discover_mod.running()
+        lost, _ = lost_against(again, {cwd: 0 for cwd, _kind in again})
     if not lost:
         return ""
 

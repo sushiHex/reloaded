@@ -67,8 +67,10 @@ limits of reconstructing identities from rollout files.
 
 `restart <repo>` refuses such a directory outright, and refuses the whole batch
 rather than the one repository. A tab's kind mark tells a Claude tab from a
-Codex one, but two sessions of one kind there are told apart by nothing a tab
-shows, and an unmarked tab only names its directory - so a target can still
+Codex one only while the tab runs what it was opened for - a different CLI
+typed at its ended-session prompt runs under the old mark - two sessions of
+one kind there are told apart by nothing a tab shows, and an unmarked tab
+only names its directory - so a target can still
 carry one session's pid beside another session's tab: the quit keys reach one,
 the wait watches the other, and the outcome is reported against the wrong one
 (#78). `restart --self`

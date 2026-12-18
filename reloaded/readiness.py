@@ -199,7 +199,7 @@ def _packaged_wt_versions() -> list[tuple[int, ...]]:
         names = (ctypes.c_wchar_p * count.value)()
         buf = ctypes.create_unicode_buffer(length.value)
         if get(family, ctypes.byref(count), names, ctypes.byref(length), buf) != 0:
-            continue  # it changed between the two calls; the fallback will see it
+            continue  # it changed between the two calls
         versions += [v for v in map(_package_version, names) if v]
     return versions
 
@@ -218,8 +218,9 @@ def wt_version() -> tuple[int, ...] | None:
     `wt --version` does not cooperate with output redirection (verified —
     it prints nothing through a captured stdout), so this asks for the
     installed package instead: the package API first, and PowerShell's
-    Get-AppxPackage for anything the API's two families did not cover. With
-    both a release and a Preview installed, the newer is reported.
+    Get-AppxPackage when it found neither family. With both a release and a
+    Preview installed, the newer is reported - which need not be the one
+    `wt` starts.
     """
     packaged = _packaged_wt_versions()
     if packaged:

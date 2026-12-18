@@ -54,6 +54,42 @@ def test_a_still_running_session_missing_from_a_capture_blocks_the_save(tmp_path
     assert "beta" in detail, detail
 
 
+def test_a_session_the_captures_own_walk_could_not_read_still_blocks(tmp_path,
+                                                                     monkeypatch):
+    """The capture and its guard share one walk. A session whose process
+    could not be read during it is missing from both, and judged by that walk
+    alone it reads as closed and is saved away. A capture that dropped a
+    saved tab is judged again against a walk of its own."""
+    from collections import Counter
+
+    import reloaded.__main__ as main_mod
+    from reloaded.layout import save
+
+    path = tmp_path / "layout.json"
+    save(_lo([CWD_A, CWD_B]), path)
+    monkeypatch.setattr(main_mod.discover_mod, "running", lambda: Counter(
+        {(norm(CWD_A), "claude"): 1, (norm(CWD_B), "claude"): 1}))
+
+    detail = _capture_shrinkage(_lo([CWD_A]), path, census_of({norm(CWD_A): 1}))
+
+    assert "beta" in detail, detail
+
+
+def test_a_capture_that_kept_every_saved_tab_walks_nothing_more(tmp_path, monkeypatch):
+    import pytest
+
+    import reloaded.__main__ as main_mod
+    from reloaded.layout import save
+
+    path = tmp_path / "layout.json"
+    save(_lo([CWD_A]), path)
+    monkeypatch.setattr(main_mod.discover_mod, "running",
+                        lambda: pytest.fail("a second walk for a capture that lost nothing"))
+
+    assert _capture_shrinkage(_lo([CWD_A, CWD_B]), path,
+                              census_of({norm(CWD_A): 1, norm(CWD_B): 2})) == ""
+
+
 def test_a_session_the_user_closed_does_not_block_the_save(tmp_path):
     """The mirror case. Refusing every shrink would wedge the reconcile task
     against a layout that could only ever grow."""

@@ -46,6 +46,7 @@ def sources(monkeypatch):
     monkeypatch.setattr(main_mod, "_transcript_sizes", lambda index: {})
     monkeypatch.setattr(main_mod.discover_mod, "launcher_kind",
                         lambda pid: main_mod.discover_mod.RELOADED)
+    monkeypatch.setattr(main_mod.discover_mod, "marker_shell", lambda pid: None)
     monkeypatch.setattr(main_mod.discover_mod, "census",
                         lambda: pytest.fail("a second walk for a kind the target carries"))
     monkeypatch.setattr(main_mod.discover_mod, "session_launch",

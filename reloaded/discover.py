@@ -326,12 +326,16 @@ _HOST_SEARCH_DEPTH = 8
 # pid alone can name a stranger; its start time cannot. psutil's create_time()
 # and win32.process_table agree exactly (measured: 881 of 881 processes), and
 # the start time PowerShell records for a parked tab's shell is truncated to
-# the millisecond (measured: 744 of 744 within 1 ms). A pid handed out again
-# belongs to a process started after the recorded one ended, so this confuses
-# the two only for one that lived under a second - no session or shell does.
-# The narrow side is the dangerous one: a live session read as a stranger is
-# a session read as gone, and teardown would close its tab.
-SAME_START_SECONDS = 1.0
+# the millisecond (measured: 744 of 744 within 1 ms). Ten milliseconds covers
+# both with room. A pid handed out again belongs to a process started after
+# the recorded one ended, so this confuses the two only when one ended and
+# the next took its pid within that window - which matters because it is not
+# only sessions and shells that are checked: relaunch._end checks every
+# descendant it is about to terminate, and a short-lived child's pid can be
+# handed on within a second. Wider is not safer either way: a live session
+# read as a stranger is a session read as gone, and a stranger read as the
+# session is one terminated or typed at.
+SAME_START_SECONDS = 0.01
 
 
 def same_start(a: float, b: float) -> bool:

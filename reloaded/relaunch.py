@@ -480,7 +480,7 @@ def _detached(argv: list, lease: int | None = None):
             account.close()
 
 
-def _end(session) -> None:
+def _end(session, created: float) -> None:
     """The fallback: end the session and everything it started, except this
     process's own line and whatever hangs off it.
 
@@ -498,8 +498,12 @@ def _end(session) -> None:
     table too, not from psutil's children(), a second snapshot: a process
     started since, or gone, has no line in it to judge by and is spared, as
     one whose parents() failed always was. One the table holds is ended only
-    if its pid still names that process - a reused pid is a stranger - and
-    only while the table's entry for the session is the session.
+    if its pid still names that process - a reused pid is a stranger.
+
+    `created` is when the session started, as the caller knew it before its
+    wait. Nothing is ended - the session included - unless both the table and
+    `session` still name that process: the pid was looked up again after a
+    wait of up to a minute, and may be a stranger's by now.
     """
     table = win32_mod.process_table()
     ours = set()
@@ -509,10 +513,13 @@ def _end(session) -> None:
         ours.add(pid)
     ps = discover_mod._ps()
     try:
-        here = discover_mod.same_process(session.pid, session.create_time(), table)
+        here = (discover_mod.same_process(session.pid, created, table)
+                and discover_mod.same_start(session.create_time(), created))
     except Exception:
         here = False
-    for pid in table if here else ():
+    if not here:
+        return
+    for pid in table:
         line = {pid, *discover_mod.ancestry(pid, table)}
         if pid == session.pid or session.pid not in line or line & ours:
             continue
@@ -596,7 +603,7 @@ def _bring_back(session_pid, session_created, shell_pid, shell_created, kind,
         # Fresh, so that the loop still takes it however long the wait was.
         marker_path.write_text(command, encoding="utf-8")
         try:
-            _end(discover_mod._ps().Process(session_pid))
+            _end(discover_mod._ps().Process(session_pid), session_created)
         except Exception as exc:
             _note(f"could not end pid {session_pid}: {exc}")
         if not _wait_until_gone(session_pid, session_created, EXIT_WAIT_SECONDS):
@@ -663,7 +670,7 @@ def _stop_replay(shell_pid: int, shell_created: float, kind: str) -> bool:
     if not _wait_until(appeared, REPLAY_WAIT_SECONDS) or replay is None:
         return False
     created = replay.create_time()
-    _end(replay)
+    _end(replay, created)
     return _wait_until_gone(replay.pid, created, REPLAY_WAIT_SECONDS)
 
 

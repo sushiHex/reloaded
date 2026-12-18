@@ -132,6 +132,11 @@ def plan_down(
     mark names a kind not running in its directory holds no session: the one
     running there is in another tab.
 
+    The mark is the kind the tab was opened for. A different CLI typed at its
+    ended-session prompt (deploy.ended_prompt) runs under the same mark, so
+    where a directory runs two kinds the mark can still name the wrong
+    session - the keys then match the session aimed at, not the tab (#78).
+
     ``only`` narrows the targets to those cwds — `restart <repo>` — and is
     compared through norm(), since it arrives from a typed argument while the
     cwds it matches came from psutil. It filters *targets*, never total_tabs:

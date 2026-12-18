@@ -319,7 +319,7 @@ def _started(monkeypatch, outcome):
         Process=process, NoSuchProcess=_NoSuch))
 
 
-def test_a_start_read_within_a_second_is_the_same_process(monkeypatch):
+def test_a_start_read_to_the_millisecond_is_the_same_process(monkeypatch):
     """PowerShell records a shell's start to the millisecond (measured),
     and psutil and the process table agree exactly."""
     _started(monkeypatch, 100.0009)
@@ -334,6 +334,16 @@ def test_a_pid_handed_out_again_is_not_the_same_process(monkeypatch):
 
     assert not discover_mod.same_process(7, 100.0, {7: Proc(1, "pwsh.exe", 105.0)})
     assert not discover_mod.same_process(7, 100.0, {})
+
+
+def test_a_pid_handed_on_within_the_second_is_not_the_same_process(monkeypatch):
+    """relaunch._end checks every descendant before terminating it, and a
+    short-lived child's pid can go to a stranger well inside a second. A
+    second's tolerance read that stranger as the child, and terminated it."""
+    _started(monkeypatch, 100.4)
+    assert not discover_mod.same_process(7, 100.0)
+
+    assert not discover_mod.same_process(7, 100.0, {7: Proc(1, "node.exe", 100.4)})
 
 
 def test_only_a_process_that_is_not_there_is_gone(monkeypatch):

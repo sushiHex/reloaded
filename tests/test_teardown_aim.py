@@ -76,6 +76,7 @@ def test_the_foreground_is_checked_against_this_window(predicate, monkeypatch):
 
 def test_an_unreachable_tab_reports_that_nothing_was_typed(monkeypatch):
     monkeypatch.setattr(tabs_mod, "select_tab", lambda hwnd, item, **kw: False)
+    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: True)
 
     sent = teardown_mod._send_exit(1, target("app", r"C:\repos\app", 4321, SelectableTab()))
 
@@ -88,6 +89,7 @@ def test_a_target_that_had_already_gone_reports_zero_keys(monkeypatch):
     describe something that did not happen, in the log a user reads to decide
     whether to go looking."""
     monkeypatch.setattr(tabs_mod, "select_tab", lambda hwnd, item, **kw: True)
+    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: False)
     monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes",
                         lambda keys, **kw: 0)
 
@@ -99,6 +101,7 @@ def test_a_target_that_had_already_gone_reports_zero_keys(monkeypatch):
 
 def test_a_partial_send_is_not_reported_as_a_whole_one(monkeypatch):
     monkeypatch.setattr(tabs_mod, "select_tab", lambda hwnd, item, **kw: True)
+    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: True)
     monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes",
                         lambda keys, **kw: 1)
 

@@ -537,7 +537,7 @@ def test_the_helper_opens_no_window(popen, tmp_path):
 def test_its_children_are_ended_too(desk):
     """Ended by pid, a session does not get to shut its MCP servers down the
     way `/exit` would. Left alone they would outlive it."""
-    relaunch_mod._end(desk.session)
+    relaunch_mod._end(desk.session, 100.0)
 
     assert desk.session.ended
     assert desk.mcp.ended
@@ -548,7 +548,7 @@ def test_this_process_and_what_hangs_off_it_are_spared(desk):
     """From a pipx venv a spawned pid is a redirector, and the interpreter
     doing the work is its child. Spared by pid alone, that child was once
     ended with the session on every run, silently."""
-    relaunch_mod._end(desk.session)
+    relaunch_mod._end(desk.session, 100.0)
 
     assert not desk.me.ended
     assert not desk.bash.ended
@@ -564,7 +564,7 @@ def test_its_descendants_come_from_the_process_table(desk):
 
     desk.session.children = _asked
 
-    relaunch_mod._end(desk.session)
+    relaunch_mod._end(desk.session, 100.0)
 
     assert desk.mcp.ended and desk.mcp_child.ended
 
@@ -572,20 +572,30 @@ def test_its_descendants_come_from_the_process_table(desk):
 def test_a_descendant_whose_pid_was_handed_out_since_is_spared(desk):
     desk.mcp_child.create_time = lambda: 160.0  # the table still says 100
 
-    relaunch_mod._end(desk.session)
+    relaunch_mod._end(desk.session, 100.0)
 
     assert desk.mcp.ended
     assert not desk.mcp_child.ended
 
 
 def test_a_session_whose_pid_names_another_process_takes_no_one_with_it(desk):
-    """The table's entry at the session's pid is not the session: what
-    hangs off it is a stranger's."""
+    """The pid was looked up again after the wait, and now names a stranger:
+    neither it nor what hangs off it is ended."""
     desk.session.create_time = lambda: 160.0
 
-    relaunch_mod._end(desk.session)
+    relaunch_mod._end(desk.session, 100.0)
 
+    assert not desk.session.ended
     assert not desk.mcp.ended and not desk.mcp_child.ended
+
+
+def test_a_table_entry_that_is_not_the_session_ends_nothing(desk, monkeypatch):
+    """The session the caller waited on started at 50; the table and psutil
+    agree on a process at its pid that started at 100 - a stranger."""
+    relaunch_mod._end(desk.session, 50.0)
+
+    assert not desk.session.ended
+    assert not desk.mcp.ended
 
 
 def test_a_child_the_process_table_does_not_hold_is_spared(desk):
@@ -594,7 +604,7 @@ def test_a_child_the_process_table_does_not_hold_is_spared(desk):
     late = _Proc(80, "node.exe", parent=desk.session)
     desk.session._children.append(late)
 
-    relaunch_mod._end(desk.session)
+    relaunch_mod._end(desk.session, 100.0)
 
     assert not late.ended
     assert desk.mcp.ended
@@ -604,7 +614,7 @@ def test_the_fallback_works_from_outside_the_session(desk):
     """The helper that runs it is nobody's descendant by then."""
     desk.me._parent = None
 
-    relaunch_mod._end(desk.session)
+    relaunch_mod._end(desk.session, 100.0)
 
     assert desk.session.ended
     assert desk.mcp.ended
@@ -727,7 +737,7 @@ def helper(monkeypatch, tmp_path):
         if state["quits_on_keys"]:
             state["session_alive"] = False
 
-    def _end(proc):
+    def _end(proc, created):
         state["ended"].append(proc.pid)
         if marker.exists():
             state["marker_when_ended"] = marker.read_text(encoding="utf-8")
