@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import subprocess
 
 import pytest
@@ -598,40 +599,35 @@ function Unregister-ScheduledTask { param($TaskPath, $TaskName, $Confirm) Root $
 """
 
 
-def _fake_cmdlets(monkeypatch, setup: str):
-    """Run every scheduled-task script over the fake cmdlets, in real
-    PowerShell. Returns a function reading the last run's (state, restores)."""
-    runs = []
-
-    def run(script):
-        wrapped = (_FAKE_CMDLETS + setup + "\ntry {\n" + script + "\n} finally { "
-                   f"'STATE:' + $global:defs['{TASK_RECONCILE}']; "
-                   "'RESTORES:' + $global:restored }")
-        runs.append(_real_run_powershell(wrapped))
-        return runs[-1]
-
-    monkeypatch.setattr(pwsh, "run", run)
-
-    def after():
-        out = runs[-1].stdout.splitlines()
-        state = next(l[6:] for l in out if l.startswith("STATE:"))
-        restores = int(next(l[9:] for l in out if l.startswith("RESTORES:")))
-        return state, restores
-
-    return after
+_GLOBALS = ("defs", "restored", "unreadable", "noModule", "half", "registerFails",
+            "restoreFails")
 
 
-def _run_with_fake_cmdlets(monkeypatch, setup: str):
-    after = _fake_cmdlets(monkeypatch, setup)
-    rc, detail, kept = tasks_mod._register_reconcile_task(r"C:\pkg", "default", ROOT)
-    return (rc, kept, *after())
+def _wrapped(setup: str, script: str) -> str:
+    """`script` over the fake cmdlets, reporting the task table as it ends."""
+    return (_FAKE_CMDLETS + setup + "\ntry {\n" + script + "\n} finally { "
+            f"'STATE:' + $global:defs['{TASK_RECONCILE}']; "
+            "'RESTORES:' + $global:restored }")
+
+
+def _scripts() -> tuple[str, str]:
+    """The registration and removal scripts, as tasks.py writes them: recorded,
+    not run. Neither depends on what the scheduler holds."""
+    seen = []
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(pwsh, "run", lambda script: seen.append(script) or _ok())
+        tasks_mod._register_reconcile_task(r"C:\pkg", "default", ROOT)
+        tasks_mod._remove_reconcile_task()
+    register, remove = seen
+    return register, remove
 
 
 def _existing(xml):
     return f"\n$global:defs['{TASK_RECONCILE}'] = '{xml}'"
 
 
-@pytest.mark.parametrize("setup, kept, state, restores", [
+# (setup, kept, state, restores) for a registration that fails.
+_FAILED_REGISTRATIONS = [
     # Changed, then failed: the old definition goes back. Differs only in case,
     # which PowerShell's -eq would have called equal.
     (_existing("<Task>A</Task>") + "; $global:half = '<Task>a</Task>'; $global:registerFails = 1",
@@ -647,17 +643,143 @@ def _existing(xml):
     (_existing("<Task>A</Task>") + "; $global:unreadable = 1", True, "<Task>A</Task>", 0),
     # Nor when the scheduler cmdlets will not load, which is ObjectNotFound too.
     (_existing("<Task>A</Task>") + "; $global:noModule = 1", True, "<Task>A</Task>", 0),
-])
-def test_a_failed_registration_puts_the_task_back(monkeypatch, setup, kept, state, restores):
-    rc, got_kept, got_state, got_restores = _run_with_fake_cmdlets(monkeypatch, setup)
+]
+_REGISTERED = _existing("<Task>A</Task>")
+
+# (setup, ok, said, state) for a removal.
+_REMOVALS = [
+    (_existing("<Task>A</Task>"), True, "Removed", ""),
+    ("", True, "No scheduled task named", ""),
+    # The bug: -ErrorAction SilentlyContinue read this as "no task", and
+    # uninstall-tasks exited 0 over a task still scheduled.
+    (_existing("<Task>A</Task>") + "; $global:unreadable = 1", False,
+     "could not remove", "<Task>A</Task>"),
+    # Same category as a missing task, ObjectNotFound: the id decides.
+    (_existing("<Task>A</Task>") + "; $global:noModule = 1", False,
+     "no scheduler module", "<Task>A</Task>"),
+]
+
+
+def _run_batch(cases, folder) -> dict:
+    """Every (setup, script) case in ONE Windows PowerShell, as each would
+    have read run alone with `pwsh.run`: a PowerShell start per case was most
+    of this file's time (#104).
+
+    Each case's script runs from a file of its own, which is what keeps one
+    case's `exit` from ending the batch: in a script file it ends the script
+    and sets $LASTEXITCODE, the code `-Command` would have exited with. A
+    throw that leaves the script is what `-Command` reports as exit 1 with
+    the error on stderr, so it is caught and reported as that. Every global
+    the fakes read is cleared between cases, and the fakes defined again.
+    `test_a_batched_case_reads_as_its_own_powershell_would` holds this to
+    real single runs.
+    """
+    lines = ["[Console]::OutputEncoding=[Text.Encoding]::UTF8"]
+    for i, (setup, script) in enumerate(cases):
+        path = folder / f"case{i}.ps1"
+        path.write_text(script, encoding="utf-8-sig")
+        lines += [
+            f"'CASE {i}'",
+            "Remove-Variable -Scope Global -ErrorAction Ignore -Name "
+            + ",".join(_GLOBALS),
+            _FAKE_CMDLETS + setup,
+            "try { $global:LASTEXITCODE = 0; & "
+            f"{pwsh.literal(str(path))}; 'RC:' + $global:LASTEXITCODE }} "
+            "catch { 'RC:1'; 'ERR:' + [Convert]::ToBase64String("
+            "[Text.Encoding]::UTF8.GetBytes(($_ | Out-String))) }",
+            f"'STATE:' + $global:defs['{TASK_RECONCILE}']; 'RESTORES:' + $global:restored",
+            f"'END {i}'",
+        ]
+    proc = _real_run_powershell("\n".join(lines))
+    out = proc.stdout.splitlines()
+    results = {}
+    for i, case in enumerate(cases):
+        if f"CASE {i}" not in out or f"END {i}" not in out:
+            pytest.fail(f"the batch stopped at case {i}\nstdout:\n{proc.stdout}\n"
+                        f"stderr:\n{proc.stderr}")
+        own = out[out.index(f"CASE {i}") + 1:out.index(f"END {i}")]
+        code = int(next(l[3:] for l in own if l.startswith("RC:")))
+        err = "".join(base64.b64decode(l[4:]).decode("utf-8")
+                      for l in own if l.startswith("ERR:"))
+        stdout = "\n".join(l for l in own if not l.startswith(("RC:", "ERR:")))
+        results[case] = subprocess.CompletedProcess(
+            ["powershell"], code, stdout=stdout + "\n", stderr=err)
+    return results
+
+
+@pytest.fixture(scope="module")
+def scheduler(tmp_path_factory):
+    """`scheduler(setup, script)`: that script's run over the fake cmdlets.
+
+    Every case in this file runs in the one batch, on first use - inside a
+    test rather than as the fixture is set up, since a module fixture is set
+    up before conftest's function-scoped blast door, and nothing here should
+    start outside it. Under xdist the cases share an xdist_group, so one
+    worker runs them all and starts the batch once.
+    """
+    results = {}
+
+    def run(setup: str, script: str) -> subprocess.CompletedProcess:
+        if not results:
+            register, remove = _scripts()
+            cases = ([(s, register) for s, *_ in _FAILED_REGISTRATIONS]
+                     + [(_REGISTERED, register)]
+                     + [(s, remove) for s, *_ in _REMOVALS])
+            results.update(_run_batch(list(dict.fromkeys(cases)),
+                                      tmp_path_factory.mktemp("scheduler")))
+        try:
+            return results[(setup, script)]
+        except KeyError:
+            raise AssertionError("a case the batch does not hold: add its "
+                                 "setup to this file's case lists") from None
+
+    return run
+
+
+def _fake_cmdlets(monkeypatch, scheduler, setup: str):
+    """Run every scheduled-task script over the fake cmdlets, in real
+    PowerShell. Returns a function reading the last run's (state, restores)."""
+    runs = []
+
+    def run(script):
+        runs.append(scheduler(setup, script))
+        return runs[-1]
+
+    monkeypatch.setattr(pwsh, "run", run)
+
+    def after():
+        out = runs[-1].stdout.splitlines()
+        state = next(l[6:] for l in out if l.startswith("STATE:"))
+        restores = int(next(l[9:] for l in out if l.startswith("RESTORES:")))
+        return state, restores
+
+    return after
+
+
+def _run_with_fake_cmdlets(monkeypatch, scheduler, setup: str):
+    after = _fake_cmdlets(monkeypatch, scheduler, setup)
+    rc, detail, kept = tasks_mod._register_reconcile_task(r"C:\pkg", "default", ROOT)
+    return (rc, kept, *after())
+
+
+_ONE_WORKER = pytest.mark.xdist_group("scheduler-batch")
+
+
+@_ONE_WORKER
+@pytest.mark.parametrize("setup, kept, state, restores", _FAILED_REGISTRATIONS)
+def test_a_failed_registration_puts_the_task_back(monkeypatch, scheduler, setup, kept,
+                                                  state, restores):
+    rc, got_kept, got_state, got_restores = _run_with_fake_cmdlets(
+        monkeypatch, scheduler, setup)
 
     assert rc != 0
     assert (got_kept, got_state, got_restores) == (kept, state, restores)
 
 
-def test_a_successful_registration_reports_success(monkeypatch):
-    rc, _kept, state, restores = _run_with_fake_cmdlets(
-        monkeypatch, _existing("<Task>A</Task>"))
+@_ONE_WORKER
+def test_a_successful_registration_reports_success(monkeypatch, scheduler):
+    rc, _kept, state, restores = _run_with_fake_cmdlets(monkeypatch, scheduler,
+                                                        _REGISTERED)
 
     assert rc == 0
     assert (state, restores) == ("<Task>new</Task>", 0)
@@ -669,19 +791,11 @@ def test_a_successful_registration_reports_success(monkeypatch):
 # passes these touched only the root folder's task.
 
 
-@pytest.mark.parametrize("setup, ok, said, state", [
-    (_existing("<Task>A</Task>"), True, "Removed", ""),
-    ("", True, "No scheduled task named", ""),
-    # The bug: -ErrorAction SilentlyContinue read this as "no task", and
-    # uninstall-tasks exited 0 over a task still scheduled.
-    (_existing("<Task>A</Task>") + "; $global:unreadable = 1", False,
-     "could not remove", "<Task>A</Task>"),
-    # Same category as a missing task, ObjectNotFound: the id decides.
-    (_existing("<Task>A</Task>") + "; $global:noModule = 1", False,
-     "no scheduler module", "<Task>A</Task>"),
-])
-def test_removal_tells_absent_from_unreadable(monkeypatch, setup, ok, said, state):
-    after = _fake_cmdlets(monkeypatch, setup)
+@_ONE_WORKER
+@pytest.mark.parametrize("setup, ok, said, state", _REMOVALS)
+def test_removal_tells_absent_from_unreadable(monkeypatch, scheduler, setup, ok, said,
+                                              state):
+    after = _fake_cmdlets(monkeypatch, scheduler, setup)
 
     got_ok, message = tasks_mod._remove_reconcile_task()
 
@@ -689,11 +803,34 @@ def test_removal_tells_absent_from_unreadable(monkeypatch, setup, ok, said, stat
     assert said in message
 
 
-def test_an_unreadable_task_fails_the_uninstall(fake_startup, monkeypatch, capsys):
-    _fake_cmdlets(monkeypatch, _existing("<Task>A</Task>") + "; $global:unreadable = 1")
+@_ONE_WORKER
+def test_an_unreadable_task_fails_the_uninstall(fake_startup, monkeypatch, scheduler,
+                                                capsys):
+    _fake_cmdlets(monkeypatch, scheduler, _REMOVALS[2][0])
 
     assert uninstall() == 1
     assert "unreadable" in capsys.readouterr().out
+
+
+@_ONE_WORKER
+@pytest.mark.parametrize("setup, which", [
+    (_FAILED_REGISTRATIONS[0][0], 0),  # a throw leaves the script: exit 1
+    (_REMOVALS[1][0], 1),              # `exit 0` part way through
+    (_REMOVALS[0][0], 1),              # runs to its end
+], ids=["throws", "exits", "ends"])
+def test_a_batched_case_reads_as_its_own_powershell_would(scheduler, setup, which):
+    """The batch stands in for a PowerShell start per case, so it has to
+    report what that start would: the same exit code, the same output, and
+    the same error. Each way a script ends, run alone and in the batch."""
+    script = _scripts()[which]
+
+    alone = _real_run_powershell(_wrapped(setup, script))
+    batched = scheduler(setup, script)
+
+    assert batched.returncode == alone.returncode
+    assert batched.stdout.split() == alone.stdout.split()
+    first = (alone.stderr.strip().splitlines() or [""])[0]
+    assert (batched.stderr.strip().splitlines() or [""])[0] == first
 
 
 def test_removal_and_registration_share_one_lookup(monkeypatch):
