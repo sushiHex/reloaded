@@ -18,6 +18,7 @@ import time
 
 import pytest
 
+import frozen_v1_loop
 import reloaded.deploy as deploy_mod
 import reloaded.parked as parked_mod
 import reloaded.paths as paths_mod
@@ -27,7 +28,11 @@ from reloaded.deploy import (
     new_tab_args,
 )
 
-SHELL = shutil.which("pwsh") or shutil.which("powershell")
+# RELOADED_TEST_SHELL runs the file under another shell - Windows PowerShell
+# 5.1 is deploy.shell_executable's fallback - until the file is parametrized
+# over every installed shell (#104).
+SHELL = (os.environ.get("RELOADED_TEST_SHELL") or shutil.which("pwsh")
+         or shutil.which("powershell"))
 
 pytestmark = pytest.mark.skipif(SHELL is None, reason="no PowerShell on PATH")
 
@@ -61,15 +66,25 @@ def _refuse_a_shadowed_claude(tmp_path) -> None:
         )
 
 
+def _own_marker_prelude(pending: pathlib.Path, suffix: str = "marker") -> str:
+    """PowerShell, run in the tab's shell ahead of its launcher, that moves
+    `pending` to that shell's own `suffix` file. Its pid is not known before
+    the shell starts; a move keeps the file's write time, so its age too."""
+    head, tail = paths_mod.shell_file_parts(suffix)
+    return (f"if (Test-Path -LiteralPath '{pending}') {{ Move-Item -LiteralPath "
+            f"'{pending}' -Destination ('{head}' + $PID + '{tail}') }}; ")
+
+
 @pytest.fixture
 def run_launcher(monkeypatch, tmp_path):
     """Run the real launcher command with `claude` stubbed.
 
     The stub appends a line per invocation, so the return value is the number
-    of times the loop actually launched a session.
+    of times the loop actually launched a session. A marker given is the
+    shell's own (paths.shell_marker), the only one the loop reads.
     """
-    marker = tmp_path / "restart.marker"
-    monkeypatch.setattr(deploy_mod, "restart_marker", lambda cwd: marker)
+    monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: tmp_path)
+    pending = tmp_path / "pending.request"
     # Where the loop looks for this directory's conversations: none, unless a
     # test files one.
     monkeypatch.setattr(deploy_mod.agents_mod, "conversations_dir",
@@ -84,27 +99,27 @@ def run_launcher(monkeypatch, tmp_path):
 
     def _run(*, marker_body: str | None = None, marker_age_seconds: float = 0.0,
              through_wt_escaping: bool = False, load_profile: bool = False,
-             answers: str = "", after: str = "", parked: bool = False):
+             answers: str = "", after: str = "", parked: bool = False,
+             launcher=launcher_command, before: str = ""):
         if tally.exists():
             tally.unlink()
         if marker_body is not None:
-            marker.write_text(marker_body, encoding="utf-8")
+            pending.write_text(marker_body, encoding="utf-8")
             if marker_age_seconds:
-                import time
-
                 old = time.time() - marker_age_seconds
-                os.utime(marker, (old, old))
+                os.utime(pending, (old, old))
         if through_wt_escaping:
             # The exact string wt is handed, put back through wt's documented
             # unescape. Production never passes launcher_command() to a shell
             # directly - it goes through _wt_escape first - so a test that
             # skips that boundary proves PowerShell parsing and nothing about
             # what PowerShell actually receives.
-            cmd = new_tab_args(CWD, launcher_command(CWD, 0, 0))[-1].replace("\\;", ";")
+            cmd = new_tab_args(CWD, launcher(CWD, 0, 0))[-1].replace("\\;", ";")
         else:
-            cmd = launcher_command(CWD, 0, 0, parked=parked)
+            cmd = launcher(CWD, 0, 0, parked=parked)
         if load_profile:
             _refuse_a_shadowed_claude(tmp_path)
+        cmd = _own_marker_prelude(pending) + before + cmd
         argv = [SHELL] + ([] if load_profile else ["-NoProfile"]) + ["-Command", cmd + after]
         # The tab's answers when its session ends (deploy.ended_prompt); end
         # of input hands the shell back, so the launcher finishes.
@@ -113,7 +128,8 @@ def run_launcher(monkeypatch, tmp_path):
             cwd=str(tmp_path),
         )
         runs = len(tally.read_text(encoding="ascii").split()) if tally.exists() else 0
-        return runs, marker.exists(), proc
+        left = bool(list(tmp_path.glob("shell-*.marker*")))
+        return runs, left, proc
 
     return _run
 
@@ -335,21 +351,34 @@ def test_a_typed_command_is_restarted_by_a_marker(run_launcher, tmp_path, monkey
     assert tally.read_text(encoding="utf-8").split() == ["run", "typed", "run"], proc.stderr
 
 
-def test_a_restart_marker_does_not_outrank_down_s_stop(run_launcher, tmp_path, monkeypatch):
+def test_down_s_stop_overwrites_a_restart_left_armed(run_launcher, tmp_path):
     """Found by review: a `restart` that timed out leaves its marker armed,
-    and a `down` right after would have had the session restarted under it."""
-    monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: tmp_path)
+    and a `down` right after would have had the session restarted under it.
+    The stop is written into the same file, over it. A PowerShell stub runs
+    in the loop's own process, so its `$PID` is the loop shell's."""
     tally = tmp_path / "runs.txt"
     (tmp_path / "claude.cmd").unlink()
     (tmp_path / "claude.ps1").write_text(
         f"Add-Content -LiteralPath '{tally}' 'run'\n"
-        f"Set-Content -LiteralPath ('{tmp_path}\\shell-' + $PID + '.stop') 'stop'\n",
+        f"Set-Content -LiteralPath ('{tmp_path}\\shell-' + $PID + '.marker') 'stop'\n",
         encoding="utf-8")
 
-    runs, _m, proc = run_launcher(marker_body="restart", after="; 'AFTER'")
+    runs, left, proc = run_launcher(marker_body="restart", answers="\n", after="; 'AFTER'")
 
     assert runs == 1, proc.stderr
-    assert "AFTER" not in proc.stdout
+    assert "AFTER" not in proc.stdout, "the tab waited instead of closing"
+    assert not left, "a stop is read once"
+
+
+def test_a_stop_file_is_not_read_by_a_v2_loop(run_launcher, tmp_path):
+    """`.stop` is the loop before the version stamp's (frozen_v1_loop); v2
+    has one channel. Python never writes one for a v2 shell."""
+    (tmp_path / "pending.stop").write_text("stop", encoding="utf-8")
+
+    _runs, _m, proc = run_launcher(before=_own_marker_prelude(
+        tmp_path / "pending.stop", "stop"), after="; 'AFTER'")
+
+    assert "AFTER" in proc.stdout, proc.stderr
 
 
 def test_a_state_path_spelling_the_loop_still_parses(run_launcher, tmp_path, monkeypatch):
@@ -377,38 +406,24 @@ def test_enter_does_not_run_a_marker_refused_as_stale(run_launcher, tmp_path):
     assert (tmp_path / "runs.txt").read_text(encoding="ascii").split() == ["run", "run"]
 
 
-def test_down_s_stop_file_closes_the_tab(run_launcher, tmp_path, monkeypatch):
-    """`down` leaves a stop file for the shell before quitting its session,
-    and the tab closes as tabs always did - an Enter cannot start the session
-    again under the teardown that is closing it. A PowerShell stub runs in
-    the loop's own process, so its `$PID` is the loop shell's."""
-    monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: tmp_path)
-    tally = tmp_path / "runs.txt"
-    (tmp_path / "claude.cmd").unlink()
-    (tmp_path / "claude.ps1").write_text(
-        f"Add-Content -LiteralPath '{tally}' 'run'\n"
-        f"Set-Content -LiteralPath ('{tmp_path}\\shell-' + $PID + '.stop') 'stop'\n",
-        encoding="utf-8")
-
-    runs, _m, proc = run_launcher(answers="\n", after="; 'AFTER'")
+def test_down_s_stop_closes_the_tab(run_launcher):
+    """`down` writes `stop` into the shell's marker before quitting its
+    session, and the tab closes as tabs always did - an Enter cannot start
+    the session again under the teardown that is closing it."""
+    runs, left, proc = run_launcher(marker_body="stop", answers="\n", after="; 'AFTER'")
 
     assert runs == 1, proc.stderr
     assert "AFTER" not in proc.stdout, "the tab waited instead of closing"
-    assert not list(tmp_path.glob("shell-*.stop")), "a stop file is read once"
+    assert not left, "a stop is read once"
 
 
-def test_an_old_stop_file_is_not_obeyed(run_launcher, tmp_path, monkeypatch):
+def test_an_old_stop_is_not_obeyed(run_launcher):
     """A holdout `down` gave up on keeps its tab when the user quits it later."""
-    monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: tmp_path)
-    (tmp_path / "claude.cmd").unlink()
-    (tmp_path / "claude.ps1").write_text(
-        f"$s = '{tmp_path}\\shell-' + $PID + '.stop'; Set-Content -LiteralPath $s 'stop'; "
-        f"(Get-Item -LiteralPath $s).LastWriteTime = (Get-Date).AddMinutes(-10)\n",
-        encoding="utf-8")
+    runs, left, proc = run_launcher(marker_body="stop", marker_age_seconds=600,
+                                    after="; 'AFTER'")
 
-    _runs, _m, proc = run_launcher(after="; 'AFTER'")
-
-    assert "AFTER" in proc.stdout, proc.stderr
+    assert runs == 1 and "AFTER" in proc.stdout, proc.stderr
+    assert not left
 
 
 def test_enter_brings_back_the_command_that_last_ran(run_launcher, tmp_path):
@@ -449,31 +464,118 @@ def test_a_marker_holding_a_command_runs_that_command_once(run_launcher, tmp_pat
     assert not marker_left
 
 
-def test_a_shells_own_marker_is_taken_before_the_directorys(run_launcher, tmp_path,
-                                                           monkeypatch):
-    """A directory's marker is watched by every tab there, so in one holding
-    a Claude and a Codex tab, whichever exited first took the other's resume
-    command. The shell's own marker has one reader. A PowerShell stub runs in
-    the loop's own process, so its `$PID` is the loop shell's: it files a
-    request addressed to that shell, beside a directory request, and exits."""
-    monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: tmp_path)
+def test_a_directory_s_marker_is_not_read(run_launcher, tmp_path):
+    """A directory's marker is watched by every older loop there, so in one
+    holding a Claude and a Codex tab, whichever exited first took the
+    other's resume command. A v2 loop reads its shell's own and nothing
+    else, so a request left for an older sibling cannot reach it."""
+    directory = tmp_path / f"{paths_mod._digest(CWD)}.marker"
+    directory.write_text("restart", encoding="utf-8")
+
+    runs, _m, proc = run_launcher()
+
+    assert runs == 1, proc.stderr
+    assert directory.exists(), "another loop's request, left alone"
+
+
+def test_a_request_taken_earlier_and_left_over_does_not_block_the_next(run_launcher,
+                                                                      tmp_path):
+    """A taken request that could not be deleted is in the way of the
+    rename that takes the next one."""
+    leftover = tmp_path / "pending.taken"
+    leftover.write_text("old", encoding="utf-8")
+
+    runs, left, proc = run_launcher(marker_body="restart", before=(
+        f"Move-Item -LiteralPath '{leftover}' -Destination ('{tmp_path}\\shell-' + $PID"
+        " + '.marker.taken'); "))
+
+    assert runs == 2, proc.stderr
+    assert not left
+
+
+def test_a_typed_command_cannot_overwrite_the_loop_s_variables(run_launcher, tmp_path):
+    """It runs in a scope of its own: `$rlOwn` pointed elsewhere would make
+    every later request go unread. Typed inline - a script file would get a
+    scope of its own either way."""
     tally = tmp_path / "runs.txt"
-    (tmp_path / "claude.cmd").unlink()
-    (tmp_path / "claude.ps1").write_text(
-        f"Add-Content -LiteralPath '{tally}' 'run'\n"
-        f"if (-not (Test-Path '{tmp_path}\\filed')) {{\n"
-        f"  New-Item '{tmp_path}\\filed' | Out-Null\n"
-        f"  Set-Content -LiteralPath ('{tmp_path}\\shell-' + $PID + '.marker') 'own-request'\n"
-        f"}}\n", encoding="utf-8")
-    (tmp_path / "own-request.cmd").write_text(f"@echo own>>{tally}\r\n", encoding="ascii")
+    typed = (f"$rlOwn='{tmp_path}\\elsewhere'; Set-Content -LiteralPath "
+             f"('{tmp_path}\\shell-' + $PID + '.marker') 'restart'")
 
-    _runs, marker_left, proc = run_launcher(marker_body="restart")
+    runs, _m, proc = run_launcher(answers=typed + "\n")
 
-    lines = tally.read_text(encoding="utf-8", errors="replace").split()
-    # Own request first (its command), then the directory's (the invocation).
-    assert lines == ["run", "own", "run"], (lines, proc.stderr)
-    assert not marker_left
-    assert not list(tmp_path.glob("shell-*.marker"))
+    # The session, then (after the typed command) the restart it filed.
+    assert tally.read_text(encoding="ascii").split() == ["run", "run"], proc.stderr
+    assert runs == 2
+
+
+@pytest.mark.parametrize("typed", ["continue", "break"])
+def test_a_typed_loop_keyword_ends_its_pass_only(run_launcher, typed):
+    """Unlabeled, it would bind to the run loop: `continue` ran `continue`
+    again forever, and `break` skipped the request below it."""
+    runs, _m, proc = run_launcher(answers=typed + "\n", after="; 'AFTER'")
+
+    assert runs == 1, proc.stderr
+    assert proc.stdout.count("ended. Enter starts it again") == 2
+    assert "AFTER" in proc.stdout
+
+
+def test_a_restart_after_an_exact_resume_that_updated_starts_again(run_launcher,
+                                                                    tmp_path):
+    """`restart --self` handed the tab an exact resume; that session then
+    updated its agent and quit. It is the agent - `$rlAgent` says so - so it
+    starts again unasked, with the same command."""
+    tally = tmp_path / "runs.txt"
+    flag = tmp_path / "updated.flag"
+    (tmp_path / "claude.cmd").write_text(
+        f"@echo %*>>{tally}\r\n"
+        f'@if "%1"=="--resume" if not exist "{flag}" (echo.>"{flag}" & {_REINSTALL["claude"]})\r\n'
+        "@exit /b 0\r\n", encoding="ascii")
+
+    _runs, _m, proc = run_launcher(marker_body="claude --resume abc-123")
+
+    lines = tally.read_text(encoding="ascii").splitlines()
+    assert lines[1:] == ["--resume abc-123", "--resume abc-123"], (lines, proc.stderr)
+    assert proc.stdout.count("claude was updated") == 1
+
+
+# ── the loop tabs run until they are replaced (v1) ───────────────────────
+#
+# Tabs launched before the version stamp keep that loop until the next `up`,
+# logon restore or `restart` replaces them. Python addresses them exactly as
+# it does v2 for a restart - the shell's own marker - and through the `.stop`
+# file for `down`. These run those requests against the frozen text.
+
+
+def test_v1_takes_a_restart_in_its_shell_s_own_marker(run_launcher):
+    runs, left, proc = run_launcher(marker_body="restart",
+                                    launcher=frozen_v1_loop.launcher_command)
+    assert runs == 2, proc.stderr
+    assert not left
+
+
+def test_v1_runs_an_exact_resume_from_its_shell_s_own_marker(run_launcher, tmp_path):
+    tally = tmp_path / "runs.txt"
+    (tmp_path / "resume-exact.cmd").write_text(f"@echo exact>>{tally}\r\n",
+                                               encoding="ascii")
+
+    run_launcher(marker_body="resume-exact --resume 0673eda5",
+                 launcher=frozen_v1_loop.launcher_command)
+
+    assert tally.read_text(encoding="ascii").split() == ["run", "exact"]
+
+
+def test_v1_closes_on_a_stop_file_before_a_restart(run_launcher, tmp_path):
+    """What teardown writes for a v1 shell. Read before the marker, so a
+    `restart` left armed does not bring the session back under `down`."""
+    stop = tmp_path / "pending.stop"
+    stop.write_text("stop", encoding="utf-8")
+
+    runs, _m, proc = run_launcher(
+        marker_body="restart", launcher=frozen_v1_loop.launcher_command,
+        before=_own_marker_prelude(stop, "stop"), answers="\n", after="; 'AFTER'")
+
+    assert runs == 1, proc.stderr
+    assert "AFTER" not in proc.stdout
 
 
 WINDOWS_POWERSHELL = shutil.which("powershell")  # before any fixture narrows PATH
@@ -526,24 +628,30 @@ def test_the_loop_still_works_with_the_real_profile_loaded(run_launcher):
     assert runs == 2, proc.stderr or proc.stdout
 
 
-def test_a_marker_that_cannot_be_deleted_does_not_spin_forever(run_launcher, tmp_path):
-    """The loop's only exits are `break`s, and one of them is reached only
-    after the marker is gone. `Remove-Item` runs with -ErrorAction
-    SilentlyContinue, so a failure to delete is invisible: the marker is still
-    there on the next pass, still fresh, and the tab relaunches claude in a
-    tight loop forever.
+def test_a_marker_that_cannot_be_taken_does_not_spin_forever(run_launcher, tmp_path):
+    """A request read but left on disk is found again, still fresh, after
+    every pass: the tab relaunches the agent in a tight loop forever.
 
-    Reproduced with a non-empty directory at the marker path, which
-    `Remove-Item -Force` cannot remove without -Recurse. A locked or
-    ACL-protected file does the same thing.
+    Reproduced with a non-empty directory at the marker path, which no
+    delete without recursion removes; a locked or ACL-protected file does the
+    same. The loop takes a request by renaming it first, so one it cannot
+    take is no request at all.
     """
-    marker = tmp_path / "restart.marker"
-    marker.mkdir()
-    (marker / "occupied.txt").write_text("x", encoding="ascii")
+    runs, _left, proc = run_launcher(before=(
+        f"$d = '{tmp_path}\\shell-' + $PID + '.marker'; New-Item -ItemType Directory $d "
+        "| Out-Null; Set-Content -LiteralPath ($d + '\\occupied.txt') 'x'; "))
 
-    runs, _left, proc = run_launcher()
+    assert runs == 1, f"relaunched {runs} times on an undeletable marker"
 
-    assert runs <= 2, f"relaunched {runs} times on an undeletable marker"
+
+def test_a_locked_marker_is_no_request(run_launcher, tmp_path):
+    """Held open without sharing delete, it cannot be renamed: nothing runs
+    from it, and the loop does not spin."""
+    runs, _left, proc = run_launcher(marker_body="restart", before=(
+        f"$rlLock=[IO.File]::Open(('{tmp_path}\\shell-' + $PID + '.marker'), "
+        "'Open', 'Read', 'Read'); "), after="; $rlLock.Close()")
+
+    assert runs == 1, proc.stderr
 
 
 def test_a_stale_marker_is_discarded_rather_than_obeyed(run_launcher):

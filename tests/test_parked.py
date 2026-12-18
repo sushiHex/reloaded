@@ -98,7 +98,8 @@ def test_a_tab_saved_parked_but_since_unparked_starts_its_session(monkeypatch):
     [entry] = _plan([Tab(cwd=APP, title="app", agent="codex", parked=True)], {}, monkeypatch)
     [tab] = entry.tabs
     assert not tab.parked
-    assert "$rlSkip=$false" in entry.argv[-1]
+    # The run loop first: the session starts, not the prompt.
+    assert entry.argv[-1].index(":rlRun") < entry.argv[-1].index("Read-Host")
 
 
 def test_one_record_parks_one_of_two_same_kind_tabs(monkeypatch):

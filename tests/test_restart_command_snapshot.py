@@ -16,11 +16,13 @@ returns that process's command line, which then gets typed into a terminal.
 """
 from __future__ import annotations
 
+import types
+
 import pytest
 
 from conftest import census_of, cli_args, OpaqueTab, target
 import reloaded.__main__ as main_mod
-from reloaded.discover import HAND
+from reloaded.discover import Shell
 from reloaded.paths import norm
 
 CWD = r"C:\repos\safe-codex"
@@ -31,8 +33,6 @@ SAFE = "codex resume --last"
 def world(monkeypatch, tmp_path):
     w = {"alive": {111}, "typed": [], "launched": [], "asked_dead": []}
 
-    monkeypatch.setattr(main_mod, "restart_marker",
-                        lambda cwd: tmp_path / "m")
     monkeypatch.setattr(main_mod, "restart_marker_dir", lambda: tmp_path)
     monkeypatch.setattr(main_mod, "layout_path", lambda n: tmp_path / "l.json")
     monkeypatch.setattr(main_mod.discover_mod, "transcript_index", lambda *a, **k: {})
@@ -40,7 +40,9 @@ def world(monkeypatch, tmp_path):
                         lambda: {norm(CWD): 111} if 111 in w["alive"] else {})
     monkeypatch.setattr(main_mod.discover_mod, "census",
                         lambda: census_of(main_mod.discover_mod.live_sessions(), "codex"))
-    monkeypatch.setattr(main_mod.discover_mod, "launcher_kind", lambda pid: HAND)
+    monkeypatch.setattr(main_mod.discover_mod, "shell_of",
+                        lambda pid: Shell(10, "pwsh.exe", 1.0, "pwsh"))
+    monkeypatch.setattr(main_mod.relaunch_mod, "LOOP_GRACE_SECONDS", 0)
     monkeypatch.setattr(main_mod, "RELAUNCH_WAIT_SECONDS", 0.2, raising=False)
     monkeypatch.setattr(main_mod, "RELAUNCH_SETTLE_SECONDS", 0)
     monkeypatch.setattr(main_mod, "RELAUNCH_POLL_SECONDS", 0.01, raising=False)
@@ -81,10 +83,11 @@ def world(monkeypatch, tmp_path):
                 "left_open": [1]}
 
     monkeypatch.setattr(main_mod.teardown_mod, "execute_down", execute_down)
-    monkeypatch.setattr(
-        main_mod, "_type_relaunch",
-        lambda s: w["typed"].append(s) or True,
-        raising=False)
+    def _bring_back(shell_pid, shell_created, cwd, kind, command, **kw):
+        w["typed"].append(types.SimpleNamespace(
+            cwd=cwd, agent=kind, command=command, size_bytes=kw.get("size_bytes", 0)))
+
+    monkeypatch.setattr(main_mod.relaunch_mod, "bring_back_into_shell", _bring_back)
     monkeypatch.setattr(
         main_mod, "_launch_single_tab",
         lambda s: w["launched"].append(s),

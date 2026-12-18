@@ -13,7 +13,7 @@ import reloaded.agents as agents
 import reloaded.deploy as deploy_mod
 import reloaded.pwsh as pwsh
 from reloaded.deploy import launcher_command
-from reloaded.paths import restart_marker
+from reloaded.paths import shell_file_parts
 
 CWD = r"C:\repos\beta"
 
@@ -66,7 +66,7 @@ def test_each_kind_sets_up_only_its_own_environment():
         assert statement in claude
         assert statement not in codex
     assert "CLAUDE_CODE" not in codex
-    assert codex.startswith("Write-Host '[reloaded] beta'")
+    assert codex.startswith("$rlV=2; Write-Host '[reloaded] beta'")
 
 
 def test_a_codex_tab_has_no_new_conversation_fallback():
@@ -81,9 +81,10 @@ def test_the_ended_prompt_applies_to_every_kind():
     assert "$rlAns=Read-Host" in deploy_mod.relaunch_script(CWD, 0, agent="codex")
 
 
-def test_a_codex_tab_carries_its_own_restart_marker():
-    """Keyed on cwd, not on kind - one repo, one marker."""
-    marker = pwsh.escape(str(restart_marker(CWD)))
+def test_a_codex_tab_reads_its_shell_s_marker_too():
+    """Keyed on the shell, not on the kind or the directory: a Claude and a
+    Codex tab in one repo are two shells, two markers."""
+    head, _tail = shell_file_parts("marker")
 
-    assert marker in launcher_command(CWD, 0, 0, agent="codex")
-    assert marker in launcher_command(CWD, 0, 0, agent="claude")
+    assert f"$rlOwn={pwsh.literal(head)} + $PID" in launcher_command(CWD, 0, 0, agent="codex")
+    assert f"$rlOwn={pwsh.literal(head)} + $PID" in launcher_command(CWD, 0, 0, agent="claude")

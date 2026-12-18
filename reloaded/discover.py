@@ -9,6 +9,7 @@ import itertools
 import json
 import os
 import pathlib
+import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
@@ -91,14 +92,26 @@ def strip_glyph(title: str) -> str:
     return s[i:].strip()
 
 
-HAND = "hand"
-RELOADED = "reloaded"
+# What a session's tab runs, read off its shell's command line
+# (loop_version). Every request Python writes to a tab branches on this.
+HAND = "hand"          # a plain shell, or one that cannot be read
+V1 = "v1"              # the loop from 2026-10-01 until the version stamp
+V2 = "v2"              # deploy.LOOP_VERSION 2
+RETIRED = "retired"    # older than 2026-10-01, or a version this code predates
 
-# The launcher's own variable, not the word "reloaded". The banner it prints
-# contains that word for every repo, and a repo literally named `reloaded` puts
-# it in a hand-opened shell's title too - matching on it would classify by repo
-# name. `$rlStart` appears only because deploy put it there.
+# `$rlV=<n>;` opening the launcher, as deploy.launcher_command writes it: the
+# first thing after `-Command`, so a captured argument or a directory name
+# spelling it elsewhere in the line is not read as a stamp.
+_COMMAND = re.compile(r"(?:^|\s)-Command\s+")
+_STAMP = re.compile(r"\$rlV=(\d+);")
+
+# The marks today's probes knew a loop by, for the tabs launched before the
+# stamp. Variables of the launcher's own, not the word "reloaded": the banner
+# prints that for every repo, and a repo named `reloaded` puts it in a
+# hand-opened shell's title. `$rlOwn=` arrived on 2026-10-01 (f28e60c) with
+# the shell's own marker, which is how every loop since is addressed.
 _LAUNCHER_MARK = "$rlStart"
+_OWN_MARKER = "$rlOwn="
 
 _psutil = None
 
@@ -236,29 +249,43 @@ def server_above(depth: int = 12) -> str | None:
     return None
 
 
-def launcher_kind(pid: int) -> str:
-    """Whether the session at `pid` was launched by reloaded or started by hand.
+def loop_version(pid: int) -> str:
+    """Which loop the tab of the session at `pid` runs: HAND, V1, V2 or
+    RETIRED, from its shell's command line, read once.
 
-    They need opposite handling on restart. A reloaded tab's shell runs the
-    launcher, so /exit either relaunches in place or closes the tab. A
-    hand-launched tab's shell is a plain interactive prompt: /exit leaves it
-    sitting there with no session and nothing to close it.
+    Tabs keep the loop they were launched with until they are replaced, so
+    Python talks to several generations at once and has to know which. A
+    restart request goes to the shell's own marker for every one of them; a
+    stop goes into that marker for V2 and into the `.stop` file for V1
+    (teardown); a RETIRED loop reads neither, and is refused.
 
-    Read from the parent shell's command line, where the launcher is visible
-    verbatim. Anything unreadable counts as HAND, which is the recoverable
-    guess: treating a hand-launched session as reloaded means waiting for a
-    relaunch no loop will perform and then reporting failure, while the reverse
-    means typing into a shell that a reloaded tab, having closed itself, is not
-    around to receive.
+    Anything unreadable counts as HAND, the recoverable guess: a request left
+    for a loop that is not there is followed by bringing the session back
+    into the shell (relaunch.bring_back_into_shell), while typing into a
+    shell whose loop already relaunched would land in the new session.
+
+    A hand-started shell that an earlier restart upgraded to the loop
+    (deploy.relaunch_script) runs one its command line does not show, and
+    reads as HAND. Its loop reads its shell's own marker like any other, so a
+    restart request still reaches it; only `down`'s stop has to be one every
+    generation reads safely (teardown._write_stop).
     """
     shell = shell_of(pid)
-    return launched_by(shell.command if shell else "")
+    return version_of(shell.command if shell else "")
 
 
-def launched_by(command: str) -> str:
-    """RELOADED for a shell command line that runs the launcher, else HAND -
-    launcher_kind's reading, for a caller that already holds the line."""
-    return RELOADED if _LAUNCHER_MARK in command else HAND
+def version_of(command: str) -> str:
+    """loop_version's reading, for a caller that already holds the line."""
+    # The first `-Command` only: what follows it is the launcher, and a v1
+    # launcher for a directory whose name spells `-Command $rlV=2;` carries
+    # that text further on.
+    first = _COMMAND.search(command)
+    stamp = _STAMP.match(command, first.end()) if first else None
+    if stamp:
+        return V2 if stamp.group(1) == "2" else RETIRED
+    if _LAUNCHER_MARK not in command:
+        return HAND
+    return V1 if _OWN_MARKER in command else RETIRED
 
 
 class Shell(NamedTuple):
@@ -291,23 +318,6 @@ def shell_of(pid: int) -> Shell | None:
     except Exception:
         command = ""
     return Shell(parent, table[parent].name, table[parent].created, command)
-
-
-# In the command line of a loop launched since shells had markers of their
-# own: it checks paths.shell_marker(its pid) before its directory's.
-OWN_MARKER = "$rlOwn="
-
-
-def marker_shell(pid: int) -> int | None:
-    """The pid of the loop running session `pid`, if it reads its own marker.
-
-    Addressed there, a request reaches this session and no sibling in the same
-    directory. None for a hand-started session, a shell whose command line
-    does not carry OWN_MARKER, or one that cannot be read: those are sent the
-    directory's, which every loop reads.
-    """
-    shell = shell_of(pid)
-    return shell.pid if shell and OWN_MARKER in shell.command else None
 
 
 # Codex also runs as a child of its desktop app, where it is not a terminal tab

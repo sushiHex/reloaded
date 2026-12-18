@@ -96,36 +96,30 @@ def test_an_uppercase_command_still_names_its_agent(monkeypatch):
     assert discover_mod.session_launch(7)[0] == "codex"
 
 
-# ── a failed marker delete is not a shrug ────────────────────────────────
+# ── a marker that will not delete does not hold up the reopen ────────────
 
 
-def test_a_marker_that_will_not_delete_stops_the_reopen(monkeypatch, tmp_path, capsys):
-    """The tab opened by this path DOES carry the restart loop. A marker that
-    survives outlives the tab that ignored it and fires on the user's next
-    /exit, restarting a session they meant to close. The docstring says
-    deleting it is necessary, so a failed delete has to be treated as that."""
+def test_a_marker_that_will_not_delete_does_not_stop_the_reopen(monkeypatch):
+    """It is the closed shell's own: the new tab's shell has another pid and
+    never reads it. (A directory's marker, every tab's there, was a reason
+    to refuse; nothing writes one now.)"""
     launched = []
     monkeypatch.setattr(main_mod, "_launch_single_tab", launched.append)
+    monkeypatch.setattr(main_mod, "_wait_for_session", lambda cwd, **kw: 222)
 
     class _Marker:
         def unlink(self, missing_ok=False):
             raise OSError("in use by another process")
 
-        def __str__(self):
-            return str(tmp_path / "restart.marker")
-
-    monkeypatch.setattr(main_mod, "restart_marker", lambda cwd: _Marker())
+    monkeypatch.setattr(main_mod, "shell_marker", lambda pid: _Marker())
 
     s = main_mod._Restarting(hwnd=1, item=OpaqueTab(), cwd=CWD, pid=111,
-                             launcher=main_mod.discover_mod.RELOADED,
-                             agent="claude", command="", size_bytes=0)
-    ok = main_mod._reopen_in_a_new_tab(s)
+                             loop=main_mod.discover_mod.V2, agent="claude",
+                             command="", size_bytes=0,
+                             shell=main_mod.discover_mod.Shell(10, "pwsh.exe", 1.0, ""))
 
-    assert ok is False
-    assert launched == [], "a tab was opened that will inherit the marker"
-    out = capsys.readouterr().out
-    assert "could not clear" in out
-    assert "restart on your next /exit" in out
+    assert main_mod._reopen_in_a_new_tab(s) is True
+    assert launched == [s]
 
 
 # ── two writers do not share one temp file ───────────────────────────────

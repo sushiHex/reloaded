@@ -230,7 +230,7 @@ def spawn(monkeypatch, tmp_path):
 
     def _run(session=None):
         relaunch_mod._spawn_helper(session or _Proc(20), _Proc(10), "claude",
-                                   "claude --resume id", tmp_path / "m")
+                                   "claude --resume id", tmp_path / "m", r"C:\repos\app", "v2")
 
     return types.SimpleNamespace(run=_run, seen=seen, state=state)
 
@@ -326,7 +326,7 @@ def test_an_unreadable_directory_still_starts_the_helper(spawn):
     (call,) = spawn.seen
     assert call.handles is None
     assert call.argv[4] == "0", "no lease to hand on"
-    assert call.argv[-1].endswith("False, ''))")
+    assert call.argv[-1].endswith("'C:\\\\repos\\\\app', 'v2', ''))")
 
 
 def test_the_intermediate_hands_the_hold_on_to_the_helper(monkeypatch, tmp_path):
@@ -396,7 +396,7 @@ def helper(monkeypatch):
     monkeypatch.setattr(relaunch_mod, "_bring_back", _work)
 
     def _run(record):
-        relaunch_mod.bring_back(20, 1.0, 10, 1.0, "claude", "c", "m", False,
+        relaunch_mod.bring_back(20, 1.0, 10, 1.0, "claude", "c", "m", r"C:\repos\app", "v2",
                                 str(record))
 
     return types.SimpleNamespace(ending=ending, run=_run)

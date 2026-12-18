@@ -6,8 +6,9 @@ Windows refused the focus the moment the user looked at another window, and a
 busy session - one running an auto-compaction - swallowed the keystroke.
 
 Nothing here types into a session. The session is ended, exactly, and its tab
-brings it back: a looping tab from the restart marker, a plain shell from a
-command written into its console's input buffer once the session is gone.
+brings it back: a looping tab from its shell's restart marker, a plain shell
+from the launcher written into its console's input buffer once the session is
+gone - which upgrades it to a looping tab.
 """
 from __future__ import annotations
 
@@ -16,15 +17,30 @@ import types
 
 import pytest
 
+import frozen_v1_loop
 import reloaded.agents as agents_mod
 import reloaded.discover as discover_mod
 import reloaded.relaunch as relaunch_mod
+from reloaded.deploy import launcher_command
 
 CWD = r"C:\repos\app"
-# A loop from before shells had markers of their own, reading commands
-# from its directory's.
-LOOP = ["pwsh", "-NoExit", "-Command",
-        "$rlNext=$null; while ($true) { $rlStart=Get-Date; claude }"]
+
+
+# Built when asked, not at import: a launcher names the restart directory,
+# which is created where it is named - before conftest points the state
+# directory away from the real one.
+def LOOP():
+    return ["pwsh", "-NoExit", "-Command", launcher_command(CWD, 0, 0)]
+
+
+def V1_LOOP():
+    return ["pwsh", "-NoExit", "-Command", frozen_v1_loop.launcher_command(CWD, 0, 0)]
+
+
+# A loop from before shells had markers of their own, reading its
+# directory's: retired (#104).
+OLD_LOOP = ["pwsh", "-NoExit", "-Command",
+            "$rlNext=$null; while ($true) { $rlStart=Get-Date; claude }"]
 HAND_SHELL = [r"C:\Program Files\PowerShell\7\pwsh.exe"]
 
 
@@ -62,7 +78,7 @@ class _Proc:
 def desk(monkeypatch, tmp_path):
     """A Claude session in a PowerShell tab, with this process running inside
     it the way a `!` step does: session -> bash -> us."""
-    shell = _Proc(10, "pwsh.exe", cmdline=LOOP)
+    shell = _Proc(10, "pwsh.exe", cmdline=LOOP())
     session = _Proc(20, "claude.exe", parent=shell,
                     cmdline=["claude", "--dangerously-skip-permissions",
                              "--continue"])
@@ -91,15 +107,14 @@ def desk(monkeypatch, tmp_path):
         p.pid: relaunch_mod.win32_mod.Proc(p._parent.pid if p._parent else 0,
                                            p._name, p._created)
         for p in table.values()})
-    marker = tmp_path / "m.marker"
-    monkeypatch.setattr(relaunch_mod, "restart_marker", lambda cwd: marker)
-    own_marker = tmp_path / "shell.marker"
-    monkeypatch.setattr(relaunch_mod, "shell_marker", lambda pid: own_marker)
-    spawned, stale = [], []
+    marker = tmp_path / "shell.marker"
+    shells = []
+    monkeypatch.setattr(relaunch_mod, "shell_marker",
+                        lambda pid: shells.append(pid) or marker)
+    spawned = []
     monkeypatch.setattr(
         relaunch_mod, "_spawn_helper",
-        lambda s, sh, kind, command, m, st=False: (spawned.append(command),
-                                                   stale.append(st)))
+        lambda s, sh, kind, command, m, cwd, loop: spawned.append(command))
     waited = []
     monkeypatch.setattr(relaunch_mod, "_wait_until_gone",
                         lambda pid, created, seconds: waited.append(pid) or True)
@@ -108,8 +123,8 @@ def desk(monkeypatch, tmp_path):
     monkeypatch.delenv("CODEX_SESSION_ID", raising=False)
     return types.SimpleNamespace(shell=shell, session=session, bash=bash, me=me,
                                  mcp=mcp, mcp_child=mcp_child, helper=helper,
-                                 helper_child=helper_child, marker=marker, own_marker=own_marker,
-                                 spawned=spawned, stale=stale, waited=waited)
+                                 helper_child=helper_child, marker=marker,
+                                 shells=shells, spawned=spawned, waited=waited)
 
 
 def _run(desk, **kw):
@@ -131,136 +146,42 @@ def test_it_arms_the_marker_and_hands_off_without_ending_anything(desk):
     assert not desk.session.ended
 
 
-def test_a_loop_that_reads_its_own_marker_is_addressed_by_it(desk):
+@pytest.mark.parametrize("cmdline", [LOOP, V1_LOOP, HAND_SHELL])
+def test_every_tab_is_addressed_by_its_shell(desk, cmdline):
     """The directory's marker is shared by every tab in it: in one holding a
     Claude and a Codex tab, the other exiting first took this session's
-    resume command. A loop with a marker of its own gets the request there."""
-    desk.shell._cmdline = ["pwsh", "-Command",
-                           "$rlNext=$null; $rlOwn='x' + $PID; $rlStart=Get-Date"]
+    resume command. A v1 loop reads its own first, a v2 loop nothing else,
+    and for a plain shell only the helper looks."""
+    desk.shell._cmdline = cmdline() if callable(cmdline) else cmdline
 
-    _run(desk)
-
-    assert desk.own_marker.read_text(encoding="utf-8") == desk.spawned[0]
-    assert not desk.marker.exists()
-
-
-def test_a_loop_older_than_that_still_gets_the_directory_marker(desk):
-    """It watches nothing else."""
-    desk.shell._cmdline = ["pwsh", "-Command", "$rlStart=Get-Date; while ($true) { claude }"]
-
-    _run(desk)
-
-    assert desk.marker.exists() and not desk.own_marker.exists()
+    assert _run(desk) == 0
+    assert desk.shells == [desk.shell.pid]
+    assert desk.marker.exists()
 
 
-OLD_LOOP = ["pwsh", "-NoExit", "-Command", "$rlStart=Get-Date; while ($true) { claude }"]
-
-
-def test_an_old_loop_that_would_replay_the_picker_is_stopped(desk, monkeypatch):
-    """Measured: constructicon's tab, launched before markers carried a
-    command, replayed its bare `--resume` and came back at the picker."""
+def test_a_loop_from_before_october_is_refused(desk):
+    """Retired (#104): it reads its directory's marker, which a sibling there
+    can take, and may replay its launch command instead of this
+    conversation. Nothing is ended, armed or started."""
     desk.shell._cmdline = OLD_LOOP
-    desk.session._cmdline = ["claude", "--dangerously-skip-permissions", "--resume"]
-    monkeypatch.setenv("CLAUDE_PID", str(desk.session.pid))
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "abc-123")
+    said = []
 
-    _run(desk)
+    assert relaunch_mod.relaunch(desk.session.pid, CWD, "claude",
+                                 say=said.append) == 1
+    assert any("before 2026-10-01" in s for s in said)
+    assert any("reloaded open app" in s for s in said)
+    assert not desk.spawned and not desk.marker.exists()
+    assert not desk.session.ended
 
-    assert desk.stale == [True]
 
-
-def test_an_old_loop_already_naming_this_conversation_is_left_to_replay(
-        desk, monkeypatch):
-    """Its replay is the exact command, so the tab keeps its loop."""
+def test_the_dry_run_refuses_a_retired_loop_too(desk):
     desk.shell._cmdline = OLD_LOOP
-    desk.session._cmdline = ["claude", "--dangerously-skip-permissions",
-                             "--resume", "abc-123"]
-    monkeypatch.setenv("CLAUDE_PID", str(desk.session.pid))
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "abc-123")
 
-    _run(desk)
-
-    assert desk.stale == [False]
-
-
-@pytest.mark.parametrize("launched", [
-    ["claude", "--dangerously-skip-permissions"],
-    ["claude", "--dangerously-skip-permissions", "-r"],
-])
-def test_an_old_loop_that_would_replay_no_conversation_is_stopped(desk, launched):
-    """An empty conversation is no restart either - and without the
-    session's id, nothing better than a picker is known to be coming."""
-    desk.shell._cmdline = OLD_LOOP
-    desk.session._cmdline = launched
-
-    _run(desk)
-
-    assert desk.stale == [True]
-
-
-@pytest.mark.parametrize("launched,stale", [
-    # Found by review: `resuming` leaves a Codex command alone, so a plain
-    # `codex` replay - an empty thread - was never judged stale.
-    (["codex", "--no-daemon"], True),
-    (["codex", "resume", "--last"], False),
-])
-def test_an_old_codex_loop_is_judged_by_whether_it_resumes(desk, launched, stale):
-    desk.shell._cmdline = OLD_LOOP
-    desk.session._cmdline = launched
-
-    relaunch_mod.relaunch(desk.session.pid, CWD, "codex", say=lambda *_: None)
-
-    assert desk.stale == [stale]
-
-
-def test_an_old_loop_replaying_a_conversation_is_not_killed_loading_it(desk, monkeypatch):
-    """`--continue` brings back the directory's latest, which is this one
-    unless a sibling wrote since. Ended on startup, it would be killed while
-    reading its transcript - and that was never shown to be safe."""
-    desk.shell._cmdline = OLD_LOOP
-    monkeypatch.setenv("CLAUDE_PID", str(desk.session.pid))
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "abc-123")
-
-    _run(desk)
-
-    assert desk.session.cmdline()[-1] == "--continue"
-    assert desk.stale == [False]
-
-
-def test_a_loop_that_reads_commands_is_never_stopped(desk, monkeypatch):
-    """It runs the marker's command itself, however it was launched."""
-    desk.shell._cmdline = ["pwsh", "-Command",
-                           "$rlStart=Get-Date; $rlNext=$null; $rlOwn='x' + $PID"]
-    desk.session._cmdline = ["claude", "--dangerously-skip-permissions", "--resume"]
-    monkeypatch.setenv("CLAUDE_PID", str(desk.session.pid))
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "abc-123")
-
-    _run(desk)
-
-    assert desk.stale == [False]
-
-
-def test_a_loop_that_reads_commands_but_not_its_own_marker_is_never_stopped(
-        desk, monkeypatch):
-    """Found by review: loops from 6f94eb7 until shells had markers of their
-    own read the command from the directory's marker. Judged by `$rlOwn=`
-    alone, one launched with a bare `--resume` was stopped after it had
-    already started the exact conversation, which then started twice."""
-    desk.shell._cmdline = ["pwsh", "-Command", "$rlStart=Get-Date; $rlNext=$null; "
-                           "while ($true) { claude --resume }"]
-    desk.session._cmdline = ["claude", "--dangerously-skip-permissions", "--resume"]
-    monkeypatch.setenv("CLAUDE_PID", str(desk.session.pid))
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "abc-123")
-
-    _run(desk)
-
-    assert desk.stale == [False]
-    assert desk.marker.exists() and not desk.own_marker.exists()
+    assert _run(desk, dry_run=True) == 1
 
 
 def test_the_shells_command_line_is_read_once(desk):
-    """What launched the tab and which marker its loop reads are one fact,
-    read from one line."""
+    """Which loop the tab runs is one fact, read from one line."""
     reads = []
     line = desk.shell.cmdline
     desk.shell.cmdline = lambda: reads.append(1) or line()
@@ -281,34 +202,15 @@ def test_a_shell_whose_pid_was_handed_out_again_is_not_read(desk):
     assert not desk.spawned
 
 
-def test_a_loop_that_cannot_be_read_is_not_judged_stale(desk):
-    """Stopping a replay that was the right command costs the session. It
-    reads as started by hand, as discover.launcher_kind reads it."""
+def test_a_shell_that_cannot_be_read_is_a_hand_started_one(desk):
+    """As discover.loop_version reads it: the helper waits for a loop to take
+    the request, and brings it back itself only when none does."""
     def unreadable():
         raise PermissionError
     desk.shell.cmdline = unreadable
-    desk.session._cmdline = ["claude", "--dangerously-skip-permissions"]
 
-    _run(desk)
-
-    assert desk.stale == [False]
-
-
-def test_a_plain_tab_has_no_loop_to_stop(desk, monkeypatch):
-    desk.shell._cmdline = HAND_SHELL
-
-    _run(desk)
-
-    assert desk.stale == [False]
-
-
-def test_a_plain_tab_is_addressed_by_its_shell(desk, monkeypatch):
-    """Nothing but the helper reads it, so no sibling can take it."""
-    desk.shell._cmdline = HAND_SHELL
-
-    _run(desk)
-
-    assert desk.own_marker.exists() and not desk.marker.exists()
+    assert _run(desk) == 0
+    assert desk.marker.exists()
 
 
 def test_without_its_session_id_the_command_still_resumes(desk):
@@ -342,17 +244,16 @@ def test_a_session_still_here_after_the_wait_is_told_where_to_look(desk, monkeyp
 
 
 def test_a_plain_powershell_tab_is_not_refused(desk, monkeypatch):
-    """What the old design refused, for the sake of not upgrading the tab.
-    Nothing is upgraded now: the helper writes the resume command into the
-    plain shell and it stays a plain shell."""
+    """The helper brings the session back into the plain shell, through the
+    launcher, which leaves the tab looping from then on."""
     desk.shell._cmdline = HAND_SHELL
 
     assert _run(desk) == 0
 
 
 def test_a_plain_tab_under_something_else_is_refused_first(desk, monkeypatch):
-    """The resume command is quoted for PowerShell, so a session under any
-    other parent would be ended into a prompt that cannot run it back."""
+    """The launcher is PowerShell, so a session under any other parent would
+    be ended into a prompt that cannot run it back."""
     desk.shell._cmdline = HAND_SHELL
     desk.shell._name = "cmd.exe"
 
@@ -453,7 +354,7 @@ def popen(monkeypatch, tmp_path):
 
 def _spawn(tmp_path):
     relaunch_mod._spawn_helper(_Proc(20), _Proc(10), "claude", "claude",
-                               tmp_path / "m")
+                               tmp_path / "m", CWD, "v2")
 
 
 def test_the_helper_is_started_through_an_intermediate(popen, tmp_path):
@@ -719,7 +620,7 @@ def helper(monkeypatch, tmp_path):
     session quits on its quit keys, the way a real one does."""
     state = {"session_alive": True, "shell_alive": True, "typed": [],
              "keys": [], "ended": [], "now": 0.0, "loop_takes_marker": False,
-             "quits_on_keys": True, "dies_when_ended": True}
+             "quits_on_keys": True, "dies_when_ended": True, "loop": "hand"}
     marker = tmp_path / "m.marker"
     marker.write_text("restart", encoding="utf-8")
 
@@ -761,13 +662,24 @@ def helper(monkeypatch, tmp_path):
 
 def _bring_back(helper):
     relaunch_mod.bring_back(20, 1.0, 10, 1.0, "claude", "claude --resume id",
-                            str(helper["marker"]))
+                            str(helper["marker"]), CWD, helper["loop"])
+
+
+def _line():
+    """What is written into shell 10: the line running its launcher."""
+    return relaunch_mod.run_script_line(relaunch_mod.paths_mod.relaunch_script_path(10))
 
 
 def test_a_plain_shell_gets_the_command_written_into_it(helper, capsys):
+    """Through the launcher, from a file of this shell's: the tab loops from
+    then on, so the next restart needs no helper to bring it back."""
     _bring_back(helper)
 
-    assert helper["typed"] == [(10, "claude --resume id")]
+    script = relaunch_mod.paths_mod.relaunch_script_path(10).read_text(
+        encoding="utf-8-sig")
+    assert "claude --resume id" in script and ":rlRun while" in script
+
+    assert helper["typed"] == [(10, _line())]
     assert not helper["marker"].exists(), "left to fire on a later quit"
 
 
@@ -781,8 +693,10 @@ def test_the_session_is_asked_to_quit_with_its_own_keys(helper):
 
 
 def _outside():
-    """A process table holding this process, with no parent."""
-    return {os.getpid(): relaunch_mod.win32_mod.Proc(0, "python.exe", 2.0)}
+    """A process table holding this process, with no parent, and the
+    session's shell (pid 10, started at 1.0)."""
+    return {os.getpid(): relaunch_mod.win32_mod.Proc(0, "python.exe", 2.0),
+            10: relaunch_mod.win32_mod.Proc(0, "pwsh.exe", 1.0)}
 
 
 def _inside_until(helper, monkeypatch, moment, redirector=False):
@@ -892,7 +806,7 @@ def test_a_session_that_does_not_quit_is_ended(helper):
 
     assert helper["ended"] == [20]
     assert helper["marker_when_ended"] == "claude --resume id"
-    assert helper["typed"] == [(10, "claude --resume id")]
+    assert helper["typed"] == [(10, _line())]
 
 
 def test_keys_that_cannot_be_written_fall_back_to_ending_it(helper, monkeypatch):
@@ -913,52 +827,6 @@ def test_a_looping_tab_is_left_to_its_loop(helper):
 
     _bring_back(helper)
 
-    assert helper["typed"] == []
-
-
-def _old_loop_replays(helper, monkeypatch, appears=True):
-    """The tab's loop takes the marker and relaunches an agent (pid 21) in
-    shell 10, which lives until it is ended."""
-    helper["loop_takes_marker"] = True
-    replay = _Proc(21, "claude.exe")
-    shell = _Proc(10, "pwsh.exe", children=[replay] if appears else [])
-    monkeypatch.setattr(discover_mod, "_ps", lambda: types.SimpleNamespace(
-        Process=lambda pid: shell if pid == 10 else _Proc(pid)))
-    monkeypatch.setattr(relaunch_mod, "_alive", lambda pid, created: (
-        helper["session_alive"] if pid == 20
-        else pid not in helper["ended"] if pid == 21
-        else helper["shell_alive"]))
-
-
-def test_an_old_loops_replay_is_ended_and_the_command_written(helper, monkeypatch):
-    """Ended on startup, the replay leaves the old loop at its prompt, which
-    then gets this conversation like a plain shell."""
-    _old_loop_replays(helper, monkeypatch)
-
-    relaunch_mod.bring_back(20, 1.0, 10, 1.0, "claude", "claude --resume id",
-                            str(helper["marker"]), True)
-
-    assert helper["ended"] == [21]
-    assert helper["typed"] == [(10, "claude --resume id")]
-
-
-def test_a_replay_that_never_appears_gets_nothing_written(helper, monkeypatch):
-    """Written blind, the command could land in an agent's prompt."""
-    _old_loop_replays(helper, monkeypatch, appears=False)
-
-    relaunch_mod.bring_back(20, 1.0, 10, 1.0, "claude", "claude --resume id",
-                            str(helper["marker"]), True)
-
-    assert helper["ended"] == []
-    assert helper["typed"] == []
-
-
-def test_a_loop_that_is_not_stale_keeps_its_replay(helper, monkeypatch):
-    _old_loop_replays(helper, monkeypatch)
-
-    _bring_back(helper)
-
-    assert helper["ended"] == []
     assert helper["typed"] == []
 
 
@@ -985,7 +853,7 @@ def test_the_wait_outlasts_the_marker(helper, monkeypatch):
 
     _bring_back(helper)
 
-    assert helper["typed"] == [(10, "claude --resume id")]
+    assert helper["typed"] == [(10, _line())]
 
 
 def test_a_marker_taken_at_the_last_moment_is_the_loops(helper, monkeypatch):
@@ -1029,7 +897,7 @@ def test_a_marker_that_will_not_delete_still_brings_it_back(helper, monkeypatch)
 
     _bring_back(helper)
 
-    assert helper["typed"] == [(10, "claude --resume id")]
+    assert helper["typed"] == [(10, _line())]
 
 
 class _Gone(Exception):
@@ -1052,6 +920,35 @@ def test_only_a_missing_process_counts_as_ended(monkeypatch, error, alive):
 
 def test_nothing_is_written_to_a_shell_that_is_gone(helper):
     helper["shell_alive"] = False
+
+    _bring_back(helper)
+
+    assert helper["typed"] == []
+
+
+@pytest.mark.parametrize("loop, grace", [("v1", "V1_GRACE_SECONDS"),
+                                         ("v2", "LOOP_GRACE_SECONDS"),
+                                         ("hand", "LOOP_GRACE_SECONDS")])
+def test_a_v1_loop_is_given_longer_to_take_the_marker(helper, monkeypatch, loop, grace):
+    """It reads the marker and only then deletes it; the helper's delete
+    landing between the two would bring back a session its loop started."""
+    given = []
+    real = relaunch_mod.taken_by_loop
+    monkeypatch.setattr(relaunch_mod, "taken_by_loop",
+                        lambda marker, say, g: given.append(g) or real(marker, say, g))
+    helper["loop"] = loop
+
+    _bring_back(helper)
+
+    assert given == [getattr(relaunch_mod, grace)]
+
+
+def test_nothing_is_written_to_a_shell_its_loop_relaunched_in(helper, monkeypatch):
+    """A v1 loop reads the marker and only then deletes it, and can be between
+    the two when the helper's delete wins. The agent it started is under the
+    shell by then; the line would land in that session's prompt."""
+    monkeypatch.setattr(relaunch_mod.win32_mod, "process_table", lambda: {
+        **_outside(), 21: relaunch_mod.win32_mod.Proc(10, "claude.exe", 5.0)})
 
     _bring_back(helper)
 

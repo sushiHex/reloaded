@@ -63,6 +63,19 @@ def test_a_marker_just_inside_the_ttl_survives(markers):
     assert edge.exists()
 
 
+@pytest.mark.parametrize("name", ["shell-1.marker.taken", "shell-1.stop"])
+def test_what_a_loop_or_teardown_could_not_delete_goes_too(markers, name):
+    """A v2 loop's taken request it could not delete, and a v1 stop file a
+    teardown that died left behind: both judged by the same TTL."""
+    _d, write = markers
+    old = write(name, RESTART_MARKER_TTL_SECONDS + 60)
+    fresh = write(name.replace("shell-1", "shell-2"), 0)
+
+    main_mod._sweep_stale_markers()
+
+    assert not old.exists() and fresh.exists()
+
+
 def test_the_sweep_ignores_files_that_are_not_markers(markers):
     _d, write = markers
     other = write("notes.txt", RESTART_MARKER_TTL_SECONDS + 60)

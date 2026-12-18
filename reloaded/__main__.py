@@ -17,7 +17,6 @@ from . import discover as discover_mod
 from . import editor as editor_mod
 from . import layout as layout_mod
 from . import parked as parked_mod
-from . import pwsh
 from . import readiness as readiness_mod
 from . import refusal as refusal_mod
 from . import relaunch as relaunch_mod
@@ -30,13 +29,12 @@ from .paths import (
     layout_path,
     log_path,
     norm,
-    relaunch_script_path,
     resolve_repo,
-    restart_marker,
     restart_marker_dir,
     shell_marker,
     stamped,
     tab_title,
+    write_atomic,
 )
 
 DEFAULT_REPOS_ROOT = os.path.join(os.path.expanduser("~"), "repos")
@@ -772,10 +770,10 @@ class _Restarting:
     # What was running there.
     cwd: str
     pid: int
-    # How it was STARTED — by hand, or by this package. Decides whether the
-    # restart-marker machinery applies at all. A different question from
-    # `agent`, and conflating the two sends a Codex tab `/exit`.
-    launcher: str
+    # WHAT ITS TAB RUNS: which loop, or none (discover.loop_version). A
+    # different question from `agent`, and conflating the two sends a Codex
+    # tab `/exit`.
+    loop: str
     # WHICH CLI it is. Decides how it is asked to quit, and what comes back.
     agent: str
     # The exact command line it was running. Empty means the kind's default,
@@ -783,10 +781,10 @@ class _Restarting:
     # accident.
     command: str
     size_bytes: int
-    # The pid of its loop when that loop reads a marker of its own
-    # (discover.marker_shell). None means the directory's, which every tab
-    # there watches.
-    marker_shell: int | None = None
+    # The shell it runs in (discover.shell_of), which its restart request is
+    # addressed to and a hand-started one is brought back into. None when it
+    # could not be read, which refuses the restart before anything quits.
+    shell: discover_mod.Shell | None = None
 
     @property
     def key(self) -> str:
@@ -795,10 +793,9 @@ class _Restarting:
 
     @property
     def marker(self) -> pathlib.Path:
-        """Where its restart request goes, and the only file it may delete."""
-        if self.marker_shell is None:
-            return restart_marker(self.cwd)
-        return shell_marker(self.marker_shell)
+        """Where its restart request goes, and the only file it may delete:
+        its shell's own marker, whatever that shell runs."""
+        return shell_marker(self.shell.pid if self.shell else 0)
 
 
 def _launch_single_tab(s: _Restarting) -> None:
@@ -815,43 +812,6 @@ def _launch_single_tab(s: _Restarting) -> None:
     restart is for, and this path exists because that did not happen.
     """
     deploy_mod.open_tab(s.cwd, s.size_bytes, s.agent, s.command)
-
-
-def _type_relaunch(s: _Restarting) -> bool:
-    """Put the launcher into the idle shell a hand-launched session left behind.
-
-    That shell is a plain interactive prompt with no session in it and nothing
-    to close it, so this is the only way its tab gets a session back in the
-    slot it already occupies. The tab is upgraded in the process: from the next
-    restart on it behaves like any reloaded-launched one.
-
-    Written to a file and run by one short line rather than typed out, because
-    SendKeys reads `{` and `(` as syntax - escaped, the launcher is 838
-    keystrokes, and they did not all arrive when tried.
-
-    With a byte-order mark, because it runs as a file: Windows PowerShell 5.1
-    reads one without in the ANSI code page, and everything non-ASCII in it -
-    a captured command's arguments, a marker path under a home directory with
-    an accent - came back mangled (measured).
-    """
-    path = relaunch_script_path(s.cwd)
-    path.write_text(
-        deploy_mod.relaunch_script(s.cwd, s.size_bytes, s.agent, s.command),
-        encoding="utf-8-sig")
-
-    import uiautomation as auto
-
-    # The session has only just ended, so its shell needs a moment to finish
-    # returning to a prompt. That wait happens BEFORE the tab is claimed, not
-    # after: confirming the tab and then sleeping a second leaves a second in
-    # which focus can move, and typing at an unconfirmed target is exactly how
-    # a stray /exit reaches a live session. Nothing goes between select_tab
-    # returning True and the keystrokes.
-    time.sleep(1.0)
-    if not tabs_mod.select_tab(s.hwnd, s.item):
-        return False
-    auto.SendKeys("& %s{Enter}" % pwsh.literal(str(path)))
-    return True
 
 
 def _live_tab_count(hwnd: int) -> int:
@@ -905,7 +865,11 @@ def _sweep_stale_markers() -> None:
     """
     cutoff = time.time() - deploy_mod.RESTART_MARKER_TTL_SECONDS
     try:
-        markers = list(restart_marker_dir().glob("*.marker"))
+        # Markers, a v2 loop's taken requests it could not delete, and v1's
+        # stop files left by a teardown that died before removing them. The
+        # loops judge all three by the same TTL.
+        markers = [m for pattern in ("*.marker", "*.marker.taken", "*.stop")
+                   for m in restart_marker_dir().glob(pattern)]
     except OSError:
         return
     for m in markers:
@@ -949,18 +913,29 @@ def cmd_restart_one(args, repos: list[str]) -> int:
         return 1
 
     if args.dry_run:
-        _preview_restart(plans)
-        return 0
+        return _preview_restart(plans)
 
-    _sweep_stale_markers()
     tabs_before = {plan.hwnd: plan.total_tabs for plan in plans}
     sessions = _snapshot_restarts(plans, args)
+    refusal = _cannot_bring_back([(s.cwd, s.shell, s.loop) for s in sessions])
+    if refusal:
+        print(refusal)
+        return 1
+    _sweep_stale_markers()
     by_key = {s.key: s for s in sessions}
+    armed = set()
 
     def arm(cwd):
+        # Every tab gets the same request in the same place, its shell's own
+        # marker: v1 and v2 loops take it, and a hand-started shell - plain,
+        # or upgraded by an earlier restart without its command line showing
+        # it - is told apart afterwards by whether anything did
+        # (relaunch.taken_by_loop). Written whole: a loop that read a
+        # half-written one would take it for no request.
         s = by_key.get(norm(cwd))
-        if s is not None and s.launcher == discover_mod.RELOADED:
-            s.marker.write_text("restart", encoding="utf-8")
+        if s is not None:
+            write_atomic(s.marker, b"restart")
+            armed.add(s.key)
 
     _warn_about_empty_relaunches(sessions)
 
@@ -977,12 +952,45 @@ def cmd_restart_one(args, repos: list[str]) -> int:
     for s in sessions:
         if s.key in stuck:
             came_back = _report_never_exited(s)
-        elif s.launcher == discover_mod.HAND:
-            came_back = _relaunch_by_typing(s)
-        else:
+        elif s.key not in armed:
+            # It ended on its own before its turn, so nothing was asked of
+            # it, and a marker gone says nothing: a loop is at its prompt,
+            # a hand shell at its own.
+            came_back = (_relaunch_by_typing(s, tabs_before)
+                         if s.loop == discover_mod.HAND
+                         else _await_relaunch(s, tabs_before))
+        elif relaunch_mod.taken_by_loop(s.marker,
+                                        lambda line: print(f"    [warn] {line}"),
+                                        relaunch_mod.grace_for(s.loop)):
             came_back = _await_relaunch(s, tabs_before)
+        else:
+            came_back = _relaunch_by_typing(s, tabs_before)
         failed = failed or not came_back
     return 1 if failed else 0
+
+
+def _cannot_bring_back(sessions) -> str:
+    """Why this batch cannot start, or "" if every session can be brought
+    back: `sessions` as (cwd, shell, loop version) while they still run.
+
+    Refused whole, before anything quits, for `_no_tab_to_type_into`'s
+    reason. A tab whose loop is RETIRED is told to be reopened (#104); a
+    session whose shell cannot be read, or that runs outside PowerShell with
+    no loop, has nowhere its launcher could be written once it has quit.
+    """
+    lines = []
+    for cwd, shell, loop in sessions:
+        if loop == discover_mod.RETIRED:
+            lines += relaunch_mod.retired(cwd)
+        elif shell is None:
+            lines.append(f"Cannot read the shell {cwd} runs in, so there is "
+                         "nothing to bring it back into. Nothing was restarted.")
+        elif (loop == discover_mod.HAND
+              and shell.name.lower() not in relaunch_mod.SHELLS):
+            lines.append(f"{cwd} runs directly under {shell.name}, not a "
+                         "PowerShell prompt, so there is nothing to bring it "
+                         "back into. Restart it by hand. Nothing was restarted.")
+    return "\n".join(lines)
 
 
 def _nothing_running_there(cwds, live) -> str:
@@ -1088,11 +1096,20 @@ def _no_tab_to_type_into(cwds, plans) -> str:
     )
 
 
-def _preview_restart(plans) -> None:
-    """`--dry-run`: what would happen, and the one consequence worth previewing."""
-    for t in teardown_mod.targets(plans):
+def _preview_restart(plans) -> int:
+    """`--dry-run`: what would happen, and the one consequence worth
+    previewing - or the refusal the real run would give, and 1."""
+    targets = list(teardown_mod.targets(plans))
+    shells = [discover_mod.shell_of(t.pid) for t in targets]
+    loops = [discover_mod.version_of(sh.command if sh else "") for sh in shells]
+    refusal = _cannot_bring_back(
+        [(t.cwd, sh, loop) for t, sh, loop in zip(targets, shells, loops)])
+    if refusal:
+        print(refusal)
+        return 1
+    for t, loop in zip(targets, loops):
         print(f"Would restart {t.cwd} (pid {t.pid}) in place, leaving its window open.")
-        if discover_mod.launcher_kind(t.pid) == discover_mod.HAND:
+        if loop == discover_mod.HAND:
             # Restarting a hand-launched session rewrites what its tab runs,
             # permanently. A preview that reads the same for both kinds hides
             # that until after the fact.
@@ -1101,6 +1118,7 @@ def _preview_restart(plans) -> None:
                   "which offers to start")
             print("    the session again (Enter) when it exits.")
     print("\nDry run — no marker written, nothing sent.")
+    return 0
 
 
 def _snapshot_restarts(plans, args) -> list[_Restarting]:
@@ -1134,18 +1152,18 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
                 # capture would otherwise hand claude's flags to a Codex tab,
                 # and launcher_command trusts the command over the agent.
                 command = saved_command
-            launcher = discover_mod.launcher_kind(t.pid)
+            # Its shell and what that runs, from one read of its command line.
+            shell = discover_mod.shell_of(t.pid)
             sessions.append(_Restarting(
                 hwnd=plan.hwnd,
                 item=t.item,
                 cwd=t.cwd,
                 pid=t.pid,
-                launcher=launcher,
+                loop=discover_mod.version_of(shell.command if shell else ""),
                 agent=agent,
                 command=command,
                 size_bytes=sizes.get(key, 0),
-                marker_shell=(discover_mod.marker_shell(t.pid)
-                              if launcher == discover_mod.RELOADED else None),
+                shell=shell,
             ))
     return sessions
 
@@ -1196,10 +1214,10 @@ def _report_never_exited(s: _Restarting) -> bool:
     a late restart, which is what was requested, bounded by the TTL.
     """
     print(f"    {s.cwd} never exited — still running as pid {s.pid}, not restarted")
-    # Only a reloaded-launched session has a marker at all. Saying otherwise
-    # promises a delayed restart nothing can perform - seen for real against a
-    # hand-launched session, which is armed with nothing by design.
-    if s.launcher != discover_mod.RELOADED:
+    # Only a tab whose loop shows in its command line is known to read the
+    # marker. Saying so of a hand-started one promises a delayed restart
+    # nothing may perform - seen for real against a plain shell.
+    if s.loop == discover_mod.HAND:
         return False
     # Read, not assumed: the marker has been ageing through the whole wait, so
     # quoting the TTL as a constant would describe a window that is partly gone.
@@ -1227,16 +1245,30 @@ def _marker_life_left(s: _Restarting) -> float:
     return max(0.0, deploy_mod.RESTART_MARKER_TTL_SECONDS - age)
 
 
-def _relaunch_by_typing(s: _Restarting) -> bool:
-    """Hand-launched: its shell is idle at a prompt in a tab nothing will close.
+def _relaunch_by_typing(s: _Restarting, tabs_before: dict[int, int]) -> bool:
+    """Nothing took its restart request: its shell is idle at a prompt in a
+    tab nothing will close - started by hand, or a loop left with Ctrl+C.
 
-    No marker machinery applies, so the launcher is typed into that waiting
-    shell instead. The tab is upgraded by it and behaves like a
-    reloaded-launched one from here on.
+    The launcher is brought into that shell (relaunch.bring_back_into_shell),
+    through its console's input from a process of its own, so this one keeps
+    its console and no focus is needed. The tab is upgraded by it and behaves
+    like a reloaded-launched one from here on.
     """
-    print(f"    {s.cwd} was started by hand — typing the launcher into its tab")
-    if not _type_relaunch(s):
-        print(f"    [warn] could not reach that tab — start {s.cwd} by hand")
+    print(f"    {s.cwd}: no loop took the restart — bringing it back into its shell")
+    try:
+        relaunch_mod.bring_back_into_shell(
+            s.shell.pid, s.shell.created, s.cwd, s.agent, s.command,
+            size_bytes=s.size_bytes, typist=relaunch_mod.type_from_outside)
+    except relaunch_mod.AlreadyBack:
+        return _await_relaunch(s, tabs_before)
+    except relaunch_mod.ShellGone as exc:
+        # Gone with its tab: there is no slot left to restart into.
+        if _live_tab_count(s.hwnd) < tabs_before.get(s.hwnd, 0):
+            return _reopen_in_a_new_tab(s)
+        print(f"    [warn] could not bring {s.cwd} back ({exc}) — start it by hand")
+        return False
+    except (relaunch_mod.NotBroughtBack, OSError) as exc:
+        print(f"    [warn] could not bring {s.cwd} back ({exc}) — start it by hand")
         return False
     pid = _wait_for_session(s.cwd, not_pid=s.pid)
     if pid is None:
@@ -1270,31 +1302,18 @@ def _reopen_in_a_new_tab(s: _Restarting) -> bool:
     """Its tab is gone, so there is no slot left to restart into.
 
     The tab going means the shell that could have read this marker went with
-    it, which is what makes deleting safe here and nowhere else - and
-    necessary, because the replacement opened below DOES have the restart loop.
-    Left armed, the marker outlives the tab that ignored it and fires on the
-    user's next /exit in the new session, restarting one they meant to close.
+    it, so its request is cleared and the session reopened in a new tab.
     """
     print(f"    {s.cwd} did not relaunch in place — its tab closed; reopening it")
+    # Best effort. It is the closed shell's own, named by a pid the new tab's
+    # shell does not have, so nothing there inherits it; and a later shell
+    # given that pid would find it past its TTL, or swept. (A directory's
+    # marker, which every tab there read, is what once made a failed delete
+    # here a reason not to reopen.)
     try:
         s.marker.unlink(missing_ok=True)
-    except OSError as exc:
-        # Swallowing this used to be safe-looking and was not. The tab opened
-        # below DOES carry the restart loop, so a marker that survives here
-        # outlives the tab that ignored it and fires on the user's next /exit,
-        # restarting a session they meant to close. The docstring above says
-        # deleting it is necessary; a failed delete has to be treated as
-        # exactly that, not as a shrug. Only the directory's is inherited,
-        # though: a shell's own is named by a pid the new tab's shell does
-        # not have, and the next sweep clears it.
-        if s.marker_shell is None:
-            print(f"    [warn] could not clear {s.cwd}'s restart marker: {exc}")
-            print("        Not reopening it here — the new tab would inherit "
-                  "that marker and restart on your next /exit.")
-            repo = tab_title(s.cwd)
-            print(f"        Delete {s.marker} and run "
-                  f"`reloaded open {repo}`.")
-            return False
+    except OSError:
+        pass
     _launch_single_tab(s)
     if _wait_for_session(s.cwd) is None:
         print(f"    [warn] {s.cwd} did not come back — start it by hand")
@@ -1302,11 +1321,14 @@ def _reopen_in_a_new_tab(s: _Restarting) -> bool:
     return True
 
 
-# A marker is deleted in exactly one place above: after the tab that could have
-# read it is confirmed gone. Everywhere else, deleting means guessing that a
-# live shell will not read it, and that guess is unrecoverable when wrong - the
-# shell leaves the restart loop, and the session the restart was meant to
-# bring back waits at its tab's prompt instead. A timed-out target
+# A marker is deleted in two places above: once its session has ended, by
+# relaunch.taken_by_loop, whose delete races the loop's own take and is the
+# decision between "the loop has it" and "bring it back into the shell"; and
+# after the tab that could have read it is confirmed gone. Anywhere else,
+# deleting means guessing that a live shell will not read it, and that guess
+# is unrecoverable when wrong - the shell leaves the restart loop, and the
+# session the restart was meant to bring back waits at its tab's prompt
+# instead. A timed-out target
 # is therefore left armed, because "did not exit in 20s" is not "will never
 # exit". The rest of staleness is handled where being wrong costs nothing:
 # deploy's TTL makes an old marker inert, and _sweep_stale_markers clears the

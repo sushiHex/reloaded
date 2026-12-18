@@ -44,9 +44,8 @@ def sources(monkeypatch):
     monkeypatch.setattr(main_mod.discover_mod, "transcript_index",
                         lambda *a, **k: {})
     monkeypatch.setattr(main_mod, "_transcript_sizes", lambda index: {})
-    monkeypatch.setattr(main_mod.discover_mod, "launcher_kind",
-                        lambda pid: main_mod.discover_mod.RELOADED)
-    monkeypatch.setattr(main_mod.discover_mod, "marker_shell", lambda pid: None)
+    monkeypatch.setattr(main_mod.discover_mod, "shell_of", lambda pid: main_mod.discover_mod.Shell(
+        10, "pwsh.exe", 1.0, "pwsh -NoExit -Command $rlV=2; claude"))
     monkeypatch.setattr(main_mod.discover_mod, "census",
                         lambda: pytest.fail("a second walk for a kind the target carries"))
     monkeypatch.setattr(main_mod.discover_mod, "session_launch",
@@ -145,5 +144,5 @@ def test_everything_is_read_before_anything_is_asked_to_quit(sources):
     s = _snapshot(sources)
 
     assert s.pid == 111 and s.hwnd == 7
-    assert s.launcher == main_mod.discover_mod.RELOADED
+    assert (s.loop, s.shell.pid) == (main_mod.discover_mod.V2, 10)
     assert s.key == norm(CWD)

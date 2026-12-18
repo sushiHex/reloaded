@@ -13,16 +13,17 @@ import reloaded.__main__ as main_mod
 import reloaded.deploy as deploy_mod
 
 CWD = r"C:\repos\app"
+SHELL = main_mod.discover_mod.Shell(4242, "pwsh.exe", 1.0, "")
 
 
-def _holdout(launcher=main_mod.discover_mod.RELOADED):
+def _holdout(loop=main_mod.discover_mod.V2):
     return main_mod._Restarting(
-        hwnd=1, item=object(), cwd=CWD, pid=111, launcher=launcher,
-        agent="claude", command="", size_bytes=0)
+        hwnd=1, item=object(), cwd=CWD, pid=111, loop=loop,
+        agent="claude", command="", size_bytes=0, shell=SHELL)
 
 
 def test_a_holdout_is_told_what_is_really_left(capsys):
-    main_mod.restart_marker(CWD).write_text("restart", encoding="utf-8")
+    main_mod.shell_marker(SHELL.pid).write_text("restart", encoding="utf-8")
 
     main_mod._report_never_exited(_holdout())
 
@@ -32,7 +33,7 @@ def test_a_holdout_is_told_what_is_really_left(capsys):
 
 
 def test_an_expired_marker_is_not_described_as_armed(capsys):
-    path = main_mod.restart_marker(CWD)
+    path = main_mod.shell_marker(SHELL.pid)
     path.write_text("restart", encoding="utf-8")
     stale = time.time() - deploy_mod.RESTART_MARKER_TTL_SECONDS - 1
     os.utime(path, (stale, stale))
@@ -51,8 +52,8 @@ def test_a_missing_marker_is_not_described_as_armed(capsys):
 
 
 def test_a_hand_started_holdout_is_promised_nothing(capsys):
-    """It is armed with nothing by design, so there is no window to quote."""
-    main_mod.restart_marker(CWD).write_text("restart", encoding="utf-8")
+    """Armed, but nothing says a loop reads it, so there is no window to quote."""
+    main_mod.shell_marker(SHELL.pid).write_text("restart", encoding="utf-8")
 
     main_mod._report_never_exited(_holdout(main_mod.discover_mod.HAND))
 

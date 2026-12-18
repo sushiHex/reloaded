@@ -77,13 +77,14 @@ the wait watches the other, and the outcome is reported against the wrong one
 does not refuse: it takes its session's pid from its own process ancestry and
 ends exactly that process.
 
-Where the session's loop reads a marker of its own (`$rlOwn=` in its shell's
-command line), both write that one, named by the shell's pid, so a second loop
-in the same directory cannot take the request. Otherwise they write the
-directory's, which every loop reads: a loop launched before shells had markers
-of their own, one typed into a hand-started shell (whose command line does not
-show it), or a shell that cannot be read. There a sibling that exits first
-takes the request, and the caller does not come back.
+Both write the request into the marker of the session's shell, named by the
+shell's pid, so a second loop in the same directory cannot take it - whatever
+the tab runs. A loop reads that marker, and a hand-started shell is brought
+back by the caller itself when nothing took it. No caller writes a
+directory's marker any more. A tab whose loop dates from before 2026-10-01,
+when shells had no markers of their own, read only its directory's, which a
+sibling there takes first; it is refused before anything quits, with the
+advice to reopen it (#104, see Restart markers).
 
 ## Capture and placement
 
@@ -163,14 +164,18 @@ Ctrl+C leaves for the shell's prompt. A session that ended by updating its
 agent does not wait: when the agent's file on PATH was installed while the
 session ran, within the minute before it ended (`deploy.updated_test`, the
 later of its creation and write times, since Codex's installer sets one and
-Claude Code's the other), the loop starts the same command again. The minute
+Claude Code's the other), the loop starts the same command again - if that
+command is the tab's own or one a request handed it, not one typed at the
+prompt, however it names the agent. The minute
 is what keeps Claude Code's background updates, which do not end the session,
 from restarting one quit long after. `down` is the exception: as each
-target's turn comes, it leaves a stop file for that shell (`paths.shell_stop`,
-read once, two minutes' life, removed when the teardown ends). The loop reads
-it before any restart marker, and that tab closes as tabs used to, so neither
-an Enter nor a marker left by a timed-out `restart` can start a session again
-under the teardown closing it.
+target's turn comes, it writes the word `stop` into that shell's marker,
+overwriting any restart left armed there, and removes it when the teardown
+ends unless something else has been written since. The loop takes it like any
+request and closes the tab, as tabs used to, so neither an Enter nor a marker
+left by a timed-out `restart` can start a session again under the teardown
+closing it. A v1 loop (below) reads a separate stop file instead
+(`paths.shell_stop`), and gets that.
 
 A Claude command Reloaded launches always resumes something
 (`agents.resuming`): a bare `--resume`, which opens a picker, becomes
@@ -214,11 +219,58 @@ tabs and holdouts remain open; agent processes are not forcibly killed.
 
 A named restart arms a marker as each target's turn begins, unless that
 session has already ended on its own. On agent exit, its shell consumes the
-marker and starts the command again in the same tab. A loop reads
-`shell-<its pid>.marker` first and its directory's `<sha256(cwd)[:16]>.marker`
-second; requests go to the first wherever the loop has one. Markers expire
-after 120 seconds and are consumed once. If deletion fails, the loop stops
-instead of repeatedly launching against an unconsumed marker.
+marker and starts the command again in the same tab. The marker is
+`shell-<the shell's pid>.marker`, and holds one request: `restart` (the
+tab's own command, the one it was launched with - so a tab a `/relaunch`
+moved to an exact resume returns to what its launch command resumes, as
+before this change), `stop` (close the tab), or a command to run in its
+place, such as `/relaunch`'s exact resume. Markers expire after 120 seconds
+and are consumed once. A request is armed only as its target's turn comes;
+one whose session ended before its turn gets none, and is then brought back
+into its shell if that is a hand-started one, rather than read as taken.
+
+Every launcher starts `$rlV=2;`, the version of the protocol its loop speaks,
+and `discover.loop_version` reads it off the shell's command line, along with
+the generations before the stamp:
+
+- **v2** (this one) reads only its shell's marker. It claims a request by
+  renaming it to `.taken` before reading it, so a caller's delete and the
+  loop's claim cannot both win: either the loop runs the request or the caller
+  brings the session back itself, never both. A marker it cannot claim, an
+  empty one, or one past its life ends the loop rather than relaunching
+  against it. It uses `[IO.File]` throughout - the provider cmdlets resolve
+  wildcards and the current location - and runs a typed or requested command
+  in a child scope, so a command cannot overwrite the loop's variables, and a
+  `break` or `continue` in it ends that pass only. Measured in pwsh 7 and
+  Windows PowerShell 5.1, the child scope changes nothing else: `exit` still
+  ends the tab with its code, `$LASTEXITCODE`, `Set-Location` and `$env:`
+  still carry over. Variables and functions a typed command defines no longer
+  outlive it.
+- **v1** (2026-10-01 to this change; `$rlOwn=` without the stamp) reads its
+  shell's stop file, then its shell's marker, then its directory's. Tabs
+  running it stay open across the upgrade, so Python still serves it: requests
+  go to its shell's marker, which it reads first, and `down` writes it the stop
+  file. Its claim is a read then a delete, so a caller's delete can win between
+  the two. The caller gives a v1 loop ten seconds rather than two to take a
+  request, which only a v1 tab left at its prompt pays, and checks for an
+  agent under the shell before writing anything into it; a loop stalled past
+  both between its read and its delete can still start the session while the
+  caller writes the launcher into it. Support for it can go once no tab launched before this
+  change can still be open - nothing on the machine records that, so it is
+  left to a later change rather than a date.
+- **retired** (before 2026-10-01; `$rlStart` without `$rlOwn=`) read only its
+  directory's marker, which every tab there shares, and could replay its
+  launch command where a request named a conversation. `restart <repo>`,
+  `/relaunch` and their dry runs refuse it before anything quits and say to
+  reopen the tab. A full `restart` replaces its tab anyway.
+- **hand**: anything else, including a shell whose command line cannot be
+  read. A loop typed into such a shell by an earlier restart reads its marker
+  like any v2 loop, which its command line does not show, so requests go there
+  too. `down` cannot tell such a loop from a plain prompt, so it writes the
+  stop file and withdraws any request left in the marker: the loop is not
+  stopped, and waits at its prompt for the teardown to close the tab, but a
+  restart a timed-out `restart` left there cannot start the session again
+  under it.
 
 A named restart counts a session as back once a new pid has stayed at its
 directory for five seconds, and reports that pid. The first new pid can be a
@@ -230,12 +282,20 @@ subsequent named restarts sweep stale markers, re-checking each one's age just
 before deleting it, so a concurrent restart can lose its marker only by
 re-arming it in the instant between the two.
 
-For hand-started sessions, Reloaded types a short command invoking a generated
-PowerShell script into the waiting shell. Keeping the full launcher in a file
-avoids SendKeys metacharacters and dropped long input. The file carries a
-byte-order mark, because Windows PowerShell 5.1 reads a script without one in
-the ANSI code page. The script ends the host
-shell after a successful run so the adopted tab follows normal launcher behavior.
+When nothing took the request - a hand-started shell at its prompt - the
+session is brought back into that shell by one function for `restart <repo>`
+and `/relaunch` alike (`relaunch.bring_back_into_shell`). It checks the shell
+is still the process it was and is PowerShell, and that no agent already runs
+under it, then writes the launcher to a file of that shell's
+(`~/.reloaded/relaunch/shell-<pid>.ps1`) and writes one line running it into
+the shell's console input buffer with `WriteConsoleInputW`, which needs no
+focus. The line makes a script block from the file's text rather than calling
+the file, which the Restricted and AllSigned execution policies would refuse,
+and in which `exit` - `down`'s stop - would end only the script. The file
+carries a byte-order mark, because Windows PowerShell 5.1 reads one without it
+in the ANSI code page. The tab runs the loop from then on. Writing into
+another console frees the writer's own first, so `restart <repo>`, whose
+report is still being read, does it from a short-lived windowless process.
 
 Self restart (`relaunch.py`) does not use the teardown path at all. Aimed at
 itself, that path's UI Automation keystrokes need keyboard focus, which Windows
@@ -255,12 +315,10 @@ own line - is the fallback for a session that has not quit within a minute, on
 a marker written fresh first.
 
 The helper then waits for the pid to die and gives a loop two seconds to take
-the marker. Its own attempt to delete the
-marker settles it: if the file is already gone, something took it — the
-caller's loop, or in a shared directory another one — and the helper writes
-nothing; if the delete succeeds, it writes the resume command into the
-shell's console input buffer with `WriteConsoleInputW`. The buffer belongs to
-the shell's console, so it needs no focus and cannot land in another window.
+the marker. Its own attempt to delete the marker settles it: if the file is
+already gone, the tab's loop took it and the helper writes nothing; if the
+delete succeeds, it brings the session back into its shell as above. The
+buffer belongs to the shell's console, so it cannot land in another window.
 It does queue behind anything already typed there, and it assumes the shell
 is an interactive prompt; a `pwsh -Command "claude; exit"` tab closes instead,
 and the helper can only log that.

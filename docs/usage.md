@@ -218,7 +218,10 @@ while another running session is in a directory with the same name.
 A Reloaded-launched tab restarts through its shell loop, retaining its slot.
 A hand-started session is exited and its waiting shell receives a launcher
 script; from then on the tab runs Reloaded's loop, which keeps it open when
-the session ends.
+the session ends. A hand tab under anything but PowerShell is refused before
+anything is exited. So is a tab whose loop dates from before 2026-10-01 (it
+reads a restart request meant for any tab in its directory): quit it, close
+the tab, and reopen it with `reloaded open <repo>`.
 If the original tab disappears, a replacement may open in Terminal's most-recent
 window, so fallback placement is best-effort.
 
@@ -250,7 +253,10 @@ neither does a relaunch that dies at once. Read timeout and placement warnings
 even if a tab remains visible.
 
 Avoid overlapping restart commands for the same repository, or mixing a full
-restart with named restarts. They share markers without transaction isolation.
+restart with named restarts, or running `down` while a restart is under way.
+They share one request file per tab without transaction isolation: the last
+request written wins, so a `down` can be undone by a restart written after
+it, and a restart overtaken by a `down` reopens the tab it sees closing.
 Periodic capture can also observe a session's restart gap and temporarily drop
 it; the next capture can add it back.
 
@@ -277,8 +283,9 @@ with its MCP servers. How it comes back depends on the tab:
 
 - **A Reloaded tab** relaunches it from its restart marker, which carries the
   resume command below; the tab's loop runs it in place of its launch command.
-- **A tab started by hand in PowerShell** gets that command written into
-  its shell's console input, which needs no focus.
+- **A tab started by hand in PowerShell** gets Reloaded's launcher, running
+  that command, written into its shell's console input, which needs no focus.
+  The tab runs Reloaded's loop from then on.
 
 The resume command names the conversation where it can. For Claude Code, which
   hands its session id to the commands it runs, that command ends in
@@ -293,12 +300,11 @@ refused before anything is ended.
 A Codex tab on the shared background server is refused: its commands run in
 the server, so nothing ties them to a tab.
 
-A Reloaded tab whose loop predates this (no `$rlNext=` in its command line)
-reads only that the marker exists and replays its launch command, so what
-comes back is whatever that command resumes — `--continue`, by default, the
-directory's latest conversation. Where that would bring back no conversation
-at all, the helper stops the replay and writes the resume command into the
-shell, as for a hand tab.
+A Reloaded tab whose loop dates from before 2026-10-01 is refused, before
+anything is ended: its loop reads a request meant for any tab in its
+directory and may replay its launch command instead of the resume command.
+Quit it, close the tab, and reopen it with `reloaded open <repo>`; the new tab
+restarts in place.
 
 The helper records what it did in `~/.reloaded/reloaded.log`. If a restart's
 helper could not do its part, or stopped without saying, the next `--self` in

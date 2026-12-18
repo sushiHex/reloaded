@@ -31,7 +31,7 @@ from typing import NamedTuple
 
 from . import agents, discover, tabs, win32
 from .capture import resolve_tab
-from .paths import norm, shell_stop
+from .paths import norm, shell_marker, shell_stop, write_atomic
 
 EXIT_TIMEOUT_SECONDS = 20.0
 EXIT_POLL_SECONDS = 0.5
@@ -368,10 +368,7 @@ def execute_down(
             (closed if emptied else left_open).append(plan.hwnd)
     finally:
         for stop in stops or ():
-            try:
-                stop.unlink(missing_ok=True)
-            except OSError:
-                pass
+            _remove_stop(stop)
     return {
         "exited": exited,
         "timed_out": timed_out,
@@ -381,15 +378,58 @@ def execute_down(
 
 
 def _write_stop(pid: int, stops: list) -> None:
-    """A stop file for the shell of session `pid` (paths.shell_stop), kept
-    in `stops` for removal. One for a shell running no reloaded loop is read
-    by nothing."""
+    """`down`'s stop for the shell of session `pid`, in the form the loop it
+    runs reads (discover.loop_version), kept in `stops` for removal.
+
+    - V2: the word `stop` in the shell's own marker (paths.shell_marker),
+      over any restart left armed there.
+    - V1: the `.stop` file (paths.shell_stop), which it reads before its
+      markers.
+    - HAND: the `.stop` file, and any request left in its marker is
+      withdrawn. A shell an earlier restart upgraded runs a loop its command
+      line does not show, of any generation since 2026-10-01, and those
+      before 2026-10-28 do not read `.stop` first, or at all: `stop` in their
+      marker would be run as a command. A v2 loop there is not stopped, and
+      its tab waits at its prompt for teardown to close it, as every tab did
+      before the stop existed - but a restart a timed-out `restart` left
+      armed would start it again under the teardown, which then closes the
+      tab with that session in it. Withdrawn, no loop there takes one.
+    - RETIRED: nothing; those loops read neither.
+
+    One for a shell running no reloaded loop is read by nothing."""
     try:
-        stop = shell_stop(discover._ps().Process(pid).ppid())
-        stop.write_text("stop", encoding="utf-8")
+        shell = discover.shell_of(pid)
+        if shell is None:
+            return
+        loop = discover.version_of(shell.command)
+        if loop == discover.V2:
+            stop = shell_marker(shell.pid)
+            write_atomic(stop, b"stop")
+        elif loop in (discover.V1, discover.HAND):
+            stop = shell_stop(shell.pid)
+            stop.write_text("stop", encoding="utf-8")
+            if loop == discover.HAND:
+                try:
+                    shell_marker(shell.pid).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        else:
+            return
     except Exception:
         return
     stops.append(stop)
+
+
+def _remove_stop(stop) -> None:
+    """Remove a stop `_write_stop` left, at the end of the teardown: a
+    holdout that quits later is the user's. A marker only while it still
+    says `stop` - one rewritten since is someone's restart."""
+    try:
+        if stop.suffix == ".marker" and stop.read_text(encoding="utf-8").strip() != "stop":
+            return
+        stop.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _exit_one(hwnd: int, t: Target, log, before_exit, stops) -> bool:

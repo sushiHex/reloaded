@@ -25,24 +25,23 @@ process rather than guessing from a directory or a tab title.
 Its tab then brings it back, and one detached helper covers both kinds of tab:
 
 - A reloaded tab runs its agent in a loop that relaunches on a fresh restart
-  marker. The marker is armed before the session ends, and the loop consumes
-  it the moment the agent exits.
+  marker - its shell's own (paths.shell_marker). The marker is armed before
+  the session ends, and the loop takes it the moment the agent exits.
 - A tab started by hand is a plain shell, which just drops to its prompt. The
   marker is still there, so the helper knows nothing took it, removes it, and
-  writes the resume command into that shell's console input buffer. Written,
-  not typed: it needs no focus and cannot land in any other window.
+  brings the session back into that shell (bring_back_into_shell): the
+  launcher, run by a line written into the shell's console input buffer.
+  Written, not typed: it needs no focus and cannot land in any other window.
+  The tab is upgraded to the loop by it, as `restart <repo>` upgrades one.
 
-Telling the two apart by what happened to the marker, rather than by reading
-the shell's command line, is also right for a hand tab that an earlier
-`restart <repo>` upgraded to the loop without its command line showing it.
+Telling the two apart by what happened to the marker (taken_by_loop), rather
+than by reading the shell's command line, is also right for a hand tab that
+an earlier restart upgraded to the loop without its command line showing it.
 
-A loop launched before markers carried a command reads only that one exists,
-and replays the command its tab was launched with - a bare `--resume` came
-back as Claude Code's picker. No file can steer it, but it keeps its tab when
-its agent dies on startup (it closes the tab only after 10s). So when that replay
-brings back no conversation at all, the helper ends it as soon as it appears,
-and the shell, left at its prompt, is brought back like a plain one. A replay
-that resumes one is not killed while it loads it.
+A loop launched before 2026-10-01 is refused (discover.RETIRED): it reads
+only its directory's marker, which every tab there shares, and the oldest
+replays how its tab was launched whatever the marker says. Reopening the tab
+replaces it.
 """
 from __future__ import annotations
 
@@ -57,11 +56,13 @@ import sys
 import time
 
 from . import agents as agents_mod
+from . import deploy as deploy_mod
 from . import discover as discover_mod
 from . import paths as paths_mod
+from . import pwsh
 from . import win32 as win32_mod
 from .deploy import RESTART_MARKER_TTL_SECONDS
-from .paths import log_path, restart_marker, shell_marker, stamped
+from .paths import log_path, shell_marker, stamped, write_atomic
 
 # The shells a resume command can be written into. The command is quoted for
 # PowerShell (agents.format_command), so nothing else would parse it.
@@ -95,12 +96,31 @@ EXIT_WAIT_SECONDS = float(RESTART_MARKER_TTL_SECONDS)
 # returns, so this is generous.
 LOOP_GRACE_SECONDS = 2.0
 
-# How long an old loop's replay gets to appear, and then to be gone once
-# ended. Together well inside the 10 s an old loop keeps its tab for an agent
-# that dies on startup.
-REPLAY_WAIT_SECONDS = 3.0
+# The same for a v1 loop, which reads a request and only then deletes it: a
+# delete here that lands between the two leaves the loop running a request
+# this side then brings back as well, typing into the session it started.
+# A v1 loop has the request well inside this unless its PowerShell stalls,
+# so only a v1 tab left at its prompt pays the wait.
+V1_GRACE_SECONDS = 10.0
+
+
+def grace_for(loop: str) -> float:
+    """How long a tab running `loop` (discover.loop_version) gets to take
+    its request before the caller concludes nothing will."""
+    return V1_GRACE_SECONDS if loop == discover_mod.V1 else LOOP_GRACE_SECONDS
 
 _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+
+def retired(cwd: str) -> list:
+    """What to say about a tab whose loop is discover.RETIRED, line by line."""
+    return [f"{cwd}'s tab runs a loop from before 2026-10-01, which reloaded no "
+            "longer drives:",
+            "    it reads a request meant for any tab in its directory, and may "
+            "replay how it was launched",
+            "    instead of what was asked. Quit it, close the tab and reopen it "
+            f"(`reloaded open {paths_mod.tab_title(cwd)}`);",
+            "    the new tab restarts in place. Nothing was restarted."]
 
 
 def relaunch(pid: int, cwd: str, kind: str, *, dry_run: bool = False,
@@ -118,16 +138,18 @@ def relaunch(pid: int, cwd: str, kind: str, *, dry_run: bool = False,
         say(f"Cannot read session {pid} or the shell it runs in: {exc}")
         return 1
 
-    # Its command line, read once: what launched the tab, and which marker
-    # its loop reads. Unreadable reads as a hand-started tab, as everywhere
-    # (discover.launcher_kind).
-    loop = found.command
+    # Its command line, read once: which loop the tab runs. Unreadable reads
+    # as a hand-started tab, as everywhere (discover.loop_version).
+    loop = discover_mod.version_of(found.command)
+    if loop == discover_mod.RETIRED:
+        for line in retired(cwd):
+            say(line)
+        return 1
     # Checked before anything is ended: a loop tab needs no shell of ours, but
-    # a plain one has to be something the resume command can be written into.
+    # a plain one has to be something the launcher can be written into.
     # Ending a session under, say, cmd.exe would leave it at a prompt that
     # cannot parse what the helper writes.
-    looping = discover_mod.launched_by(loop) == discover_mod.RELOADED
-    if not looping and found.name.lower() not in SHELLS:
+    if loop == discover_mod.HAND and found.name.lower() not in SHELLS:
         say(f"{cwd} runs directly under {found.name}, not a PowerShell "
             "prompt, so there is nothing to bring it back into.")
         say("    Quit it and start it again yourself.")
@@ -146,34 +168,18 @@ def relaunch(pid: int, cwd: str, kind: str, *, dry_run: bool = False,
             f"same tab as: {command}")
         return 0
 
-    # Addressed to this tab's shell where that shell can read it: a plain one
-    # (only the helper looks), or a loop launched since shells had markers of
-    # their own. The directory's marker is shared with every tab there, so a
-    # sibling exiting first would take this session's command. Only a loop
-    # older than that still needs the directory's, the one file it watches.
-    if not looping:
-        loop = ""
-    own = not looping or discover_mod.OWN_MARKER in loop
-    marker = shell_marker(shell.pid) if own else restart_marker(cwd)
-    # The command, not just a flag: a loop runs it in place of the one its tab
-    # was launched with (deploy.restart_loop), so a looping tab comes back to
-    # this conversation too. A loop older than that (no `$rlNext=`) reads only
-    # that the marker exists and replays its launch command - this session's
-    # own. When that brings back no conversation at all - the picker, or an
-    # empty one, what `agents.resuming` exists to fix - the helper stops it
-    # (see bring_back). One that resumes something is left to: it has a
-    # conversation loading. An unreadable loop is not judged stale: stopping
-    # a replay that was the right command would cost the session a restart.
-    replay = _launch_command(session)
-    # A replay that brings back nothing: Claude's bare `--resume` or no
-    # resume at all (what `resuming` rewrites), or, for a kind `resuming`
-    # leaves alone, any command that does not resume (Codex's plain `codex`).
-    stale = (bool(loop) and "$rlNext=" not in loop and bool(replay)
-             and (agents_mod.resuming(kind, replay) != replay
-                  or not agents_mod.resumes(kind, replay)))
-    marker.write_text(command, encoding="utf-8")
+    # Addressed to this tab's shell, whatever it runs: every loop reads its
+    # own marker (v1 before its directory's, v2 alone), and for a plain shell
+    # only the helper looks. No sibling in the directory can take it.
+    #
+    # The command, not just a flag: a loop runs it in place of the one its
+    # tab was launched with (deploy.restart_loop), so a looping tab comes back
+    # to this conversation too. Written whole: a loop that took a half-written
+    # one would run part of a command.
+    marker = shell_marker(shell.pid)
+    write_atomic(marker, command.encode("utf-8"))
     try:
-        _spawn_helper(session, shell, kind, command, marker, stale)
+        _spawn_helper(session, shell, kind, command, marker, cwd, loop)
     except Exception as exc:
         # Nothing has been touched, so nothing is lost. A marker left behind
         # would fire on the user's next deliberate quit instead.
@@ -329,18 +335,8 @@ class Unconfirmed(Exception):
     """A session id handed down that nothing confirms is this session's."""
 
 
-def _launch_command(session) -> str:
-    """The command `session` was started with, formatted as `_resume_command`
-    formats - what an old loop replays. "" when unreadable, which leaves the
-    loop to it, as before."""
-    try:
-        return agents_mod.format_command(session.cmdline())
-    except Exception:
-        return ""
-
-
 def _spawn_helper(session, shell, kind: str, command: str, marker,
-                  stale: bool = False) -> None:
+                  cwd: str, loop: str) -> None:
     """Start `bring_back` in a process that outlives the session.
 
     CREATE_BREAKAWAY_FROM_JOB, so that a job this process may be in cannot
@@ -377,7 +373,7 @@ def _spawn_helper(session, shell, kind: str, command: str, marker,
     Measured through a venv's redirector, which holds it for its child.
     """
     call = (session.pid, session.create_time(), shell.pid, shell.create_time(),
-            kind, command, str(marker), stale)
+            kind, command, str(marker), cwd, loop)
     record = _open_record(session)
     lease = None if record is None else msvcrt.get_osfhandle(record.fileno())
     call += ("" if record is None else record.name,)
@@ -533,22 +529,19 @@ def _end(session, created: float) -> None:
 
 def bring_back(session_pid: int, session_created: float, shell_pid: int,
                shell_created: float, kind: str, command: str,
-               marker: str, stale: bool = False, record: str = "") -> None:
+               marker: str, cwd: str, loop: str, record: str = "") -> None:
     """The helper: have the session quit, then see it back into its tab.
-
-    `stale`: the tab's loop is older than marker commands and will replay a
-    command that brings back no conversation.
 
     Runs detached, so it prints to the log rather than to anyone - and leaves
     how it ended in `record`, for the next `/relaunch` here (report_earlier).
     "ok" means it did its part: handed the session to its loop, or wrote the
-    command into its shell. Whether that command then starts is not something
-    it watches.
+    launcher into its shell. Whether that then starts is not something it
+    watches.
     """
     try:
         status, said = _bring_back(session_pid, session_created, shell_pid,
                                    shell_created, kind, command,
-                                   pathlib.Path(marker), stale)
+                                   pathlib.Path(marker), cwd, loop)
     except BaseException as exc:
         _settle(record, "failed", f"the helper stopped on an error: {exc!r}")
         raise
@@ -572,7 +565,7 @@ def _settle(record: str, status: str, said: str) -> None:
 
 
 def _bring_back(session_pid, session_created, shell_pid, shell_created, kind,
-                command, marker_path, stale):
+                command, marker_path, cwd, loop):
     """bring_back's work. Returns (status, what to say): "ok", "failed", or
     "cancelled" for a restart called off with its session left running."""
 
@@ -600,7 +593,7 @@ def _bring_back(session_pid, session_created, shell_pid, shell_created, kind,
         _note(f"pid {session_pid} did not quit in {QUIT_WAIT_SECONDS:.0f}s - "
               "ending it")
         # Fresh, so that the loop still takes it however long the wait was.
-        marker_path.write_text(command, encoding="utf-8")
+        write_atomic(marker_path, command.encode("utf-8"))
         try:
             _end(discover_mod._ps().Process(session_pid), session_created)
         except Exception as exc:
@@ -610,67 +603,145 @@ def _bring_back(session_pid, session_created, shell_pid, shell_created, kind,
             return "failed", (f"pid {session_pid} did not end - nothing "
                               "written to its tab")
 
-    # A loop takes the marker on the line after its agent returns.
-    _wait_until(lambda: not marker_path.exists(), LOOP_GRACE_SECONDS)
-    # The unlink is the decision, not the check before it: a loop that takes
-    # the marker in between must not also get a command typed at its agent.
-    try:
-        marker_path.unlink()
-    except FileNotFoundError:
-        if not stale:
-            return "ok", (f"pid {session_pid} ended; its tab's loop is "
-                          "bringing it back")
-        # Ended on startup, the replay leaves the loop at its prompt: no
-        # marker, so it breaks, and too young for it to close the tab.
-        if not _stop_replay(shell_pid, shell_created, kind):
-            return "failed", (f"pid {session_pid} ended; its tab's loop "
-                              "predates exact relaunch, and its replay could "
-                              "not be stopped in time")
-        _note(f"pid {session_pid} ended; stopped its tab's old loop replaying "
-              "how the tab was launched")
-    except OSError as exc:
-        # Still there, so nothing took it: bring the session back anyway. The
-        # marker expires on its own; the tab would not.
-        _note(f"could not remove the restart marker ({exc}); it expires in 2 min")
+    if taken_by_loop(marker_path, _note, grace_for(loop)):
+        return "ok", f"pid {session_pid} ended; its tab's loop is bringing it back"
 
     # Nobody took it, so this is a plain shell sitting at its prompt.
     if not _alive(shell_pid, shell_created):
         return "failed", (f"pid {session_pid} ended, but its shell (pid "
                           f"{shell_pid}) went with it - reopen it by hand")
     try:
-        type_into_console(shell_pid, command)
-    except OSError as exc:
-        return "failed", f"could not write to shell pid {shell_pid}: {exc}"
+        bring_back_into_shell(shell_pid, shell_created, cwd, kind, command)
+    except AlreadyBack as exc:
+        return "ok", f"pid {session_pid} ended; {exc}"
+    except (NotBroughtBack, OSError) as exc:
+        return "failed", f"pid {session_pid} ended, but {exc}"
     return "ok", f"pid {session_pid} ended; started `{command}` in its tab"
 
 
-def _stop_replay(shell_pid: int, shell_created: float, kind: str) -> bool:
-    """End the agent an old loop has just relaunched in `shell_pid`, and
-    whatever it started. Whether it is gone.
+def taken_by_loop(marker, say=print, grace: float = LOOP_GRACE_SECONDS) -> bool:
+    """Whether the tab's loop took `marker`, the request armed for a session
+    that has now ended - or nothing did, and the session has to be brought
+    back into its shell.
 
-    The shell's only agent child is the replay: the loop runs nothing else,
-    and the session it replaced is already gone.
+    A loop takes it on the line after its agent returns, so it is given
+    `grace` (grace_for). Then the unlink decides, not the check before it: a
+    v2 loop takes a request by renaming it, and a rename and a delete of one
+    name cannot both succeed - so either the loop has it, or it is removed
+    here and no loop will run it. (A v1 loop reads and then deletes, and can
+    still be between the two; bring_back_into_shell checks for an agent it
+    started before writing anything.)
+
+    One that will not delete is still there, so nothing took it. It expires
+    on its own; the tab would not, so the session is brought back anyway.
     """
-    ps = discover_mod._ps()
-    image = agents_mod.for_kind(kind).process
-    replay = None
+    _wait_until(lambda: not marker.exists(), grace)
+    try:
+        marker.unlink()
+    except FileNotFoundError:
+        return True
+    except OSError as exc:
+        say(f"could not remove the restart marker ({exc}); it expires in "
+            f"{RESTART_MARKER_TTL_SECONDS // 60} min")
+    return False
 
-    def appeared() -> bool:
-        nonlocal replay
-        if not _alive(shell_pid, shell_created):
-            return True  # nothing to wait for: the shell is gone
-        try:
-            replay = next((c for c in ps.Process(shell_pid).children()
-                           if c.name().lower() == image), None)
-        except Exception:
-            replay = None
-        return replay is not None
 
-    if not _wait_until(appeared, REPLAY_WAIT_SECONDS) or replay is None:
-        return False
-    created = replay.create_time()
-    _end(replay, created)
-    return _wait_until_gone(replay.pid, created, REPLAY_WAIT_SECONDS)
+class NotBroughtBack(Exception):
+    """Why a session could not be brought back into its shell."""
+
+
+class ShellGone(NotBroughtBack):
+    """The shell is gone - with its tab, as a closed tab takes its shell."""
+
+
+class AlreadyBack(Exception):
+    """The shell is already running an agent - its loop's, which took the
+    request after all - so nothing was written into it."""
+
+
+def run_script_line(path) -> str:
+    """The line that runs the launcher at `path` in a shell's prompt.
+
+    As a script block made from the file's text, not `& '<path>'`: a script
+    file is refused under the Restricted and AllSigned execution policies,
+    which leave a typed command alone, and `exit` in a script file leaves
+    only the script - `down`'s stop would leave the tab at its prompt rather
+    than closed. Measured, pwsh 7 and Windows PowerShell 5.1: from a script
+    block, `exit` ends the shell, and the loop's labels hold. The file is
+    written with a byte-order mark, which `ReadAllText` honours.
+    """
+    return f"& ([scriptblock]::Create([IO.File]::ReadAllText({pwsh.literal(str(path))})))"
+
+
+def bring_back_into_shell(shell_pid: int, shell_created: float, cwd: str, kind: str,
+                          command: str, *, size_bytes: int = 0, typist=None) -> None:
+    """Bring a session back into the hand-started shell it ran in, now at its
+    prompt: the one way, for `restart <repo>` and `/relaunch` alike.
+
+    The launcher (deploy.relaunch_script) running `command` is written to a
+    file of this shell's (paths.relaunch_script_path) and run by one short
+    line written into the shell's console input (run_script_line) - no
+    focus needed, and nowhere else it can land. The tab is upgraded to the
+    loop by it: from the next restart on it comes back by itself.
+
+    Written with a byte-order mark: Windows PowerShell 5.1 reads a file
+    without one in the ANSI code page, and everything non-ASCII in it - a
+    captured command's arguments, a marker path under a home directory with
+    an accent - came back mangled (measured).
+
+    Refused (NotBroughtBack) unless the shell is still the process it was -
+    pids are reused - and is PowerShell, which is what the launcher is. Not
+    written (AlreadyBack) into a shell already running an agent: its loop
+    took the request after all, and the line would land in that session.
+
+    `typist` writes the line; type_into_console by default. That detaches
+    the process calling it from its own console, which only a helper with
+    none worth keeping can afford: a command someone is reading passes
+    type_from_outside.
+    """
+    try:
+        table = win32_mod.process_table()
+    except Exception as exc:
+        raise NotBroughtBack(f"the process table could not be read ({exc})") from exc
+    entry = table.get(shell_pid)
+    if entry is None or not discover_mod.same_start(entry.created, shell_created):
+        raise ShellGone(f"its shell (pid {shell_pid}) is gone - reopen it by hand")
+    if entry.name.lower() not in SHELLS:
+        raise NotBroughtBack(f"its shell (pid {shell_pid}) is {entry.name}, not "
+                             "PowerShell - start it again by hand")
+    agents = {agent.process for agent in agents_mod.AGENTS.values()}
+    if any(p.ppid == shell_pid and p.name.lower() in agents for p in table.values()):
+        raise AlreadyBack("its tab's loop is bringing it back")
+    path = paths_mod.relaunch_script_path(shell_pid)
+    path.write_text(deploy_mod.relaunch_script(cwd, size_bytes, kind, command),
+                    encoding="utf-8-sig")
+    (typist or type_into_console)(shell_pid, run_script_line(path))
+
+
+def type_from_outside(shell_pid: int, text: str) -> None:
+    """type_into_console, from a short-lived windowless process of its own.
+
+    Attaching to the shell's console means freeing this process's first, and
+    nothing gives it back: `restart <repo>` doing it itself would print the
+    rest of its report to no console. The child has a windowless console of
+    its own to lose. Waited for, and an error it raised is raised here.
+    """
+    argv = [sys.executable, "-u", "-c", paths_mod.bootstrap(
+        paths_mod.package_dir(),
+        f"from reloaded.relaunch import type_into_console; "
+        f"type_into_console({shell_pid!r}, {text!r})")]
+    proc = subprocess.Popen(argv, creationflags=0x08000000,  # CREATE_NO_WINDOW
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE, close_fds=True)
+    try:
+        _out, err = proc.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=10)
+        raise OSError("writing into the shell's console did not finish") from None
+    if proc.returncode != 0:
+        lines = (err or b"").decode("utf-8", "replace").strip().splitlines()
+        raise OSError(lines[-1] if lines else f"exited {proc.returncode}")
 
 
 def _wait_until_outside(session_pid: int, seconds: float) -> bool:
