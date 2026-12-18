@@ -3,7 +3,7 @@
 This drives the real desktop. It is never run by the test suite: pytest
 collects `tests/` only. Run it from PowerShell, not Git Bash, which rewrites
 an argument like `/exit` into `C:/Program Files/Git/exit` before Python sees
-it; `keys` refuses one that arrives that way.
+it; `keys` refuses to run under it (MSYSTEM set).
 
     python tools/smoke.py setup --fake alpha:claude beta:codex a/twin:claude b/twin:codex
     python tools/smoke.py setup --real alpha:claude beta:codex   # real agents
@@ -50,11 +50,38 @@ def _digest(path: pathlib.Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
 
 
+CSC = pathlib.Path(os.environ.get("WINDIR", r"C:\Windows"),
+                   r"Microsoft.NET\Framework64\v4.0.30319\csc.exe")
+# Beside the fakes, which read it: fake_agent.cs names it too.
+QUIT_KEYS = "quit-keys.txt"
+
+
+def _strokes(key: str) -> list[str]:
+    """The keystrokes one of `agents.Agent.quit_keys` types, in the fake's
+    notation: a character each, `Enter`, or `Ctrl+<letter>`. Raises
+    ValueError on any other `{...}`, which the fake could never match."""
+    if key == "{Enter}":
+        return ["Enter"]
+    letter = key[len("{Ctrl}"):]
+    if key.startswith("{Ctrl}") and len(letter) == 1 and letter.isalpha():
+        return ["Ctrl+" + letter.upper()]
+    if "{" in key or "}" in key or "\t" in key:
+        raise ValueError(f"the fake agent cannot read the quit key {key!r}")
+    return list(key)
+
+
+def quit_keys() -> str:
+    """quit-keys.txt: each kind and the keystrokes its quit keys type, from
+    agents.AGENTS - so the fake quits on what teardown and `/relaunch` send,
+    not on a copy of it."""
+    return "".join(
+        "\t".join([kind] + [s for key in agent.quit_keys for s in _strokes(key)]) + "\n"
+        for kind, agent in agents.AGENTS.items())
+
+
 def _build_fakes() -> pathlib.Path:
     """tools/fake_agent.cs compiled as claude.exe and codex.exe, for a run
-    that must not start a real agent."""
-    csc = pathlib.Path(os.environ.get("WINDIR", r"C:\Windows"),
-                       r"Microsoft.NET\Framework64\v4.0.30319\csc.exe")
+    that must not start a real agent, with the quit keys they read."""
     if " " in str(FAKES):
         # The launcher splices the command into PowerShell unquoted.
         sys.exit(f"{FAKES} has a space in it; the fakes cannot be launched from there")
@@ -63,9 +90,10 @@ def _build_fakes() -> pathlib.Path:
     # One build, copied per kind: the fake reads its kind off its own image
     # name, so the copies differ only in that.
     first, *rest = (FAKES / agent.process for agent in agents.AGENTS.values())
-    subprocess.run([str(csc), "/nologo", f"/out:{first}", str(source)], check=True)
+    subprocess.run([str(CSC), "/nologo", f"/out:{first}", str(source)], check=True)
     for exe in rest:
         shutil.copy2(first, exe)
+    (FAKES / QUIT_KEYS).write_text(quit_keys(), encoding="utf-8")
     return FAKES
 
 
@@ -156,21 +184,26 @@ def screen(repo: str, lines: str = "25") -> None:
 
 
 def keys(repo: str, *presses: str) -> None:
-    """Send each press on its own, once the tab is proved selected and its
-    window in front - as teardown does, and for teardown's reasons."""
-    import uiautomation as auto
-
-    if any(":/" in p and "Git" in p for p in presses):
-        sys.exit(f"{presses}: Git Bash rewrote an argument into a path; run from PowerShell")
+    """Send each press on its own, through teardown's own path and for its
+    reasons: tabs.select_tab proves the tab selected and its window in front,
+    and both are asked again before every key, so a press is never typed
+    into whatever took focus in the pause before it."""
+    if os.environ.get("MSYSTEM"):
+        # Set by Git Bash (and MSYS2) for everything it starts, wherever it
+        # is installed: under it an argument like `/exit` has already been
+        # rewritten into a path before Python sees it.
+        sys.exit(f"run this from PowerShell: under Git Bash (MSYSTEM="
+                 f"{os.environ['MSYSTEM']}) `/exit` arrives as a path")
     hwnd, item = _tab(repo)
-    win32.set_foreground(hwnd)
-    if not (tabs.select_tab(hwnd, item) and tabs.tab_is_selected(item)
-            and win32.is_foreground(hwnd)):
+    if not tabs.select_tab(hwnd, item):
         sys.exit("could not bring the tab to the front; nothing sent")
-    for press in presses:
-        time.sleep(tabs.MENU_SETTLE_SECONDS)
-        auto.SendKeys(press, interval=0.02)
-    print("sent", list(presses))
+    sent = tabs.send_quit_keystrokes(
+        presses, dismiss_overlay=False,
+        still_needed=lambda: tabs.tab_is_selected(item) and win32.is_foreground(hwnd))
+    print("sent", list(presses[:sent]))
+    if sent < len(presses):
+        sys.exit(f"the tab lost selection or focus; {len(presses) - sent} "
+                 "key(s) not sent")
 
 
 def end() -> None:
