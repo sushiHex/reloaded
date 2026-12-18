@@ -34,7 +34,6 @@ def desktop(monkeypatch, teardown_desktop):
                         lambda item: desk.closed_tabs.append(item) or True)
 
     # The session ends the moment it is asked to. No polling, no waiting.
-    monkeypatch.setattr(teardown_mod.time, "sleep", lambda s: None)
     return desk
 
 
@@ -68,7 +67,6 @@ def test_a_session_that_never_exited_keeps_its_tab(desktop, monkeypatch):
     """Closing the tab of a session that is still running kills it. That is
     the one thing a graceful teardown must never do."""
     monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: True)
-    monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.0)
 
     teardown_mod.execute_down([_plan(total_tabs=2)], log=lambda *a: None)
 

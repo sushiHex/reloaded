@@ -19,12 +19,12 @@ import pytest
 
 import frozen_v1_loop
 from conftest import target
+from fakes import install_processes
 import reloaded.__main__ as main_mod
 import reloaded.discover as discover_mod
+import reloaded.paths as paths_mod
 import reloaded.teardown as teardown_mod
-import reloaded.win32 as win32_mod
 from reloaded.deploy import RESTART_MARKER_TTL_SECONDS, launcher_command
-from reloaded.win32 import Proc
 
 CWD = r"C:\repos\shared"
 
@@ -47,22 +47,11 @@ HAND = [r"C:\Program Files\PowerShell\7\pwsh.exe"]
 
 def _table(monkeypatch, shell_cmdline=None, unreadable=False, name="pwsh.exe"):
     """Session 20 under shell 10."""
-    def cmdline():
-        if unreadable:
-            raise PermissionError("denied")
-        return list(shell_cmdline() if callable(shell_cmdline) else shell_cmdline)
-
-    shell = types.SimpleNamespace(pid=10, cmdline=cmdline, create_time=lambda: 1.0)
-
-    def process(pid):
-        if pid != 10:
-            raise LookupError(pid)
-        return shell
-
-    monkeypatch.setattr(discover_mod, "_ps",
-                        lambda: types.SimpleNamespace(Process=process))
-    monkeypatch.setattr(win32_mod, "process_table", lambda: {
-        20: Proc(10, "claude.exe", 2.0), 10: Proc(0, name, 1.0)})
+    machine = install_processes(monkeypatch)
+    machine.add(10, name, created=1.0,
+                argv=shell_cmdline() if callable(shell_cmdline) else shell_cmdline,
+                fail={"cmdline": PermissionError("denied")} if unreadable else None)
+    machine.add(20, "claude.exe", ppid=10, created=2.0)
 
 
 def _snapshot(monkeypatch):
@@ -89,14 +78,12 @@ def test_the_snapshot_reads_the_shell_and_its_loop_while_the_session_lives(
 
 
 @pytest.mark.parametrize("cmdline", [V2_LOOP, V1_LOOP, HAND])
-def test_every_request_goes_to_the_shell_s_own_marker(monkeypatch, tmp_path, cmdline):
+def test_every_request_goes_to_the_shell_s_own_marker(monkeypatch, cmdline):
     """v1 reads it before its directory's, v2 alone; for a hand shell only
     `restart` looks, and a loop an earlier restart put there takes it."""
     _table(monkeypatch, cmdline)
-    monkeypatch.setattr(main_mod, "shell_marker",
-                        lambda pid: tmp_path / f"shell-{pid}.marker")
 
-    assert _snapshot(monkeypatch).marker == tmp_path / "shell-10.marker"
+    assert _snapshot(monkeypatch).marker == paths_mod.shell_marker(10)
 
 
 def test_a_loop_from_before_october_is_refused_before_anything_quits(monkeypatch):
@@ -137,7 +124,7 @@ def test_a_marker_rearmed_after_the_listing_is_not_swept(monkeypatch, tmp_path):
     """The sweep listed a stale marker, a restart running alongside re-armed
     that path, and the sweep then deleted the fresh one: the tab exited, found
     nothing, and closed instead of relaunching."""
-    marker = tmp_path / "shell-10.marker"
+    marker = tmp_path / paths_mod.shell_marker(10).name
     marker.write_text("restart", encoding="utf-8")
     old = time.time() - RESTART_MARKER_TTL_SECONDS - 60
     os.utime(marker, (old, old))

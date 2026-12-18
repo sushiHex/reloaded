@@ -178,8 +178,6 @@ def test_the_number_closed_is_reported():
 def test_execute_down_closes_a_tab_the_shell_left_behind(monkeypatch, teardown_desktop):
     """Without this the primitive has no production caller, and a
     hand-launched session leaves a dead prompt in the strip after `down`."""
-    monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.2)
-    monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
     teardown_desktop()
 
     button = _Button()
@@ -193,9 +191,6 @@ def test_execute_down_leaves_the_tab_of_a_session_that_would_not_exit(
         monkeypatch, teardown_desktop):
     """It is still running behind that tab."""
 
-    monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.05)
-    monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(teardown_mod, "EXIT_RETRY_AFTER_SECONDS", 999)
     teardown_desktop()
     monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: True)
 

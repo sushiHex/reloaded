@@ -8,8 +8,6 @@ reported as a restart all the same.
 """
 from __future__ import annotations
 
-import types
-
 import pytest
 
 import reloaded.__main__ as main_mod
@@ -20,14 +18,10 @@ OLD = 111
 
 
 @pytest.fixture
-def polls(monkeypatch):
+def polls(monkeypatch, fake_clock):
     """`live_sessions` answers from a script, one entry per poll, the last
-    repeating; each poll's sleep advances a fake clock. Returns the script."""
+    repeating; each poll's sleep advances the fake clock. Returns the script."""
     script: list = []
-    clock = {"now": 1000.0}
-    monkeypatch.setattr(main_mod, "time", types.SimpleNamespace(
-        time=lambda: clock["now"],
-        sleep=lambda s: clock.__setitem__("now", clock["now"] + s)))
 
     def live():
         pid = script.pop(0) if len(script) > 1 else script[0]

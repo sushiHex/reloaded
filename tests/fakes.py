@@ -1,0 +1,412 @@
+"""The fakes behind conftest's `fake_clock`, `fake_processes` and
+`fake_desktop` fixtures.
+
+Each stands in at a boundary production code cannot rename its way past -
+the `time` module, psutil plus the kernel's process list, and the
+`uiautomation` module plus the four win32 wrappers that change a window - so
+the code under test runs for real down to that line. A test that stubbed
+`tabs.send_quit_keystrokes` by name proved nothing about the sender, and a
+rename once left such stubs pointing at a dead name while the real sender
+typed into live sessions (conftest's blast door).
+"""
+from __future__ import annotations
+
+import time
+import types
+
+import psutil
+
+import reloaded.win32 as win32_mod
+
+
+# ── time ─────────────────────────────────────────────────────────────────
+
+
+class FakeClock:
+    """Virtual time: it passes only when something sleeps.
+
+    `time.time()` starts at the real clock, so a file the test writes is as
+    old as it would be; `time.monotonic()` starts at 0. A wait loop with a
+    20 s timeout and a 0.5 s poll runs its 40 polls at once, and the test
+    keeps the production constants instead of shrinking each one.
+
+    A loop that reads the clock without ever sleeping would spin forever on
+    a clock that never moves, so a run of reads with no sleep fails loudly.
+    """
+
+    BUSY_READS = 100_000
+
+    def __init__(self, epoch: float):
+        self.epoch = epoch
+        self.now = 0.0
+        self.sleeps: list[float] = []
+        self._hooks: list = []
+        self._reads = 0
+
+    def _read(self) -> None:
+        self._reads += 1
+        if self._reads > self.BUSY_READS:
+            raise AssertionError(
+                f"the clock was read {self.BUSY_READS} times with no sleep "
+                "between: a wait loop that never sleeps never sees fake_clock "
+                "move")
+
+    def monotonic(self) -> float:
+        self._read()
+        return self.now
+
+    def time(self) -> float:
+        self._read()
+        return self.epoch + self.now
+
+    def sleep(self, seconds: float) -> None:
+        self._reads = 0
+        self.sleeps.append(seconds)
+        self.now += max(0.0, float(seconds))
+        for hook in list(self._hooks):
+            hook(self)
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+    def on_sleep(self, hook) -> None:
+        """Call `hook(clock)` after every sleep: something the test's world
+        does while the code under test waits."""
+        self._hooks.append(hook)
+
+
+# ── processes ────────────────────────────────────────────────────────────
+
+
+class FakeProcess:
+    """One process, readable the way psutil.Process reads one.
+
+    `fail` maps a method name to the exception that method raises - a
+    `cmdline` that is access-denied, a `cwd` that cannot be read. Assigning a
+    method on the instance (`proc.cmdline = lambda: ...`) overrides it, as
+    it would on any object.
+    """
+
+    def __init__(self, machine: "FakeProcesses", pid: int, image: str, ppid: int,
+                 created: float, argv, cwd, files, fail):
+        self._machine = machine
+        self.pid = pid
+        self.image = image
+        self.ppid = ppid
+        self.created = created
+        self.argv = list(argv if argv is not None else [image])
+        self.cwd_path = cwd
+        self.files = list(files)
+        self.fail = dict(fail or {})
+        self.ended = False
+
+    def _raise_if(self, what: str) -> None:
+        if what in self.fail:
+            raise self.fail[what]
+
+    def name(self):
+        self._raise_if("name")
+        return self.image
+
+    def cmdline(self):
+        self._raise_if("cmdline")
+        return list(self.argv)
+
+    def cwd(self):
+        self._raise_if("cwd")
+        if self.cwd_path is None:
+            raise psutil.AccessDenied(self.pid)
+        return self.cwd_path
+
+    def create_time(self):
+        self._raise_if("create_time")
+        return self.created
+
+    def open_files(self):
+        self._raise_if("open_files")
+        return [types.SimpleNamespace(path=p) for p in self.files]
+
+    def parent(self):
+        return self._machine.procs.get(self.ppid)
+
+    def parents(self):
+        line, seen, proc = [], {self.pid}, self.parent()
+        while proc is not None and proc.pid not in seen:
+            line.append(proc)
+            seen.add(proc.pid)
+            proc = proc.parent()
+        return line
+
+    def children(self, recursive: bool = False):
+        self._raise_if("children")
+        found, frontier = [], [self.pid]
+        while frontier:
+            pid = frontier.pop(0)
+            for p in self._machine.procs.values():
+                if p.ppid == pid and p.pid != pid and p not in found:
+                    found.append(p)
+                    if recursive:
+                        frontier.append(p.pid)
+        return found
+
+    def terminate(self):
+        self.ended = True
+        self._machine.ended.append(self.pid)
+
+    kill = terminate
+
+    def __repr__(self):
+        return f"FakeProcess({self.pid}, {self.image!r}, ppid={self.ppid})"
+
+
+class FakeProcesses:
+    """One machine's processes, behind both readers production uses:
+    `win32.process_table()` and psutil (through `discover._ps()`), so the two
+    always agree - the start time a table holds is the one psutil reports.
+
+    `table()` and `psutil` read `procs` at the moment they are asked, so a
+    process added or ended mid-test is seen from then on. A pid not in
+    `procs` raises psutil's own NoSuchProcess.
+    """
+
+    def __init__(self):
+        self.procs: dict[int, FakeProcess] = {}
+        self.ended: list[int] = []
+        machine = self
+
+        def _process(pid):
+            try:
+                return machine.procs[pid]
+            except KeyError:
+                raise psutil.NoSuchProcess(pid) from None
+
+        self.psutil = types.SimpleNamespace(
+            Process=_process, NoSuchProcess=psutil.NoSuchProcess,
+            AccessDenied=psutil.AccessDenied, Error=psutil.Error,
+            pid_exists=lambda pid: pid in machine.procs)
+
+    def add(self, pid: int, image: str = "claude.exe", *, ppid: int = 0,
+            created: float | None = None, argv=None, cwd=None, files=(),
+            fail=None) -> FakeProcess:
+        """A process. `created` defaults to its pid, so a parent added with
+        a lower pid is older than its child, as a real parent is."""
+        proc = FakeProcess(self, pid, image, ppid,
+                           float(pid) if created is None else float(created),
+                           argv, cwd, files, fail)
+        self.procs[pid] = proc
+        return proc
+
+    def end(self, pid: int) -> None:
+        """The process exits."""
+        self.procs.pop(pid, None)
+
+    def table(self) -> dict:
+        return {p.pid: win32_mod.Proc(p.ppid, p.image, p.created)
+                for p in self.procs.values()}
+
+
+def install_processes(monkeypatch) -> FakeProcesses:
+    """A FakeProcesses behind `win32.process_table` and `discover._ps`: what
+    conftest's `fake_processes` fixture does, for a helper that is handed
+    only a monkeypatch."""
+    import reloaded.discover as discover_mod
+
+    machine = FakeProcesses()
+    monkeypatch.setattr(win32_mod, "process_table", machine.table)
+    monkeypatch.setattr(discover_mod, "_ps", lambda: machine.psutil)
+    return machine
+
+
+# ── the desktop ──────────────────────────────────────────────────────────
+
+
+class _Pattern:
+    def __init__(self, tab: "FakeTab"):
+        self._tab = tab
+
+    @property
+    def IsSelected(self) -> bool:
+        return self._tab.selected
+
+    def Select(self) -> None:
+        if self._tab.selectable:
+            self._tab.desk.selected[self._tab.hwnd] = self._tab
+
+
+class _Button:
+    ControlTypeName = "ButtonControl"
+
+    def __init__(self, tab: "FakeTab", name: str):
+        self._tab = tab
+        self.Name = name
+
+    def GetInvokePattern(self):
+        tab = self._tab
+        return types.SimpleNamespace(Invoke=lambda: tab.desk._close_tab(tab))
+
+
+class _Absent:
+    def Exists(self, maxSearchSeconds=0):
+        return False
+
+
+class FakeTab:
+    """A Windows Terminal tab as UI Automation shows it: a TabItemControl
+    with a name, a selection pattern and a Close Tab button."""
+
+    def __init__(self, desk: "FakeDesktop", hwnd: int, title: str):
+        self.desk = desk
+        self.hwnd = hwnd
+        self.Name = title
+        self.selectable = True
+        self.closed = False
+
+    @property
+    def selected(self) -> bool:
+        return self.desk.selected.get(self.hwnd) is self
+
+    def GetSelectionItemPattern(self):
+        if self.closed:
+            raise RuntimeError("element not available")
+        return _Pattern(self)
+
+    def GetChildren(self):
+        if self.closed:
+            raise RuntimeError("element not available")
+        return [_Button(self, "Close Tab")]
+
+    def Control(self, **kw):
+        return _Absent()
+
+    def __repr__(self):
+        return f"FakeTab(0x{self.hwnd:X}, {self.Name!r})"
+
+
+class _Strip:
+    def __init__(self, desk, hwnd):
+        self._desk, self._hwnd = desk, hwnd
+
+    def Exists(self, maxSearchSeconds=0):
+        return self._hwnd in self._desk.windows
+
+    def GetChildren(self):
+        return list(self._desk.windows.get(self._hwnd, []))
+
+
+class _Root:
+    def __init__(self, desk, hwnd):
+        self._desk, self._hwnd = desk, hwnd
+
+    def Control(self, searchDepth=0, AutomationId=None, **kw):
+        return _Strip(self._desk, self._hwnd) if AutomationId == "TabListView" else _Absent()
+
+
+class _Initializer:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class FakeDesktop:
+    """Windows Terminal windows and their tabs, behind a fake `uiautomation`
+    module and the win32 wrappers that act on a window.
+
+    Records every effect: `typed` - (hwnd, tab title, key) for each SendKeys,
+    aimed at the focused window's selected tab, as SendKeys is; `focused` -
+    each window brought to the foreground; `closed_tabs` and
+    `closed_windows`. `on_key(hook)` lets the test's world react to a key, as
+    a session that quits on its Enter does.
+    """
+
+    def __init__(self):
+        self.windows: dict[int, list[FakeTab]] = {}
+        self.selected: dict[int, FakeTab] = {}
+        self.foreground: int | None = None
+        self.unfocusable: set[int] = set()
+        self.refuse_close: set[int] = set()
+        # Windows Terminal closes a window with its last tab. Off unless a
+        # test is about that, so a window outlives its tabs and a test can
+        # see `close_window` asked to close it.
+        self.closes_when_empty = False
+        self.typed: list[tuple] = []
+        self.focused: list[int] = []
+        self.closed_tabs: list[FakeTab] = []
+        self.closed_windows: list[int] = []
+        self._key_hooks: list = []
+        desk = self
+        self.uiautomation = types.SimpleNamespace(
+            SendKeys=self._send_keys,
+            ControlFromHandle=lambda hwnd: _Root(desk, hwnd),
+            UIAutomationInitializerInThread=_Initializer,
+        )
+
+    def window(self, hwnd: int, *titles: str) -> list[FakeTab]:
+        """A window holding a tab per title, the first selected."""
+        tabs = [FakeTab(self, hwnd, t) for t in titles]
+        self.windows[hwnd] = tabs
+        if tabs:
+            self.selected[hwnd] = tabs[0]
+        return tabs
+
+    def keys(self, tab: FakeTab | None = None) -> list[str]:
+        """The keys typed, into `tab` if given."""
+        return [k for hwnd, title, k in self.typed
+                if tab is None or (hwnd == tab.hwnd and title == tab.Name)]
+
+    def on_key(self, hook) -> None:
+        """Call `hook(tab, key)` after each key lands; `tab` is None when no
+        Terminal window had focus."""
+        self._key_hooks.append(hook)
+
+    def _send_keys(self, key, *a, **kw):
+        hwnd = self.foreground
+        tab = self.selected.get(hwnd) if hwnd in self.windows else None
+        self.typed.append((hwnd, tab.Name if tab else None, key))
+        for hook in list(self._key_hooks):
+            hook(tab, key)
+
+    def _close_tab(self, tab: FakeTab) -> None:
+        tabs = self.windows.get(tab.hwnd, [])
+        if tab in tabs:
+            tabs.remove(tab)
+        tab.closed = True
+        self.closed_tabs.append(tab)
+        if self.selected.get(tab.hwnd) is tab:
+            if tabs:
+                self.selected[tab.hwnd] = tabs[0]
+            else:
+                del self.selected[tab.hwnd]
+        if not tabs and self.closes_when_empty and tab.hwnd in self.windows:
+            del self.windows[tab.hwnd]
+            if self.foreground == tab.hwnd:
+                self.foreground = None
+
+    # win32's wrappers, as the desktop answers them
+
+    def set_foreground(self, hwnd: int) -> bool:
+        if hwnd not in self.windows or hwnd in self.unfocusable:
+            return False
+        self.foreground = hwnd
+        self.focused.append(hwnd)
+        return True
+
+    def is_foreground(self, hwnd: int) -> bool:
+        return hwnd == self.foreground
+
+    def is_wt_window(self, hwnd: int) -> bool:
+        return hwnd in self.windows
+
+    def list_wt_windows(self) -> list[int]:
+        return list(self.windows)
+
+    def close_window(self, hwnd: int) -> bool:
+        if hwnd not in self.windows or hwnd in self.refuse_close:
+            return False
+        del self.windows[hwnd]
+        self.selected.pop(hwnd, None)
+        if self.foreground == hwnd:
+            self.foreground = None
+        self.closed_windows.append(hwnd)
+        return True

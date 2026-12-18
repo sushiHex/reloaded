@@ -131,8 +131,6 @@ def test_an_unknown_repo_selects_nothing(monkeypatch):
 def _exit_cleanly(monkeypatch, teardown_desktop):
     """Every tab reports its pid gone on the first poll. Returns the windows
     closed."""
-    monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.2)
-    monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
     return teardown_desktop().closed
 
 

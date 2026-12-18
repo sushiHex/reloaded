@@ -30,7 +30,7 @@ SAFE = "codex resume --last"
 
 
 @pytest.fixture
-def world(monkeypatch, tmp_path):
+def world(monkeypatch, tmp_path, fake_clock):
     w = {"alive": {111}, "typed": [], "launched": [], "asked_dead": []}
 
     monkeypatch.setattr(main_mod, "restart_marker_dir", lambda: tmp_path)
@@ -42,10 +42,6 @@ def world(monkeypatch, tmp_path):
                         lambda: census_of(main_mod.discover_mod.live_sessions(), "codex"))
     monkeypatch.setattr(main_mod.discover_mod, "shell_of",
                         lambda pid: Shell(10, "pwsh.exe", 1.0, "pwsh"))
-    monkeypatch.setattr(main_mod.relaunch_mod, "LOOP_GRACE_SECONDS", 0)
-    monkeypatch.setattr(main_mod, "RELAUNCH_WAIT_SECONDS", 0.2, raising=False)
-    monkeypatch.setattr(main_mod, "RELAUNCH_SETTLE_SECONDS", 0)
-    monkeypatch.setattr(main_mod, "RELAUNCH_POLL_SECONDS", 0.01, raising=False)
     monkeypatch.setattr(main_mod, "_live_tab_count", lambda hwnd: 2)
 
     def session_launch(pid):

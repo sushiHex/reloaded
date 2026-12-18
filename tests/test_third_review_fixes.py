@@ -64,8 +64,6 @@ def test_a_bare_restart_quits_each_session_by_the_kind_its_census_found(
     # `execute_down` itself would assert that a particular argument was
     # passed, which is a claim about plumbing. What matters is which
     # keystrokes reach the tab.
-    monkeypatch.setattr(main_mod.teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.2)
-    monkeypatch.setattr(main_mod.teardown_mod, "EXIT_POLL_SECONDS", 0.01)
     desk = teardown_desktop()
 
     main_mod.cmd_restart(cli_args())
@@ -76,22 +74,13 @@ def test_a_bare_restart_quits_each_session_by_the_kind_its_census_found(
 # ── an executable name reads the same in either case ─────────────────────
 
 
-def test_an_uppercase_command_still_names_its_agent(monkeypatch):
+def test_an_uppercase_command_still_names_its_agent(fake_processes):
     """Windows paths are case-insensitive, so argv[0] arrives in whatever case
     the launcher used. A case-sensitive miss does not give a wrong answer - it
     gives none, and the relaunch then comes from a default instead of from
     what was running."""
-    class _Proc:
-        def name(self):
-            raise OSError("denied")
-
-        def cmdline(self):
-            return [r"C:\x\CODEX.EXE", "resume"]
-
-    class _Fake:
-        Process = staticmethod(lambda pid: _Proc())
-
-    monkeypatch.setattr(discover_mod, "_ps", lambda: _Fake)
+    fake_processes.add(7, "CODEX.EXE", argv=[r"C:\x\CODEX.EXE", "resume"],
+                       fail={"name": OSError("denied")})
 
     assert discover_mod.session_launch(7)[0] == "codex"
 

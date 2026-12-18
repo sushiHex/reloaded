@@ -27,7 +27,7 @@ V2 = "pwsh -NoExit -Command $rlV=2; $rlStart=Get-Date"
 
 
 @pytest.fixture
-def world(monkeypatch, tmp_path):
+def world(monkeypatch, tmp_path, fake_clock):
     w = {
         "pids": {norm(CWD_H): 111, norm(CWD_R): 222},
         "shells": {111: Shell(1111, "pwsh.exe", 1.0, HAND),
@@ -45,10 +45,6 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(main_mod.discover_mod, "census",
                         lambda: census_of(main_mod.discover_mod.live_sessions()))
     monkeypatch.setattr(main_mod.discover_mod, "shell_of", lambda pid: w["shells"].get(pid))
-    monkeypatch.setattr(main_mod.relaunch_mod, "LOOP_GRACE_SECONDS", 0)
-    monkeypatch.setattr(main_mod, "RELAUNCH_WAIT_SECONDS", 0.2, raising=False)
-    monkeypatch.setattr(main_mod, "RELAUNCH_SETTLE_SECONDS", 0)
-    monkeypatch.setattr(main_mod, "RELAUNCH_POLL_SECONDS", 0.01, raising=False)
     monkeypatch.setattr(main_mod, "_live_tab_count", lambda hwnd: w["tabs"])
     monkeypatch.setattr(main_mod, "_launch_single_tab",
                         lambda s: w["launched"].append(s.cwd))

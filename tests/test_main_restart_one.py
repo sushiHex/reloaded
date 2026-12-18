@@ -27,7 +27,7 @@ def _marker(session_pid):
 
 
 @pytest.fixture
-def world(monkeypatch, tmp_path):
+def world(monkeypatch, tmp_path, fake_clock):
     """A tiny model of the machine: which sessions are live, under which pid,
     and what each moving part did."""
     w = {
@@ -66,12 +66,8 @@ def world(monkeypatch, tmp_path):
     # A shell this file's fake machine does not have: anything that would be
     # written into one finds it gone, as a shell that closed with its tab is.
     monkeypatch.setattr(main_mod.relaunch_mod.win32_mod, "process_table", lambda: {})
-    monkeypatch.setattr(main_mod.relaunch_mod, "LOOP_GRACE_SECONDS", 0)
     monkeypatch.setattr(main_mod.layout_mod, "save",
                         lambda lo, path: w.__setitem__("saved_layout", True))
-    monkeypatch.setattr(main_mod, "RELAUNCH_WAIT_SECONDS", 0.2, raising=False)
-    monkeypatch.setattr(main_mod, "RELAUNCH_SETTLE_SECONDS", 0)
-    monkeypatch.setattr(main_mod, "RELAUNCH_POLL_SECONDS", 0.01, raising=False)
 
     def plan_down(repos_root, **kw):
         w["plan_kwargs"] = kw
