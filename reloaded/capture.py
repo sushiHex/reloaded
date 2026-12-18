@@ -294,21 +294,24 @@ def capture_live(
     *,
     live: dict[str, int] | None = None,
     title_map: dict[str, str] | None = None,
+    sessions: list | None = None,
 ) -> Layout:
     """Snapshot the current arrangement. Raises if the UIA scan fails.
 
-    ``live``/``title_map`` let a caller that already computed them (restart
-    reuses the same snapshot for both the capture and the teardown plan
-    right after it) pass them straight through instead of paying for the
-    psutil scan and the transcript-corpus walk a second time.
+    ``live``/``title_map``/``sessions`` let a caller that already computed
+    them (restart reuses the same snapshot for both the capture and the
+    teardown plan right after it) pass them straight through instead of
+    paying for the process walk and the transcript-corpus walk a second time.
+    ``live`` is a view of ``sessions`` (discover.Census.of), so a caller
+    passes both from one walk.
     """
     monitors = win32.list_monitors()
+    # Every session, each placed in its window - not one per directory.
+    found = discover.sessions() if sessions is None else sessions
     if live is None:
-        live = discover.live_sessions()
+        live = discover.Census.of(found).live()
     if title_map is None:
         title_map = discover.title_to_cwd(discover.transcript_index())
-    # Every session, each placed in its window - not one per directory.
-    found = discover.sessions()
 
     windows_data: list[dict] = []
     for hwnd in win32.list_wt_windows():

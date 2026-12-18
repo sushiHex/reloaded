@@ -534,8 +534,23 @@ class Census(NamedTuple):
     quit, or success for one that did not. teardown.plan_down warns when it
     sees the matching symptom - two tabs resolving to one cwd - rather than
     leaving the ambiguity silent.
+
+    `started` is each pid's start time as the walk saw it, so that a pid can
+    later be checked to still be that session (same_process).
     """
     found: dict[str, list[tuple[int, str]]]
+    started: dict = {}
+
+    @classmethod
+    def of(cls, sessions) -> "Census":
+        """The census of sessions already found - `sessions()`, which a
+        capture reads anyway - rather than a walk of its own."""
+        found: dict[str, list[tuple[int, str]]] = {}
+        started = {}
+        for s in sessions:
+            found.setdefault(norm(s.cwd), []).append((s.pid, s.kind))
+            started[s.pid] = s.started
+        return cls(found, started)
 
     def live(self) -> dict[str, int]:
         return {cwd: s[-1][0] for cwd, s in self.found.items()}
@@ -552,10 +567,9 @@ def census() -> Census:
     """The walk under every directory-keyed answer below."""
     from . import win32
 
-    found: dict[str, list[tuple[int, str]]] = {}
-    for pid, kind, cwd in _agent_processes(win32.process_table()):
-        found.setdefault(norm(cwd), []).append((pid, kind))
-    return Census(found)
+    table = win32.process_table()
+    return Census.of(Session(pid, cwd, kind, table[pid].created, None)
+                     for pid, kind, cwd in _agent_processes(table))
 
 
 def sweep() -> tuple[dict[str, int], dict[str, list[str]]]:

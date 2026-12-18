@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import cli_args, one_window_layout, stub_capture_world
+from conftest import cli_args, one_window_layout, sessions_at, stub_capture_world
 import reloaded.__main__ as main_mod
 from reloaded.paths import norm
 
@@ -165,8 +165,8 @@ def wired(monkeypatch, tmp_path):
 def test_a_window_that_read_as_empty_stops_the_restart(wired, monkeypatch, capsys):
     """`beta` is still running, so the capture that missed it failed to read
     it. Restarting would exit it and never bring it back."""
-    monkeypatch.setattr(main_mod.discover_mod, "live_sessions",
-                        lambda: {norm(r"C:\repos\app"): 1, norm(r"C:\repos\beta"): 2})
+    monkeypatch.setattr(main_mod.discover_mod, "sessions", lambda: sessions_at(
+        {norm(r"C:\repos\app"): 1, norm(r"C:\repos\beta"): 2}))
 
     assert main_mod.cmd_restart(cli_args()) == 1
 
@@ -182,8 +182,8 @@ def test_a_session_closed_on_purpose_does_not_stop_the_restart(wired, monkeypatc
     scan missed it — it is not running. Refusing here would mean a restart
     fails for good the first time anybody closes a tab.
     """
-    monkeypatch.setattr(main_mod.discover_mod, "live_sessions",
-                        lambda: {norm(r"C:\repos\app"): 1})
+    monkeypatch.setattr(main_mod.discover_mod, "sessions",
+                        lambda: sessions_at({norm(r"C:\repos\app"): 1}))
 
     assert main_mod.cmd_restart(cli_args()) == 0
 

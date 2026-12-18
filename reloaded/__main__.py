@@ -220,19 +220,25 @@ def _save_capture(lo, path, args, writer: str = "capture") -> None:
 
 def _capture_layout(args):
     """Load the previous layout (if any) and capture the current live
-    arrangement. Returns (Layout, path, live, title_map) - the last two are
+    arrangement. Returns (Layout, path, census, title_map) - the last two are
     the raw discovery snapshot capture_live used, so a caller doing more
-    work against the same live state (restart's teardown plan) can reuse it
-    instead of re-scanning. Raises UIAUnavailable; callers report it via
-    _report_uia_unavailable.
+    work against the same live state (the shrinkage guard, restart's teardown
+    plan) can reuse it instead of re-scanning. Raises UIAUnavailable; callers
+    report it via _report_uia_unavailable.
+
+    One process walk per capture: `sessions()`, which placing the tabs needs
+    anyway, and the census is its view. The capture, the guard and the
+    teardown plan each walked the machine before.
     """
     path = layout_path(args.layout)
     # Load the existing layout first so pinned tabs survive the reconcile.
     previous = layout_mod.load(path) if path.exists() else None
-    live = discover_mod.live_sessions()
+    found = discover_mod.sessions()
+    census = discover_mod.Census.of(found)
     title_map = discover_mod.title_to_cwd(discover_mod.transcript_index())
-    lo = capture_mod.capture_live(args.repos_root, previous, live=live, title_map=title_map)
-    return lo, path, live, title_map
+    lo = capture_mod.capture_live(args.repos_root, previous, live=census.live(),
+                                  title_map=title_map, sessions=found)
+    return lo, path, census, title_map
 
 
 def cmd_capture(args) -> int:
@@ -245,7 +251,7 @@ def cmd_capture(args) -> int:
         return 1
 
     try:
-        lo, path, live, _title_map = _capture_layout(args)
+        lo, path, census, _title_map = _capture_layout(args)
     except tabs_mod.UIAUnavailable as exc:
         # Printed only, this was silent under pyw on every reconcile.
         refusal_mod.note(args.layout,
@@ -259,7 +265,7 @@ def cmd_capture(args) -> int:
     if pruned:
         print(f"[reloaded] pruned {len(pruned)} stale .torn backup(s)")
 
-    unresolved = _unresolved_live_repos(lo, live)
+    unresolved = _unresolved_live_repos(lo, census.live())
     if not lo.windows:
         if unresolved:
             # Every tab unreadable is the same failed read as some tabs
@@ -285,7 +291,7 @@ def cmd_capture(args) -> int:
         )
 
     if _refused_for_shrinkage(
-        lo, path, live, args,
+        lo, path, census, args,
         cost="Saving now would drop them from `up`.",
         escape="Re-run once they read cleanly, or pass --force to accept it.",
     ):
@@ -322,7 +328,7 @@ def _unresolved_live_repos(fresh, live) -> list[str]:
     )
 
 
-def _capture_shrinkage(fresh, path, live) -> str:
+def _capture_shrinkage(fresh, path, census) -> str:
     """Describe sessions the saved layout has that this capture lost *while
     they were still running*. Returns "" when there are none.
 
@@ -337,6 +343,9 @@ def _capture_shrinkage(fresh, path, live) -> str:
     that shrink forever, wedging the reconcile task against a layout that can
     only ever grow. A repo that is still in `live` but absent from the capture
     is the opposite: it did not go anywhere, so the capture failed to see it.
+
+    `census` is the capture's own (_capture_layout), so the guard judges the
+    capture against the machine it was taken from, not a later walk.
     """
     try:
         previous = layout_mod.load(path)
@@ -351,7 +360,8 @@ def _capture_shrinkage(fresh, path, live) -> str:
     # finds one of its own unclaimed.
     # Counted, not a set: two saved Claude tabs in one directory need two
     # captured to be matched.
-    unclaimed = discover_mod.running()
+    unclaimed = census.running()
+    live = census.live()
     captured = Counter()
     # A parked tab answers to no live session (parked.py): counted, it would
     # stand in for a live sibling of its directory and kind that this capture
@@ -421,7 +431,7 @@ def _record(message: str) -> bool:
     return _append(stamped(message))
 
 
-def _refused_for_shrinkage(lo, path, live, args, *, cost: str, escape: str) -> bool:
+def _refused_for_shrinkage(lo, path, census, args, *, cost: str, escape: str) -> bool:
     """Whether this capture drops sessions that are still running, reported.
 
     One decision with one cause, so one implementation. `tabs.list_tab_items`
@@ -440,7 +450,7 @@ def _refused_for_shrinkage(lo, path, live, args, *, cost: str, escape: str) -> b
     A dry run says "would refuse" and records nothing: a preview must leave
     nothing behind, and the log is something behind.
     """
-    shrink = _capture_shrinkage(lo, path, live)
+    shrink = _capture_shrinkage(lo, path, census)
     if not shrink or getattr(args, "force", False):
         return False
 
@@ -1350,7 +1360,7 @@ def cmd_restart(args) -> int:
         return 1
 
     try:
-        lo, path, live, title_map = _capture_layout(args)
+        lo, path, census, title_map = _capture_layout(args)
     except tabs_mod.UIAUnavailable as exc:
         return _report_uia_unavailable(exc)
 
@@ -1361,7 +1371,7 @@ def cmd_restart(args) -> int:
         # reading of "nothing found" is "nothing is running". Say which
         # sessions are running but unreadable, or a wedged UIA looks like an
         # empty desktop.
-        for name in _unresolved_live_repos(lo, live):
+        for name in _unresolved_live_repos(lo, census.live()):
             print(f"    still running but unreadable: {name}")
         return 1
 
@@ -1378,7 +1388,7 @@ def cmd_restart(args) -> int:
     # brought back. Naming only the worse outcome would be stating a coin flip
     # as a certainty; naming only the milder one would undersell it.
     refused = _refused_for_shrinkage(
-        lo, path, live, args,
+        lo, path, census, args,
         cost="Restarting now would relaunch from this capture, so a session it "
              "missed is dropped from the layout — and exited without being "
              "brought back if its window recovers before teardown.",
@@ -1411,7 +1421,7 @@ def cmd_restart(args) -> int:
     _print_capture_summary(lo, path)
 
     try:
-        plans = teardown_mod.plan_down(args.repos_root, live=live, title_map=title_map)
+        plans = teardown_mod.plan_down(args.repos_root, live=census.live(), title_map=title_map)
     except tabs_mod.UIAUnavailable as exc:
         return _report_uia_unavailable(exc)
 
@@ -1792,7 +1802,7 @@ def cmd_edit(args) -> int:
         if _restore_in_flight(args):
             return 1
         try:
-            lo, path, _live, _title_map = _capture_layout(args)
+            lo, path, _census, _title_map = _capture_layout(args)
         except tabs_mod.UIAUnavailable as exc:
             return _report_uia_unavailable(exc)
         if not lo.windows:

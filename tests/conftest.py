@@ -313,6 +313,20 @@ def cli_args(**kw) -> types.SimpleNamespace:
     return types.SimpleNamespace(**d)
 
 
+def sessions_at(live: dict, kind: str = "claude") -> list:
+    """discover.Session for each {cwd: pid}, all of `kind`, outside any tab."""
+    import reloaded.discover as discover_mod
+
+    return [discover_mod.Session(pid, cwd, kind, 0.0, None) for cwd, pid in live.items()]
+
+
+def census_of(live: dict, kind: str = "claude"):
+    """The discover.Census of `sessions_at(live, kind)`."""
+    import reloaded.discover as discover_mod
+
+    return discover_mod.Census.of(sessions_at(live, kind))
+
+
 def staggered_plan(n):
     """One planned window of `n` tabs at C:\\repos\\r<i>, staggered as `execute`
     staggers them."""
@@ -435,8 +449,8 @@ def stub_capture_world(monkeypatch, tmp_path, capture_live, **overrides):
 
     `capture_live` stands in for the scan. The rest default to an empty machine:
     no live sessions, no transcripts, the layout at tmp_path/default.json and
-    the log at tmp_path/reloaded.log. Pass any of them by name to override it.
-    Returns the layout and log paths.
+    the log at tmp_path/reloaded.log. Pass any of them by name to override it
+    (`sessions` with `sessions_at`). Returns the layout and log paths.
     """
     import reloaded.__main__ as main_mod
 
@@ -446,7 +460,7 @@ def stub_capture_world(monkeypatch, tmp_path, capture_live, **overrides):
         "layout_path": (main_mod, lambda name: path),
         "log_path": (main_mod, lambda: log),
         "capture_live": (main_mod.capture_mod, capture_live),
-        "live_sessions": (main_mod.discover_mod, lambda: {}),
+        "sessions": (main_mod.discover_mod, lambda: []),
         "title_to_cwd": (main_mod.discover_mod, lambda idx: {}),
         "transcript_index": (main_mod.discover_mod, lambda: {}),
         "prune_torn_backups": (main_mod.transcript_mod, lambda d: []),

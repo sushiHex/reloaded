@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from conftest import cli_args, make_layout, make_window
+from conftest import cli_args, make_layout, make_window, sessions_at, stub_capture_world
 
 import reloaded.__main__ as main_mod
 from reloaded.layout import Tab
@@ -137,15 +137,15 @@ def _fake_captured_layout():
 
 
 def test_capture_layout_passes_its_own_discovery_snapshot_into_capture_live(tmp_path, monkeypatch):
-    """The whole point of returning live/title_map is that a caller (restart)
-    can feed the exact same snapshot into plan_down afterward instead of
-    triggering another psutil scan and transcript-corpus walk — so
-    capture_live must receive the very same dicts _capture_layout computed,
-    not merely equal-looking ones."""
+    """The whole point of returning census/title_map is that a caller
+    (restart) can feed the exact same snapshot into plan_down afterward
+    instead of triggering another process walk and transcript-corpus walk -
+    so capture_live must receive the very sessions _capture_layout found,
+    not merely equal-looking ones, and the census must be their view."""
     monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "default.json")
-    sentinel_live = {"sentinel": 1}
+    sentinel_sessions = sessions_at({r"c:\repos\app-a": 1})
     sentinel_title_map = {"sentinel": "title"}
-    monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: sentinel_live)
+    monkeypatch.setattr(main_mod.discover_mod, "sessions", lambda: sentinel_sessions)
     monkeypatch.setattr(
         main_mod.discover_mod, "title_to_cwd", lambda index: sentinel_title_map
     )
@@ -153,19 +153,35 @@ def test_capture_layout_passes_its_own_discovery_snapshot_into_capture_live(tmp_
 
     captured = {}
 
-    def fake_capture_live(repos_root, previous=None, *, live=None, title_map=None):
-        captured["live"] = live
-        captured["title_map"] = title_map
+    def fake_capture_live(repos_root, previous=None, *, live=None, title_map=None,
+                          sessions=None):
+        captured.update(live=live, title_map=title_map, sessions=sessions)
         return _fake_captured_layout()
 
     monkeypatch.setattr(main_mod.capture_mod, "capture_live", fake_capture_live)
 
-    lo, path, live, title_map = main_mod._capture_layout(cli_args())
+    lo, path, census, title_map = main_mod._capture_layout(cli_args())
 
-    assert captured["live"] is sentinel_live
+    assert captured["sessions"] is sentinel_sessions
     assert captured["title_map"] is sentinel_title_map
-    assert live is sentinel_live
+    assert captured["live"] == census.live() == {r"c:\repos\app-a": 1}
     assert title_map is sentinel_title_map
+
+
+def test_a_capture_walks_the_processes_once(tmp_path, monkeypatch):
+    """The capture, its shrinkage guard and its summary of unresolved repos
+    each walked every process on the machine. `sessions()` places the tabs
+    and has to be read; everything else is a view of it."""
+    walks = []
+    for walk in ("census", "running", "live_sessions", "sweep"):
+        monkeypatch.setattr(main_mod.discover_mod, walk,
+                            lambda walk=walk: walks.append(walk))
+    stub_capture_world(monkeypatch, tmp_path, lambda *a, **k: _fake_captured_layout(),
+                       sessions=lambda: walks.append("sessions") or [])
+
+    main_mod.cmd_capture(cli_args())
+
+    assert walks == ["sessions"]
 
 
 def test_cmd_restart_reports_a_missing_uiautomation_instead_of_a_traceback(tmp_path, monkeypatch, capsys):

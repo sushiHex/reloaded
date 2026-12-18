@@ -11,7 +11,8 @@ import datetime
 
 import pytest
 
-from conftest import cli_args, make_layout, one_window_layout, stub_capture_world
+from conftest import (cli_args, make_layout, one_window_layout, sessions_at,
+                      stub_capture_world)
 import reloaded.__main__ as main_mod
 import reloaded.paths as paths_mod
 import reloaded.refusal as refusal_mod
@@ -191,7 +192,7 @@ def capture(monkeypatch, tmp_path):
     log = stub_capture_world(
         monkeypatch, tmp_path, lambda *a, **k: state["live"],
         layout_path=lambda name: tmp_path / f"{name}.json",
-        live_sessions=lambda: dict(state["running"]),
+        sessions=lambda: sessions_at(state["running"]),
     ).log
 
     def run(**kw):
@@ -205,7 +206,7 @@ def capture(monkeypatch, tmp_path):
 def test_a_repeating_shrinkage_refusal_is_one_line(capture, monkeypatch):
     capture["run"]()
     monkeypatch.setattr(main_mod, "_capture_shrinkage",
-                        lambda fresh, path, live: "1 running session(s) missing — beta")
+                        lambda fresh, path, census: "1 running session(s) missing — beta")
     capture["live"] = one_window_layout("app")
 
     for _ in range(4):
@@ -217,11 +218,11 @@ def test_a_repeating_shrinkage_refusal_is_one_line(capture, monkeypatch):
 def test_the_save_that_ends_it_is_recorded(capture, monkeypatch):
     capture["run"]()
     monkeypatch.setattr(main_mod, "_capture_shrinkage",
-                        lambda fresh, path, live: "1 running session(s) missing — beta")
+                        lambda fresh, path, census: "1 running session(s) missing — beta")
     capture["live"] = one_window_layout("app")
     capture["run"]()
     capture["run"]()
-    monkeypatch.setattr(main_mod, "_capture_shrinkage", lambda fresh, path, live: "")
+    monkeypatch.setattr(main_mod, "_capture_shrinkage", lambda fresh, path, census: "")
 
     written = capture["run"]()
 

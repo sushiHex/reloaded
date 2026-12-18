@@ -218,9 +218,8 @@ def test_a_parked_tab_does_not_stand_in_for_a_lost_live_sibling(tmp_path, monkey
         Tab(cwd=APP, title="app", agent="codex", parked=True)])]), path)
     fresh = make_layout([make_window([0, 0, 800, 600], [
         Tab(cwd=APP, title="app", agent="codex", parked=True)])])
-    monkeypatch.setattr(main_mod.discover_mod, "running",
-                        lambda: discover_mod.Census({norm(APP): [(9, "codex")]}).running())
-    assert main_mod._capture_shrinkage(fresh, path, {norm(APP): 9}) != ""
+    assert main_mod._capture_shrinkage(
+        fresh, path, discover_mod.Census({norm(APP): [(9, "codex")]})) != ""
 
 
 # --- status -----------------------------------------------------------------
