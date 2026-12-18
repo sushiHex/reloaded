@@ -155,8 +155,11 @@ class TaskRun(NamedTuple):
     """One scheduled-task script's outcome.
 
     `code` is None when PowerShell never started, which changed nothing.
-    `said` is the last TASK: word the script printed, None for none, and
-    `why` the rest of that line. `error` is its stderr, or why it did not start.
+    `said` is the one TASK: word the script printed, and `why` the rest of
+    its line. None when it printed none, a word this module does not write,
+    or more than one: every script here says exactly one thing, so anything
+    else cannot be trusted to mean what it says. `error` is its stderr, or
+    why it did not start.
     """
     code: int | None
     said: Said | None
@@ -170,24 +173,25 @@ def _schedule(script: str) -> TaskRun:
         proc = pwsh.run(script)
     except OSError as exc:
         return TaskRun(None, None, "", str(exc))
-    said, why = None, ""
-    for line in (proc.stdout or "").splitlines():
-        if line.startswith(_MARK):
-            word, _, rest = line[len(_MARK):].partition(" ")
-            try:
-                said, why = Said(word), rest.strip()
-            except ValueError:
-                pass  # not a word this module wrote; it decides nothing
-    return TaskRun(proc.returncode, said, why, (proc.stderr or "").strip())
+    error = (proc.stderr or "").strip()
+    marks = [line[len(_MARK):].partition(" ")
+             for line in (proc.stdout or "").splitlines() if line.startswith(_MARK)]
+    if len(marks) != 1 or marks[0][0] not in Said.__members__:
+        return TaskRun(proc.returncode, None, "", error)
+    word, _, why = marks[0]
+    return TaskRun(proc.returncode, Said[word], why.strip(), error)
 
 
 def _lookup(name: str) -> str:
     """PowerShell functions over the root-folder task `name` (a literal).
 
     `Present` is True or False, and throws when it cannot tell: absent only
-    when the lookup says ObjectNotFound - an enum, so not localized
-    (measured: CmdletizationQuery_NotFound). Any other error - access denied,
-    the service not running - means the task could not be read, and read as
+    when the lookup's error id is CmdletizationQuery_NotFound - an id, so
+    not localized (measured on 5.1: `CmdletizationQuery_NotFound,
+    Get-ScheduledTask`). Not by its category, ObjectNotFound: a scheduler
+    module that will not load fails with CommandNotFoundException, which
+    carries the same category (measured). Any other error - access denied,
+    the cmdlet missing - means the task could not be read, and read as
     absent, a rollback would delete it and an uninstall would report success
     over a task still scheduled. `Definition` is its exported XML, '' when
     there is none.
@@ -198,7 +202,7 @@ def _lookup(name: str) -> str:
     return f"""
 function Present {{
     try {{ $null = Get-ScheduledTask -TaskPath '\\' -TaskName {name}; $true }}
-    catch {{ if ($_.CategoryInfo.Category -ne 'ObjectNotFound') {{ throw }}; $false }}
+    catch {{ if ($_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound,*') {{ throw }}; $false }}
 }}
 function Definition {{
     if (Present) {{ Export-ScheduledTask -TaskPath '\\' -TaskName {name} }} else {{ '' }}

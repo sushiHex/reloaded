@@ -567,10 +567,15 @@ $global:defs = @{}
 $global:restored = 0
 function Root($TaskPath) { if ($TaskPath -ne '\') { throw "wrong folder: $TaskPath" } }
 function Get-ScheduledTask {
-    param($TaskPath, $TaskName)
+    # Advanced, as the real cmdlet is, so -ErrorAction is honoured: a script
+    # that asked for SilentlyContinue would read every error here as no task.
+    # The ids are the real ones (measured on 5.1); a missing module shares
+    # ObjectNotFound with a missing task, and only the id tells them apart.
+    [CmdletBinding()] param($TaskPath, $TaskName)
     Root $TaskPath
-    if ($global:unreadable) { Write-Error -Category PermissionDenied 'unreadable' }
-    if (-not $global:defs.ContainsKey($TaskName)) { Write-Error -Category ObjectNotFound 'none' }
+    if ($global:unreadable) { Write-Error -Category PermissionDenied -ErrorId 'HRESULT 0x80070005' 'unreadable'; return }
+    if ($global:noModule) { Write-Error -Category ObjectNotFound -ErrorId 'CommandNotFoundException' 'no scheduler module'; return }
+    if (-not $global:defs.ContainsKey($TaskName)) { Write-Error -Category ObjectNotFound -ErrorId 'CmdletizationQuery_NotFound' 'none'; return }
     [pscustomobject]@{ TaskName = $TaskName }
 }
 function Export-ScheduledTask { param($TaskPath, $TaskName) Root $TaskPath; $global:defs[$TaskName] }
@@ -640,6 +645,8 @@ def _existing(xml):
      "$global:registerFails = 1; $global:restoreFails = 1", False, "<Task>a</Task>", 1),
     # Could not read what was there: nothing touched, and never read as absent.
     (_existing("<Task>A</Task>") + "; $global:unreadable = 1", True, "<Task>A</Task>", 0),
+    # Nor when the scheduler cmdlets will not load, which is ObjectNotFound too.
+    (_existing("<Task>A</Task>") + "; $global:noModule = 1", True, "<Task>A</Task>", 0),
 ])
 def test_a_failed_registration_puts_the_task_back(monkeypatch, setup, kept, state, restores):
     rc, got_kept, got_state, got_restores = _run_with_fake_cmdlets(monkeypatch, setup)
@@ -669,6 +676,9 @@ def test_a_successful_registration_reports_success(monkeypatch):
     # uninstall-tasks exited 0 over a task still scheduled.
     (_existing("<Task>A</Task>") + "; $global:unreadable = 1", False,
      "could not remove", "<Task>A</Task>"),
+    # Same category as a missing task, ObjectNotFound: the id decides.
+    (_existing("<Task>A</Task>") + "; $global:noModule = 1", False,
+     "no scheduler module", "<Task>A</Task>"),
 ])
 def test_removal_tells_absent_from_unreadable(monkeypatch, setup, ok, said, state):
     after = _fake_cmdlets(monkeypatch, setup)
@@ -718,14 +728,27 @@ def _says(monkeypatch, stdout, returncode=0, stderr=""):
     return tasks_mod._schedule("script")
 
 
-def test_the_last_word_is_the_outcome(monkeypatch):
-    run = _says(monkeypatch, "noise\nTASK:KEPT\nTASK:CHANGED access denied\n", 1, " boom ")
+def test_the_one_word_is_the_outcome(monkeypatch):
+    run = _says(monkeypatch, "noise\nTASK:CHANGED access denied\n", 1, " boom ")
 
     assert run == tasks_mod.TaskRun(1, Said.CHANGED, "access denied", "boom")
 
 
-def test_an_unknown_word_decides_nothing(monkeypatch):
-    assert _says(monkeypatch, "TASK:MAYBE\n").said is None
+@pytest.mark.parametrize("stdout", [
+    "TASK:MAYBE\n",
+    "TASK:REMOVED\nTASK:ABSENT\n",
+    "TASK:REMOVED\nTASK:UNKNOWN\n",
+])
+def test_an_unknown_or_second_word_decides_nothing(monkeypatch, stdout):
+    """Every script says one thing. Read as success, noise like this would
+    be an uninstall reporting what it cannot know."""
+    assert _says(monkeypatch, stdout).said is None
+
+
+def test_an_uninstall_that_said_two_things_fails(fake_startup, monkeypatch):
+    _mock_powershell(monkeypatch, 0, stdout="TASK:REMOVED\nTASK:ABSENT\n")
+
+    assert uninstall() == 1
 
 
 def test_a_word_must_open_its_line(monkeypatch):
