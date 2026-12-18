@@ -11,11 +11,19 @@ import pytest
 
 from conftest import census_of, cli_args, OpaqueTab, target
 import reloaded.__main__ as main_mod
-from reloaded.paths import norm
+from reloaded.discover import Shell
+from reloaded.paths import norm, shell_marker
 
 CWD_A = r"C:\repos\app-a"
 CWD_B = r"C:\repos\app-b"
 OLD_PID_A, OLD_PID_B = 111, 222
+SHELL = 5000
+
+
+def _marker(session_pid):
+    """The restart request for the session first seen as `session_pid`: its
+    shell's own marker."""
+    return shell_marker(SHELL + session_pid)
 
 
 @pytest.fixture
@@ -34,14 +42,13 @@ def world(monkeypatch, tmp_path):
         # whether the fallback wt launch succeeds
         "launch_works": True,
         "armed": [],
+        "on_disk": [],
         "launched": [],
         "down_kwargs": {},
         "saved_layout": False,
         "tab_counts": {1: 1},
     }
 
-    monkeypatch.setattr(main_mod, "restart_marker",
-                        lambda cwd: tmp_path / (norm(cwd).replace("\\", "_").replace(":", "") + ".marker"))
     monkeypatch.setattr(main_mod, "restart_marker_dir", lambda: tmp_path)
     monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "default.json")
     monkeypatch.setattr(main_mod.discover_mod, "transcript_index", lambda *a, **k: {})
@@ -52,12 +59,14 @@ def world(monkeypatch, tmp_path):
     # one source of truth above.
     monkeypatch.setattr(main_mod.discover_mod, "census",
                         lambda: census_of(main_mod.discover_mod.live_sessions()))
-    # Everything here models a reloaded-launched session; the hand-launched
-    # path has its own file. Without this the real launcher_kind runs against
-    # fabricated pids, can read nothing, and safely answers HAND - which sends
-    # every test in this file down the wrong branch.
-    monkeypatch.setattr(main_mod.discover_mod, "launcher_kind",
-                        lambda pid: main_mod.discover_mod.RELOADED)
+    # Everything here models a reloaded-launched session, a v2 loop in shell
+    # SHELL + its first pid; the hand-launched path has its own file.
+    monkeypatch.setattr(main_mod.discover_mod, "shell_of", lambda pid: Shell(
+        SHELL + pid, "pwsh.exe", 1.0, "pwsh -NoExit -Command $rlV=2; claude"))
+    # A shell this file's fake machine does not have: anything that would be
+    # written into one finds it gone, as a shell that closed with its tab is.
+    monkeypatch.setattr(main_mod.relaunch_mod.win32_mod, "process_table", lambda: {})
+    monkeypatch.setattr(main_mod.relaunch_mod, "LOOP_GRACE_SECONDS", 0)
     monkeypatch.setattr(main_mod.layout_mod, "save",
                         lambda lo, path: w.__setitem__("saved_layout", True))
     monkeypatch.setattr(main_mod, "RELAUNCH_WAIT_SECONDS", 0.2, raising=False)
@@ -84,9 +93,11 @@ def world(monkeypatch, tmp_path):
         exited, timed_out = [], []
         for plan in plans:
             for title, cwd, *_ in plan.targets:
+                marker = _marker(w["pids"][norm(cwd)])
                 if before is not None:
                     before(cwd)
                     w["armed"].append(cwd)
+                    w["on_disk"].append(marker.exists())
                 if norm(cwd) in {norm(c) for c in w["wont_exit"]}:
                     timed_out.append((title, cwd))
                     continue  # session keeps running under its ORIGINAL pid
@@ -95,6 +106,7 @@ def world(monkeypatch, tmp_path):
                 if norm(cwd) in {norm(c) for c in w["wont_relaunch"]}:
                     w["tab_counts"][1] = w["tab_counts"][1] - 1  # its tab closed
                 else:
+                    marker.unlink()  # the loop takes it
                     w["pids"][norm(cwd)] = 900 + len(exited)  # back, new pid
         return {"exited": exited, "timed_out": timed_out,
                 "closed": [], "left_open": [1]}
@@ -129,35 +141,16 @@ def test_the_marker_really_exists_on_disk_when_armed(world):
     assertion passed whenever teardown had run, marker or no marker."""
     main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
-    assert main_mod.restart_marker(CWD_A).exists()
+    assert world["on_disk"] == [True]
 
 
-def test_a_loop_with_its_own_marker_is_armed_there(world, monkeypatch, tmp_path):
-    """Not the directory's, which a sibling loop there would take (#37)."""
-    monkeypatch.setattr(main_mod.discover_mod, "marker_shell", lambda pid: 4242)
-    monkeypatch.setattr(main_mod, "shell_marker",
-                        lambda pid: tmp_path / f"shell-{pid}.marker")
-
+def test_it_is_armed_in_the_shell_s_own_marker(world):
+    """Not the directory's, which a sibling loop there would take (#37), and
+    which a v2 loop does not read."""
     main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
-    assert (tmp_path / "shell-4242.marker").exists()
-    assert not main_mod.restart_marker(CWD_A).exists()
-
-
-def test_a_shell_marker_left_behind_does_not_block_reopening(world, monkeypatch,
-                                                             tmp_path):
-    """The new tab's shell has another pid, so it never reads that file."""
-    monkeypatch.setattr(main_mod.discover_mod, "marker_shell", lambda pid: 4242)
-    stuck = tmp_path / "shell-4242.marker"
-    stuck.mkdir()  # unlink() of a directory fails
-    monkeypatch.setattr(main_mod, "shell_marker", lambda pid: stuck)
-    monkeypatch.setattr(main_mod.pathlib.Path, "write_text",
-                        lambda self, *a, **k: None)
-    world["wont_relaunch"].add(CWD_A)
-
-    main_mod.cmd_restart(cli_args(repos=["app-a"]))
-
-    assert world["launched"] == [CWD_A]
+    assert world["on_disk"] == [True]
+    assert not list(main_mod.restart_marker_dir().glob("*.marker"))
 
 
 def test_a_targeted_restart_never_closes_windows(world):
@@ -221,7 +214,7 @@ def test_a_session_that_never_exited_stays_armed(world):
 
     main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
-    assert main_mod.restart_marker(CWD_A).exists()
+    assert _marker(OLD_PID_A).exists()
 
 
 def test_a_still_armed_timeout_says_the_restart_is_pending(world, capsys):
@@ -270,7 +263,7 @@ def test_a_tab_that_closed_has_its_marker_disarmed(world):
 
     main_mod.cmd_restart(cli_args(repos=["app-a"]))
 
-    assert not main_mod.restart_marker(CWD_A).exists()
+    assert not _marker(OLD_PID_A).exists()
 
 
 def test_the_fallback_says_so_rather_than_pretending(world, capsys):
@@ -304,7 +297,8 @@ def test_a_tab_that_is_still_there_is_not_duplicated(world, capsys):
             for _t, cwd, *_ in plan.targets:
                 if kw.get("before_exit"):
                     kw["before_exit"](cwd)
-                del world["pids"][norm(cwd)]
+                # Its loop took the request; what it started then failed.
+                _marker(world["pids"].pop(norm(cwd))).unlink()
         return {"exited": [("tab-0", CWD_A)], "timed_out": [],
                 "closed": [], "left_open": [1]}
 
@@ -365,5 +359,5 @@ def test_dry_run_writes_no_marker_and_sends_nothing(world, capsys):
 
     assert rc == 0
     assert world["down_kwargs"] == {}
-    assert not main_mod.restart_marker(CWD_A).exists()
+    assert not _marker(OLD_PID_A).exists()
     assert "would" in capsys.readouterr().out.lower()

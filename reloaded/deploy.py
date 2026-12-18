@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import functools
 import os
-import re
 import shutil
 import subprocess
 import time
@@ -16,7 +15,7 @@ from . import tabs as tabs_mod
 from . import win32
 from .discover import TranscriptInfo
 from .layout import Layout, Monitor, Tab, clamp_rect, session_key, window_id
-from .paths import (norm, parked_record, restart_marker, restore_marker, shell_file_parts,
+from .paths import (norm, parked_record, restore_marker, shell_file_parts,
                     tab_title)
 from .transcript import SIZE_WARN_BYTES, human_size
 
@@ -31,19 +30,22 @@ STAGGER_SECONDS = 4
 # pure added serial latency for the same one-time settling.
 GEOMETRY_SETTLE_SECONDS = 0.3
 
-CLAUDE_STARTED_AT = "$rlStart=Get-Date"
+# When the session now running started: stamped at the head of every pass of
+# the run loop (restart_loop), and again by an agent's new-conversation
+# fallback, which starts a second process inside one pass.
+SESSION_STARTED_AT = "$rlStart=Get-Date"
+
+# The loop's generation, stamped first in its command line as `$rlV=<n>;`
+# (discover.loop_version). Raise it whenever what Python writes to a running
+# loop, or how the loop reads it, changes: tabs keep the loop they were
+# launched with until they are replaced, so Python has to know which one it
+# is talking to.
+LOOP_VERSION = 2
 
 
 # How recently the agent's program must have been installed, when its session
 # ends, for the tab to read the session as one that updated itself and quit.
 UPDATED_WITHIN_SECONDS = 60
-
-
-def _names_agent(binary: str) -> str:
-    """A PowerShell regex, escaped for a single-quoted string, matching a
-    command that runs `binary` - as the tab's invocation and markers' resume
-    commands do, and as a command typed at the prompt usually does not."""
-    return pwsh.escape(f"^\\s*{re.escape(binary)}(\\.exe)?(\\s|$)")
 
 
 def park_write(cwd: str, kind: str) -> str:
@@ -77,8 +79,8 @@ def park_remove(cwd: str, kind: str) -> str:
     once it is gone: one left behind would keep the tab parked for every
     restore, while its session runs."""
     path = pwsh.escape(str(parked_record(cwd, kind)))
-    return (f"Remove-Item -LiteralPath '{path}' -Force -ErrorAction SilentlyContinue; "
-            f"if (Test-Path -LiteralPath '{path}') {{ "
+    return (f"try {{ [IO.File]::Delete('{path}') }} catch {{}}; "
+            f"if ([IO.File]::Exists('{path}')) {{ "
             "Write-Host '[reloaded] could not unpark this tab: its record would not delete.' "
             "-ForegroundColor Red } else { $rlParked=$false }")
 
@@ -100,25 +102,36 @@ def updated_test(binary: str) -> str:
 
     Once per install (`$rlDone`), and never for a time ahead of the clock: a
     file dated in the future would otherwise pass on every exit until the
-    clock caught up. Only when what ran was the agent - the tab's own
-    invocation, or a command naming `binary` first, as markers' resume
-    commands do - so a command typed at the prompt is not replayed because
-    the agent updated. UTC, so a DST change cannot shift the window.
+    clock caught up. UTC, so a DST change cannot shift the window.
+
+    Only when what ran was the agent, which the loop knows rather than
+    guesses: nothing in `$rlRan` is the tab's own invocation, and a command
+    equal to `$rlAgent` is the exact resume a marker handed it. A command
+    typed at the prompt is neither, even one that starts the agent, so it is
+    not replayed because the agent updated. (The loop before LOOP_VERSION 2
+    matched `binary` against the start of the command instead, which counted
+    a typed `claude ...` and missed a full-path invocation.) Case-sensitive,
+    so a typed command that only resembles the marker's is not it.
+
+    .NET reads the file's times: `Get-Item` cost 30-60 ms on every exit
+    (measured, #104). `$rlBin.Source` is absolute, which .NET needs - it does
+    not know PowerShell's current directory. A file gone meanwhile reads as
+    1601, never newer than the session.
 
     Not proof that this session did the updating: another tab's update, or a
     background one, landing in the minute before a deliberate quit restarts it
     too, and the tab says so; Ctrl+C or a second quit leaves it.
     """
-    return (f"$rlUp=$false; if ((-not $rlRan) -or ($rlRan -match '{_names_agent(binary)}')) {{ "
+    return ("$rlUp=$false; if ((-not $rlRan) -or ($rlRan -ceq $rlAgent)) { "
             f"$rlBin=Get-Command '{pwsh.escape(binary)}' -CommandType Application "
             "-ErrorAction SilentlyContinue | Select-Object -First 1; "
-            "if ($rlBin) { $rlI=Get-Item -LiteralPath $rlBin.Source -ErrorAction SilentlyContinue; "
-            "if ($rlI) { $rlT=$rlI.LastWriteTimeUtc; "
-            "if ($rlI.CreationTimeUtc -gt $rlT) { $rlT=$rlI.CreationTimeUtc }; "
+            "if ($rlBin) { try { $rlT=[IO.File]::GetLastWriteTimeUtc($rlBin.Source); "
+            "$rlC=[IO.File]::GetCreationTimeUtc($rlBin.Source); "
+            "if ($rlC -gt $rlT) { $rlT=$rlC }; "
             "$rlAge=([DateTime]::UtcNow-$rlT).TotalSeconds; "
             "$rlUp=($rlT -gt $rlStart.ToUniversalTime()) -and ($rlAge -ge 0) -and "
             f"($rlAge -lt {UPDATED_WITHIN_SECONDS}) -and ($rlT -ne $rlDone); "
-            "if ($rlUp) { $rlDone=$rlT } } } }")
+            "if ($rlUp) { $rlDone=$rlT } } catch {} } }")
 
 
 # The key, typed alone, that parks an ended tab. PowerShell's -eq ignores
@@ -136,11 +149,11 @@ def ended_prompt(name: str, binary: str, cwd: str, kind: str) -> str:
     does not need the self-close: teardown closes a tab whose session it saw
     exit through the tab's own button (teardown.close_dead_tabs).
 
-    `down` is the exception: it leaves a stop file for the shell
-    (paths.shell_stop) before quitting the session, and the loop closes the
-    tab when it finds one (restart_loop), as tabs always used to. Otherwise an
-    Enter landing between the session's exit and teardown closing the tab
-    would start it again, and the close would end what it had just started.
+    `down` is the exception: it leaves the word `stop` in the shell's marker
+    before quitting the session, and the loop closes the tab when it finds it
+    (restart_loop), as tabs always used to. Otherwise an Enter landing between
+    the session's exit and teardown closing the tab would start it again, and
+    the close would end what it had just started.
 
     Only an empty answer starts the session again: the command the last pass
     ran (`$rlRan`). Anything typed runs in its place, inside the loop - so
@@ -162,7 +175,11 @@ def ended_prompt(name: str, binary: str, cwd: str, kind: str) -> str:
     teardown's `/exit`, or typing that lands in a window that took the focus
     - cannot start a session and take the conversation back. End of input
     leaves it parked. A tab opened parked (`$rlParked`, from launcher_command)
-    starts here, without a session.
+    starts here, without a session - and so with nothing that could have
+    updated (`$rlStart` unset).
+
+    Every answer leaves by a labeled `break`: `rlAsk` back to the run loop
+    with `$rlNext` set, `rlTab` out of the tab's loop for good.
     """
     say = (f"[reloaded] {name} ended. Enter starts it again; [{PARK_KEY}] parks it so "
            "its conversation can continue elsewhere; a typed command runs in its "
@@ -170,21 +187,20 @@ def ended_prompt(name: str, binary: str, cwd: str, kind: str) -> str:
     parked = (f"[reloaded] {name} is parked: its conversation is free to continue "
               "elsewhere, such as Codex's remote control. Enter takes it back here.")
     again = f"[reloaded] {binary} was updated; starting {name} again."
-    ask = ("$rlGo=$false; $rlQuit=$false; while (-not $rlGo) { "
+    ask = (":rlAsk while ($true) { "
            f"if ($rlParked) {{ Write-Host '{pwsh.escape(parked)}' -ForegroundColor Cyan }} "
            f"else {{ Write-Host '{pwsh.escape(say)}' -ForegroundColor DarkGray }}; "
            "$rlAns=Read-Host; "
-           "if ($null -eq $rlAns) { $rlQuit=$true; $rlGo=$true } "
+           "if ($null -eq $rlAns) { break rlTab } "
            f"elseif ($rlParked) {{ if ($rlAns -eq '') {{ {park_remove(cwd, kind)}; "
-           "if (-not $rlParked) { $rlNext=$rlAgent; $rlGo=$true } } } "
+           "if (-not $rlParked) { $rlNext=$rlAgent; break rlAsk } } } "
            f"elseif ($rlAns.Trim() -eq '{PARK_KEY}') {{ {park_write(cwd, kind)} }} "
            "else { if ($rlAns -ne '') { $rlNext=$rlAns } else { $rlNext=$rlRan }; "
-           "$rlGo=$true } }; "
-           "if ($rlQuit) { break }")
-    return (f"if ($rlParked) {{ $rlUp=$false }} else {{ {updated_test(binary)} }}; "
+           "break rlAsk } }")
+    return (f"if ($rlParked -or -not $rlStart) {{ $rlUp=$false }} "
+            f"else {{ {updated_test(binary)} }}; "
             f"if ($rlUp) {{ Write-Host '{pwsh.escape(again)}' -ForegroundColor DarkGray; "
-            f"$rlNext=$rlRan }} else {{ {ask} }}; "
-            "$rlStart=Get-Date")
+            f"$rlNext=$rlRan }} else {{ {ask} }}")
 
 
 # How long a restart marker stays good for. `restart` writes one, then has at
@@ -204,84 +220,93 @@ def _pid_named(suffix: str) -> str:
     return f"{pwsh.literal(head)} + $PID + {pwsh.literal(tail)}"
 
 
-def restart_loop(cwd: str, invocation: str) -> tuple[str, str]:
-    """Wrap `invocation` so `restart <repo>` can relaunch a session without the
-    tab ever closing. Returned as its setup and its `while`, so that a tab can
-    run the `while` again (ended_prompt) without the setup clearing `$rlNext`.
+def restart_loop(invocation: str) -> str:
+    """The run loop: run the session, then take this shell's restart request,
+    if there is one, and run again - so `restart <repo>` and `restart --self`
+    can relaunch a session without the tab ever closing. Left by `break
+    rlRun`, to the prompt (ended_prompt), when there is no request to take.
 
     `invocation` is whatever this tab runs - the agent kind's default, or the
     command capture read off the live process. Everything around it is a
     property of the shell rather than of the agent, so it is identical for
-    every kind.
+    every kind. It runs in the loop's own scope: an agent's new-conversation
+    fallback sets `$rlStart` there.
 
     A tab's slot in the window is lost the moment it closes, and Windows
     Terminal ships no keybinding for moving a tab to an index - so the only way
     to keep a restarted session where it was is to not let the tab go. The
-    shell that already owns the tab runs claude again instead.
+    shell that already owns the tab runs the agent again instead.
 
-    `$rlStart` is reset per iteration, so it is the start of the session now
-    running.
+    `$rlStart` is stamped at the head of every pass, so it is the start of the
+    session now running.
 
-    A marker holding a command rather than the word `restart` runs that
-    command, once, in place of `invocation`. `restart --self` writes its exact
-    resume command there: `invocation` is how the tab was first launched, and
-    replayed it brought back the directory's latest conversation, or an
-    empty one, or Claude Code's picker - not the session that asked.
+    `$rlNext` - a request's command, or what the prompt was given - runs in a
+    scope of its own (`& ([scriptblock]::Create(...))`), so a command typed at
+    the prompt cannot overwrite the loop's variables. Measured against
+    `Invoke-Expression` in pwsh 7 and Windows PowerShell 5.1 (#104): `exit`,
+    `exit <n>`, `$LASTEXITCODE`, `throw`, a parse error, `Set-Location` and
+    `$env:` behave the same; only variables and functions it defines no
+    longer outlive it. It is cleared before it runs, and the pass runs inside
+    a `do { } while ($false)`: an unlabeled `break` or `continue` - typed, or
+    in a profile's function shadowing the agent - ends the pass there rather
+    than skipping the request below, or running `continue` again forever.
 
-    The shell's own marker (paths.shell_marker, named by its `$PID`) is
-    checked before the directory's. Only this shell reads it, so a sibling
-    tab in the same directory cannot take a request meant for this one.
+    The request is the shell's own marker (paths.shell_marker, named by its
+    `$PID`), and only that: no other tab reads it, so none can take a request
+    meant for this one. The loop before LOOP_VERSION 2 also read its
+    directory's marker, which is how a sibling tab took another session's
+    resume command.
 
-    `$rlRan` is the command the pass ran - what Enter brings back - kept apart
-    from `$rlNext`, which a marker the loop then refuses as stale has already
-    overwritten.
+    Taken by renaming it (`[IO.File]::Move`) before reading it. Python decides
+    the same race by deleting it (relaunch.taken_by_loop): a rename and a
+    delete of one name cannot both succeed, so exactly one side has it - a
+    request is either the loop's or typed into the shell, never both. A
+    marker that cannot be taken - locked, or a directory at its path - is no
+    request, and the loop leaves for the prompt: a request it read but could
+    not delete would be found fresh after every pass, relaunching forever.
 
-    `down`'s stop file (paths.shell_stop) is read straight after the session
-    returns, before any restart marker: a restart left armed by a timed-out
-    `restart` must not bring a session back under the teardown closing it.
+    What it holds:
+    - `stop`: `down` is ending this session for good, and the tab closes
+      (`exit`), as tabs always used to - an Enter cannot start it again under
+      the teardown closing it. A timed-out `restart` left armed is
+      overwritten by it, so it cannot bring the session back.
+    - `restart`: run the tab's own invocation again.
+    - anything else: a command to run, once, in its place. `restart --self`
+      writes its exact resume command there: `invocation` is how the tab was
+      first launched, and replayed it brought back the directory's latest
+      conversation, or an empty one, or Claude Code's picker - not the
+      session that asked. It becomes `$rlAgent`, the agent command a park
+      records (park_write).
+    Empty or unreadable is no request: Python writes markers whole
+    (paths.write_atomic), so that is a write that failed, not `restart`.
+
+    Older than RESTART_MARKER_TTL_SECONDS, it is discarded unread: a restart
+    that never reached its tab must not fire on a deliberate quit hours later.
+
+    .NET throughout, not `Test-Path`/`Get-Item`/`Get-Content`: this runs on
+    every exit, and the cmdlets cost 30-60 ms there (measured, #104). Every
+    path is absolute, as .NET needs. `ReadAllText` reads BOM-less UTF-8,
+    which is what Python writes, in Windows PowerShell 5.1 too.
     """
-    m = pwsh.escape(str(restart_marker(cwd)))
+    ttl = RESTART_MARKER_TTL_SECONDS
     body = "; ".join((
-        f"$rlRan=$rlNext; if ($rlNext) {{ Invoke-Expression $rlNext }} else {{ {invocation} }}",
-        # Named again each pass: what just ran shares this scope, and a
-        # command typed at the prompt could have set $rlStop to anything.
-        # $rlOwn is as exposed but is set once, being the loop's mark in its
-        # command line (discover.OWN_MARKER); running typed commands in a
-        # scope of their own is the whole fix, and changes the loop (#104).
-        f"$rlStop={_pid_named('stop')}",
-        "if (Test-Path -LiteralPath $rlStop) { "
-        "$rlAge=((Get-Date)-(Get-Item -LiteralPath $rlStop).LastWriteTime).TotalSeconds; "
-        "Remove-Item -LiteralPath $rlStop -Force -ErrorAction SilentlyContinue; "
-        f"if ($rlAge -lt {RESTART_MARKER_TTL_SECONDS}) {{ exit }} }}",
-        f"$rlM=$null; if (Test-Path -LiteralPath $rlOwn) {{ $rlM=$rlOwn }} "
-        f"elseif (Test-Path -LiteralPath '{m}') {{ $rlM='{m}' }}",
-        "if (-not $rlM) { break }",
-        # Read the age before deleting, but delete either way - a stale marker
-        # left on disk would be found again by the next exit.
-        "$rlAge=((Get-Date)-(Get-Item -LiteralPath $rlM).LastWriteTime).TotalSeconds",
-        # UTF-8 explicitly: Windows PowerShell 5.1 reads a BOM-less file - what
-        # Python writes - in the ANSI code page, and would mangle a non-ASCII
-        # path or name in the command before running it.
-        "$rlNext=(Get-Content -Raw -Encoding UTF8 -LiteralPath $rlM -ErrorAction SilentlyContinue)",
-        "if ($rlNext) { $rlNext=$rlNext.Trim() }",
+        SESSION_STARTED_AT,
+        "$rlRan=$rlNext; $rlNext=$null",
+        "do { if ($rlRan) { & ([scriptblock]::Create($rlRan)) } "
+        f"else {{ {invocation} }} }} while ($false)",
+        "if (-not [IO.File]::Exists($rlOwn)) { break rlRun }",
+        "$rlTake=$rlOwn + '.taken'",
+        "try { [IO.File]::Delete($rlTake) } catch {}",
+        "try { [IO.File]::Move($rlOwn, $rlTake) } catch { break rlRun }",
+        "$rlAge=([DateTime]::UtcNow-[IO.File]::GetLastWriteTimeUtc($rlTake)).TotalSeconds",
+        "try { $rlNext=[IO.File]::ReadAllText($rlTake).Trim() } catch {}",
+        "try { [IO.File]::Delete($rlTake) } catch {}",
+        f"if ((-not $rlNext) -or ($rlAge -ge {ttl})) {{ $rlNext=$null; break rlRun }}",
+        "if ($rlNext -eq 'stop') { exit }",
         "if ($rlNext -eq 'restart') { $rlNext=$null }",
-        "Remove-Item -LiteralPath $rlM -Force -ErrorAction SilentlyContinue",
-        # Consuming the marker is what makes one request produce one restart,
-        # so a delete that failed must stop the loop rather than be ignored.
-        # Remove-Item is silenced, and a marker that survives is still there
-        # and still fresh on the next pass: claude relaunches, exits, finds it
-        # again, forever. Verified - a directory at the marker path (which
-        # -Force cannot remove without -Recurse) spun until the test's 60s
-        # subprocess timeout.
-        "if (Test-Path -LiteralPath $rlM) { break }",
-        f"if ($rlAge -gt {RESTART_MARKER_TTL_SECONDS}) {{ break }}",
-        # The agent command the tab now runs, for a park to record
-        # (park_write): a marker's exact resume, or none for the tab's own.
         "$rlAgent=$rlNext",
-        "$rlStart=Get-Date",
     ))
-    return (f"$rlNext=$null; $rlOwn={_pid_named('marker')}; ",
-            f"while ($true) {{ {body} }}")
+    return f":rlRun while ($true) {{ {body} }}"
 
 
 @functools.lru_cache(maxsize=1)
@@ -330,6 +355,14 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
     A conversation named and gone is not swapped for another: its resume
     fails on screen, where `--last` would open some other conversation and a
     fresh start an empty one.
+
+    It opens with `$rlV=<LOOP_VERSION>;`, first, where discover.loop_version
+    reads it off the shell's command line - not a substring anywhere, which a
+    captured argument or a directory name could spell.
+
+    The tab's loop (`rlTab`) alternates the run loop (restart_loop) and the
+    prompt (ended_prompt). A parked tab opens at the prompt, its session not
+    started, so its loop has the prompt first; Python picks the order.
     """
 
     kind = agents_mod.for_kind(agent)
@@ -341,9 +374,9 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
     none_found = agents_mod.nothing_to_resume(agent, cwd)
     fresh = agents_mod.fresh(agent, invocation) if none_found else ""
     if fresh:
-        invocation += f"; if ({none_found}) {{ $rlStart=Get-Date; {fresh} }}"
+        invocation += f"; if ({none_found}) {{ {SESSION_STARTED_AT}; {fresh} }}"
     name = tab_title(cwd)
-    parts = list(kind.launch_env)
+    parts = [f"$rlV={LOOP_VERSION}"] + list(kind.launch_env)
 
     if size_bytes >= SIZE_WARN_BYTES:
         warn = f"[reloaded] {name} - transcript {human_size(size_bytes)}, consider /compact"
@@ -354,20 +387,17 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
     if delay > 0:
         parts.append(f"Start-Sleep {delay}")
 
-    parts.append(CLAUDE_STARTED_AT)
-    # The restart loop runs again after each session the user starts with
-    # Enter, markers and all; `break` in ended_prompt leaves for the shell.
-    setup, loop = restart_loop(cwd, invocation)
-    binary = kind.binary
-    # A parked tab opens at the prompt, its session not started, and records
-    # itself again: the shell that parked it is gone, and this one is it now.
-    setup += (f"$rlInv='{pwsh.escape(agent_command)}'; $rlRan=$null; $rlAgent=$null; "
-              f"$rlParked=$false; $rlSkip=${str(parked).lower()}; ")
+    # A parked tab records itself again: the shell that parked it is gone, and
+    # this one is it now.
+    parts.append(f"$rlOwn={_pid_named('marker')}; $rlNext=$null; "
+                 f"$rlInv='{pwsh.escape(agent_command)}'; $rlRan=$null; $rlAgent=$null; "
+                 "$rlParked=$false")
     if parked:
-        setup += f"{park_write(cwd, agent)}; "
-    prompt = ended_prompt(name, binary, cwd, agent)
-    parts.append(f"{setup}while ($true) {{ if ($rlSkip) {{ $rlSkip=$false }} "
-                 f"else {{ {loop} }}; {prompt} }}")
+        parts.append(park_write(cwd, agent))
+    run = restart_loop(invocation)
+    prompt = ended_prompt(name, kind.binary, cwd, agent)
+    first, second = (prompt, run) if parked else (run, prompt)
+    parts.append(f":rlTab while ($true) {{ {first}; {second} }}")
     return "; ".join(parts)
 
 
@@ -375,17 +405,17 @@ def relaunch_script(cwd: str, size_bytes: int,
                     agent: str = agents_mod.DEFAULT_KIND, command: str = "") -> str:
     """The launcher, as a script to run inside a shell that already exists.
 
-    `restart <repo>` uses this on a session started by hand rather than by
-    reloaded: /exit leaves its plain interactive shell sitting at a prompt in a
-    tab nothing will close, so the launcher is put into that shell instead and
-    the tab comes out behaving like any reloaded-launched one.
+    `restart <repo>` and `/relaunch` use this on a session started by hand
+    rather than by reloaded (relaunch.bring_back_into_shell): its plain
+    interactive shell is left sitting at a prompt in a tab nothing will
+    close, so the launcher is put into that shell instead and the tab comes
+    out behaving like any reloaded-launched one.
 
-    It is a file rather than typed text because SendKeys reads `{` and `(` as
-    syntax; escaped, the launcher is 838 keystrokes, and they did not arrive
-    intact when tried. One short line runs the file instead.
+    A file, and one short line typed to run it (relaunch.run_script_line),
+    so what goes into the console is short and literal.
 
-    It is the launcher as it is: leaving the outer loop ends the script, and
-    the shell that ran it is back at its prompt - what a reloaded tab does too.
+    It is the launcher as it is: leaving the tab's loop ends it, and the
+    shell that ran it is back at its prompt - what a reloaded tab does too.
     """
     return launcher_command(cwd, 0, size_bytes, agent, command) + "\n"
 

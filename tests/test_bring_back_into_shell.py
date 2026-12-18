@@ -1,135 +1,158 @@
-"""_type_relaunch: what it writes, and when it is allowed to type.
+"""relaunch.bring_back_into_shell: the one way a session is brought back into
+the hand-started shell it ran in, for `restart <repo>` and `/relaunch` alike.
 
-Two failures this pins, both found reviewing the branch before merge rather
-than by a test failing.
-
-It takes a `_Restarting` rather than five loose arguments with three defaults.
-That shape was the bug in the first test below: a caller passed the first three
-and got Claude's launcher for a Codex tab, silently, because the parameters it
-forgot each had a harmless-looking default.
+It writes the launcher for the session's own kind and command to a file of
+that shell's, and puts one line running it into the shell's console input -
+no focus, nowhere else to land. Two earlier failures it pins: a caller that
+got Claude's launcher for a Codex tab by forgetting an argument, and typing
+at a tab that was not confirmed to be the target (SendKeys, which this
+replaced).
 """
 from __future__ import annotations
 
 import shutil
 import subprocess
-import sys
-import types
 
 import pytest
 
-import reloaded.__main__ as main_mod
+import reloaded.relaunch as relaunch_mod
+from reloaded.paths import relaunch_script_path
+from reloaded.win32 import Proc
 
 CWD = r"C:\repos\by-hand"
 
 
-def _session(**kw) -> main_mod._Restarting:
-    """A hand-launched Claude session, unless a test says otherwise."""
-    fields = dict(hwnd=1, item=object(), cwd=CWD, pid=111,
-                  launcher=main_mod.discover_mod.HAND, agent="claude",
-                  command="", size_bytes=0)
-    fields.update(kw)
-    return main_mod._Restarting(**fields)
-
-
 @pytest.fixture
-def typed(monkeypatch, tmp_path):
-    """Record what gets typed, and the order of select vs type."""
-    events = []
-
-    fake = types.ModuleType("uiautomation")
-    fake.SendKeys = lambda text, **kw: events.append(("type", text))
-    monkeypatch.setitem(sys.modules, "uiautomation", fake)
-
-    monkeypatch.setattr(main_mod, "relaunch_script_path",
-                        lambda cwd: tmp_path / "relaunch.ps1")
-    monkeypatch.setattr(main_mod.tabs_mod, "select_tab",
-                        lambda hwnd, item: events.append(("select", None)) or True)
-    monkeypatch.setattr("time.sleep", lambda s: events.append(("sleep", s)))
-    return events, tmp_path / "relaunch.ps1"
+def shell(monkeypatch):
+    """Shell 10 (pwsh, started at 1.0), with nothing running under it, and a
+    typist that records what it was given."""
+    state = {"table": {10: Proc(0, "pwsh.exe", 1.0)}, "typed": []}
+    monkeypatch.setattr(relaunch_mod.win32_mod, "process_table", lambda: state["table"])
+    monkeypatch.setattr(relaunch_mod, "type_into_console",
+                        lambda pid, text: state["typed"].append((pid, text)))
+    return state
 
 
-def test_a_codex_tab_gets_the_codex_launcher(typed):
-    """The bug: it called relaunch_script with defaults, so a hand-launched
-    Codex session was handed the CLAUDE launcher and came back as Claude."""
-    _events, script = typed
-
-    main_mod._type_relaunch(_session(agent="codex"))
-
-    body = script.read_text(encoding="utf-8")
-    assert "codex resume --no-daemon --last" in body
-    assert "claude --dangerously-skip-permissions" not in body
+def _bring_back(**kw):
+    args = dict(shell_pid=10, shell_created=1.0, cwd=CWD, kind="claude", command="")
+    args.update(kw)
+    relaunch_mod.bring_back_into_shell(**args)
 
 
-def test_a_captured_command_is_used(typed):
-    _events, script = typed
-
-    main_mod._type_relaunch(_session(agent="codex", command="codex --profile fast"))
-
-    assert "codex --no-daemon --profile fast" in script.read_text(encoding="utf-8")
+def _script():
+    return relaunch_script_path(10).read_text(encoding="utf-8-sig")
 
 
-def test_a_claude_tab_is_unchanged(typed):
-    _events, script = typed
+def test_a_codex_tab_gets_the_codex_launcher(shell):
+    """A hand-launched Codex session handed the CLAUDE launcher came back as
+    Claude."""
+    _bring_back(kind="codex")
 
-    main_mod._type_relaunch(_session())
-
-    assert "claude --dangerously-skip-permissions" in script.read_text(encoding="utf-8")
-
-
-def test_nothing_is_typed_between_confirming_the_tab_and_typing(typed):
-    """It used to confirm the tab, then sleep a whole second, then type. A
-    second is ample for focus to move, and typing at an unconfirmed target is
-    exactly how a test suite once put /exit into six live sessions.
-    """
-    events, _script = typed
-
-    main_mod._type_relaunch(_session())
-
-    kinds = [k for k, _v in events]
-    assert kinds.index("select") == kinds.index("type") - 1, kinds
+    assert "codex resume --no-daemon --last" in _script()
+    assert "claude --dangerously-skip-permissions" not in _script()
 
 
-def test_the_shell_is_still_given_time_to_settle(typed):
-    """The wait is still needed - the session has only just ended - it just
-    happens before the tab is claimed rather than after."""
-    events, _script = typed
+def test_a_captured_command_is_used(shell):
+    _bring_back(kind="codex", command="codex --profile fast")
 
-    main_mod._type_relaunch(_session())
-
-    kinds = [k for k, _v in events]
-    assert "sleep" in kinds
-    assert kinds.index("sleep") < kinds.index("select")
+    assert "codex --no-daemon --profile fast" in _script()
 
 
-def test_a_tab_that_cannot_be_confirmed_is_never_typed_into(monkeypatch, typed):
-    events, _script = typed
-    monkeypatch.setattr(main_mod.tabs_mod, "select_tab", lambda hwnd, item: False)
+def test_an_exact_resume_survives_the_launcher_s_rewrites(shell):
+    """`/relaunch` passes the command it already made exact."""
+    _bring_back(command="claude --dangerously-skip-permissions --resume abc-123")
 
-    assert main_mod._type_relaunch(_session()) is False
-    assert not any(k == "type" for k, _v in events)
+    assert "claude --dangerously-skip-permissions --resume abc-123" in _script()
+
+
+def test_one_line_running_the_script_is_written_into_the_shell(shell):
+    _bring_back()
+
+    assert shell["typed"] == [(10, relaunch_mod.run_script_line(relaunch_script_path(10)))]
+    assert shell["typed"][0][1].startswith("& ([scriptblock]::Create([IO.File]::ReadAllText(")
+
+
+def test_each_shell_has_a_script_of_its_own(shell):
+    """A Claude and a Codex tab in one directory brought back at once would
+    otherwise write each other's launcher into one file."""
+    assert relaunch_script_path(10) != relaunch_script_path(11)
+
+
+def test_a_shell_handed_out_again_is_not_written_into(shell):
+    shell["table"] = {10: Proc(0, "pwsh.exe", 60.0)}
+
+    with pytest.raises(relaunch_mod.NotBroughtBack, match="gone"):
+        _bring_back()
+    assert shell["typed"] == []
+
+
+def test_a_shell_that_is_not_powershell_is_not_written_into(shell):
+    """The launcher is PowerShell."""
+    shell["table"] = {10: Proc(0, "cmd.exe", 1.0)}
+
+    with pytest.raises(relaunch_mod.NotBroughtBack, match="cmd.exe"):
+        _bring_back()
+    assert shell["typed"] == []
+
+
+def test_a_shell_already_running_an_agent_is_not_written_into(shell):
+    """Its loop took the request after all - a v1 loop reads the marker before
+    deleting it, and can be between the two when the restart decides. The
+    line would land in the session it started."""
+    shell["table"][30] = Proc(10, "claude.exe", 5.0)
+
+    with pytest.raises(relaunch_mod.AlreadyBack):
+        _bring_back()
+    assert shell["typed"] == []
+
+
+def test_a_command_someone_reads_types_from_another_process(monkeypatch, shell):
+    """Writing into another console frees this process's own first."""
+    calls = []
+    _bring_back(typist=lambda pid, text: calls.append(pid))
+
+    assert calls == [10] and shell["typed"] == []
 
 
 WINDOWS_POWERSHELL = shutil.which("powershell")
 
 
 @pytest.mark.skipif(WINDOWS_POWERSHELL is None, reason="no Windows PowerShell 5.1")
-def test_windows_powershell_reads_the_script_as_written(typed, tmp_path):
-    """It is run as a file, and Windows PowerShell 5.1 - the fallback shell -
-    reads a file with no byte-order mark in the ANSI code page: measured,
-    `café` came back `cafÃ©`. Everything non-ASCII in the script went the
-    same way - the tab's banner here, and with it a captured command's
-    arguments and every marker path under a home directory with an accent.
-    Parsed rather than run, by 5.1 itself, which writes what it read back as
-    UTF-8, so no console re-encoding intervenes."""
-    _events, script = typed
-    main_mod._type_relaunch(_session(cwd=r"C:\repos\café"))
+def test_windows_powershell_reads_the_script_as_written(shell, tmp_path):
+    """Windows PowerShell 5.1 - the fallback shell - reads a file with no
+    byte-order mark in the ANSI code page: measured, `café` came back
+    `cafÃ©`, and with it a captured command's arguments and every marker path
+    under a home directory with an accent. Read the way the typed line reads
+    it, by 5.1 itself, which writes what it read back as UTF-8, so no console
+    re-encoding intervenes."""
+    _bring_back(cwd=r"C:\repos\café")
     read = tmp_path / "read.txt"
 
     subprocess.run(
         [WINDOWS_POWERSHELL, "-NoProfile", "-Command",
-         f"[System.Management.Automation.Language.Parser]::ParseFile('{script}', "
-         f"[ref]$null, [ref]$null).Extent.Text | "
+         f"[IO.File]::ReadAllText('{relaunch_script_path(10)}') | "
          f"Set-Content -LiteralPath '{read}' -Encoding UTF8"],
         check=True, timeout=60)
 
     assert "[reloaded] café" in read.read_text(encoding="utf-8-sig")
+
+
+@pytest.mark.parametrize("shell_exe", sorted({s for s in (shutil.which("pwsh"),
+                                                          WINDOWS_POWERSHELL) if s}))
+def test_the_typed_line_runs_the_launcher_and_stop_closes_the_shell(tmp_path, shell_exe):
+    """Run for real, in both shells: the line runs the file without the
+    execution policy's say (a script block, not a script file), and `exit` in
+    it - `down`'s stop - ends the shell, where in a script file it would only
+    end the script and leave the tab at its prompt."""
+    script = tmp_path / "launcher.ps1"
+    script.write_text("'in-launcher'\nexit 4\n", encoding="utf-8-sig")
+
+    proc = subprocess.run(
+        [shell_exe, "-NoProfile", "-ExecutionPolicy", "Restricted", "-NoExit",
+         "-Command", "-"],
+        input=relaunch_mod.run_script_line(script) + "\n'after'\n",
+        capture_output=True, text=True, timeout=60)
+
+    assert "in-launcher" in proc.stdout, proc.stderr
+    assert proc.returncode == 4
+    assert "after" not in proc.stdout.split()

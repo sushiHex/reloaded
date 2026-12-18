@@ -3,10 +3,11 @@ neither swept nor armed out from under it (#33).
 
 A directory's marker is watched by every tab in that directory, so in one
 holding two reloaded tabs whichever exited first took the request: the other
-session did not come back, and the one that took it restarted unasked. A loop
-launched since f28e60c reads a marker named by its own shell's pid first.
-Addressed there, a request has one reader. A loop older than that reads only
-the directory's, so it is still sent there.
+session did not come back, and the one that took it restarted unasked. Every
+loop since f28e60c reads a marker named by its own shell's pid, and a v2 loop
+reads nothing else. So a request goes there whatever the tab runs - a hand
+shell too, where only `restart` itself looks - and no Python writes a
+directory's marker any more.
 """
 from __future__ import annotations
 
@@ -16,22 +17,24 @@ import types
 
 import pytest
 
+import frozen_v1_loop
 from conftest import target
 import reloaded.__main__ as main_mod
 import reloaded.discover as discover_mod
 import reloaded.teardown as teardown_mod
 import reloaded.win32 as win32_mod
-from reloaded.deploy import RESTART_MARKER_TTL_SECONDS
+from reloaded.deploy import RESTART_MARKER_TTL_SECONDS, launcher_command
 from reloaded.win32 import Proc
 
-NEW_LOOP = ["pwsh", "-NoExit", "-Command",
-            "$rlNext=$null; $rlOwn='C:\\x\\shell-' + $PID + '.marker'; "
-            "while ($true) { $rlStart=Get-Date; claude --continue }"]
+CWD = r"C:\repos\shared"
+V2_LOOP = ["pwsh", "-NoExit", "-Command", launcher_command(CWD, 0, 0)]
+V1_LOOP = ["pwsh", "-NoExit", "-Command", frozen_v1_loop.launcher_command(CWD, 0, 0)]
 OLD_LOOP = ["pwsh", "-NoExit", "-Command",
             "while ($true) { $rlStart=Get-Date; claude --continue }"]
+HAND = [r"C:\Program Files\PowerShell\7\pwsh.exe"]
 
 
-def _table(monkeypatch, shell_cmdline=None, unreadable=False):
+def _table(monkeypatch, shell_cmdline=None, unreadable=False, name="pwsh.exe"):
     """Session 20 under shell 10."""
     def cmdline():
         if unreadable:
@@ -48,75 +51,75 @@ def _table(monkeypatch, shell_cmdline=None, unreadable=False):
     monkeypatch.setattr(discover_mod, "_ps",
                         lambda: types.SimpleNamespace(Process=process))
     monkeypatch.setattr(win32_mod, "process_table", lambda: {
-        20: Proc(10, "claude.exe", 2.0), 10: Proc(0, "pwsh.exe", 1.0)})
+        20: Proc(10, "claude.exe", 2.0), 10: Proc(0, name, 1.0)})
 
 
-def test_a_loop_with_its_own_marker_is_addressed_by_its_shell(monkeypatch):
-    _table(monkeypatch, NEW_LOOP)
-    assert discover_mod.marker_shell(20) == 10
-
-
-def test_an_older_loop_has_only_its_directory(monkeypatch):
-    _table(monkeypatch, OLD_LOOP)
-    assert discover_mod.marker_shell(20) is None
-
-
-def test_an_unreadable_shell_falls_back_to_the_directory(monkeypatch):
-    """Every loop reads its directory's marker too, so that is the request
-    still reaching an unreadable shell rather than one sent nowhere."""
-    _table(monkeypatch, unreadable=True)
-    assert discover_mod.marker_shell(20) is None
-    assert discover_mod.marker_shell(404) is None
-
-
-def _restarting(marker_shell):
-    return main_mod._Restarting(
-        hwnd=1, item=object(), cwd=r"C:\repos\shared", pid=20,
-        launcher=discover_mod.RELOADED, agent="claude", command="claude",
-        size_bytes=0, marker_shell=marker_shell)
-
-
-def test_restart_writes_the_sessions_own_marker(monkeypatch, tmp_path):
-    monkeypatch.setattr(main_mod, "shell_marker",
-                        lambda pid: tmp_path / f"shell-{pid}.marker")
-    monkeypatch.setattr(main_mod, "restart_marker",
-                        lambda cwd: tmp_path / "directory.marker")
-
-    assert _restarting(10).marker == tmp_path / "shell-10.marker"
-    assert _restarting(None).marker == tmp_path / "directory.marker"
-
-
-def test_the_snapshot_reads_the_marker_shell_while_the_session_lives(monkeypatch):
+def _snapshot(monkeypatch):
     monkeypatch.setattr(main_mod.discover_mod, "transcript_index", lambda **k: {})
     monkeypatch.setattr(main_mod, "_recorded_launches", lambda args: {})
     monkeypatch.setattr(main_mod.discover_mod, "session_launch",
                         lambda pid: ("claude", "claude --continue"))
-    monkeypatch.setattr(main_mod.discover_mod, "launcher_kind",
-                        lambda pid: main_mod.discover_mod.RELOADED)
-    monkeypatch.setattr(main_mod.discover_mod, "marker_shell", lambda pid: 10)
     plan = teardown_mod.WindowPlan(hwnd=1, total_tabs=1, targets=[
-        target("shared", r"C:\repos\shared", 20, object())])
-
+        target("shared", CWD, 20, object())])
     [s] = main_mod._snapshot_restarts([plan], types.SimpleNamespace())
+    return s
 
-    assert s.marker_shell == 10
+
+@pytest.mark.parametrize("cmdline, loop", [
+    (V2_LOOP, discover_mod.V2), (V1_LOOP, discover_mod.V1),
+    (HAND, discover_mod.HAND), (OLD_LOOP, discover_mod.RETIRED)])
+def test_the_snapshot_reads_the_shell_and_its_loop_while_the_session_lives(
+        monkeypatch, cmdline, loop):
+    _table(monkeypatch, cmdline)
+
+    s = _snapshot(monkeypatch)
+
+    assert (s.shell.pid, s.loop) == (10, loop)
 
 
-def test_a_hand_started_session_reads_no_marker_shell(monkeypatch):
-    monkeypatch.setattr(main_mod.discover_mod, "transcript_index", lambda **k: {})
-    monkeypatch.setattr(main_mod, "_recorded_launches", lambda args: {})
-    monkeypatch.setattr(main_mod.discover_mod, "session_launch",
-                        lambda pid: ("claude", "claude"))
-    monkeypatch.setattr(main_mod.discover_mod, "launcher_kind",
-                        lambda pid: main_mod.discover_mod.HAND)
-    monkeypatch.setattr(main_mod.discover_mod, "marker_shell",
-                        lambda pid: pytest.fail("no loop reads a marker there"))
-    plan = teardown_mod.WindowPlan(hwnd=1, total_tabs=1, targets=[
-        target("shared", r"C:\repos\shared", 20, object())])
+@pytest.mark.parametrize("cmdline", [V2_LOOP, V1_LOOP, HAND])
+def test_every_request_goes_to_the_shell_s_own_marker(monkeypatch, tmp_path, cmdline):
+    """v1 reads it before its directory's, v2 alone; for a hand shell only
+    `restart` looks, and a loop an earlier restart put there takes it."""
+    _table(monkeypatch, cmdline)
+    monkeypatch.setattr(main_mod, "shell_marker",
+                        lambda pid: tmp_path / f"shell-{pid}.marker")
 
-    [s] = main_mod._snapshot_restarts([plan], types.SimpleNamespace())
+    assert _snapshot(monkeypatch).marker == tmp_path / "shell-10.marker"
 
-    assert s.marker_shell is None
+
+def test_a_loop_from_before_october_is_refused_before_anything_quits(monkeypatch):
+    _table(monkeypatch, OLD_LOOP)
+    s = _snapshot(monkeypatch)
+
+    refusal = main_mod._cannot_bring_back([(s.cwd, s.shell, s.loop)])
+
+    assert "before 2026-10-01" in refusal and "reopen" in refusal
+
+
+def test_a_hand_session_outside_powershell_is_refused(monkeypatch):
+    """Nothing could be written into that prompt once it has quit."""
+    _table(monkeypatch, ["cmd.exe"], name="cmd.exe")
+    s = _snapshot(monkeypatch)
+
+    assert "cmd.exe" in main_mod._cannot_bring_back([(s.cwd, s.shell, s.loop)])
+
+
+def test_an_unreadable_shell_is_refused(monkeypatch):
+    s = main_mod._Restarting(hwnd=1, item=object(), cwd=CWD, pid=20,
+                             loop=discover_mod.HAND, agent="claude",
+                             command="", size_bytes=0, shell=None)
+
+    assert "Cannot read the shell" in main_mod._cannot_bring_back(
+        [(s.cwd, s.shell, s.loop)])
+
+
+@pytest.mark.parametrize("cmdline", [V2_LOOP, V1_LOOP, HAND])
+def test_what_can_be_brought_back_is_not_refused(monkeypatch, cmdline):
+    _table(monkeypatch, cmdline)
+    s = _snapshot(monkeypatch)
+
+    assert main_mod._cannot_bring_back([(s.cwd, s.shell, s.loop)]) == ""
 
 
 def test_a_marker_rearmed_after_the_listing_is_not_swept(monkeypatch, tmp_path):

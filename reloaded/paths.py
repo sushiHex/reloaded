@@ -120,16 +120,18 @@ def _digest(cwd: str) -> str:
     return hashlib.sha256(norm(cwd).encode("utf-8")).hexdigest()[:16]
 
 
-def relaunch_script_path(cwd: str) -> pathlib.Path:
-    """Where the launcher is written for typing into a hand-launched tab.
+def relaunch_script_path(shell_pid: int) -> pathlib.Path:
+    """Where the launcher is written for running in a hand-started shell
+    (relaunch.bring_back_into_shell).
 
-    Named by the same digest as the marker, so the filename holds no character
-    SendKeys would read as syntax - the whole point of using a file is that the
-    line typed into the shell is short and literal.
+    Named by that shell's pid, not its directory: a Claude and a Codex tab
+    there brought back at once would each write the other's launcher into
+    one file, and one would run the other's. Digits only, so the line typed
+    to run it is short and literal.
     """
     d = state_dir() / "relaunch"
     d.mkdir(parents=True, exist_ok=True)
-    return d / f"{_digest(cwd)}.ps1"
+    return d / f"shell-{shell_pid}.ps1"
 
 
 def _attempts_dir() -> pathlib.Path:
@@ -156,17 +158,6 @@ def relaunch_attempts(cwd: str) -> list[pathlib.Path]:
                   key=lambda p: p.name.split(".")[1])
 
 
-def restart_marker(cwd: str) -> pathlib.Path:
-    """The file `restart` drops to tell one tab's own shell to relaunch.
-
-    Keyed by `_digest(norm(cwd))` rather than the path itself: a cwd is not a
-    legal filename, and the two spellings that have to agree on this file — the
-    user's argument and the path baked into the running tab's command — only
-    match after normalization.
-    """
-    return restart_marker_dir() / f"{_digest(cwd)}.marker"
-
-
 def shell_file_parts(suffix: str) -> tuple[str, str]:
     """A shell's own file under restart/, as the text either side of its pid.
 
@@ -177,21 +168,25 @@ def shell_file_parts(suffix: str) -> tuple[str, str]:
 
 
 def shell_marker(pid: int) -> pathlib.Path:
-    """A restart request addressed to one tab's shell, by its pid.
+    """The request addressed to one tab's shell, by its pid: `restart`, a
+    command to run, or (for a v2 loop) `stop` (deploy.restart_loop).
 
-    A directory's marker is watched by every tab in that directory, so in one
-    holding a Claude and a Codex tab, whichever exited first took the request
-    - and with it the other session's resume command. A shell's own marker
-    has one reader. deploy.restart_loop checks it before the directory's.
+    The only restart request there is. A directory's marker, which loops
+    before 2026-10-01 read alone and v1 loops after their own, was watched by
+    every tab in that directory, so in one holding a Claude and a Codex tab,
+    whichever exited first took the request - and with it the other
+    session's resume command. Nothing writes one any more. A shell's own
+    marker has one reader.
     """
     head, tail = shell_file_parts("marker")
     return pathlib.Path(f"{head}{pid}{tail}")
 
 
 def shell_stop(pid: int) -> pathlib.Path:
-    """`down`'s word to one tab's shell that its session is being ended for
-    good: the tab closes when the session goes, instead of waiting for an
-    Enter (deploy.ended_prompt). Beside the shell's marker."""
+    """`down`'s word to one v1 tab's shell that its session is being ended
+    for good: the tab closes when the session goes, instead of waiting for an
+    Enter (deploy.ended_prompt). A v2 loop reads `stop` in its marker
+    instead (teardown._write_stop says which gets which)."""
     head, tail = shell_file_parts("stop")
     return pathlib.Path(f"{head}{pid}{tail}")
 

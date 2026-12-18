@@ -4,7 +4,8 @@ import pytest
 
 import reloaded.deploy as deploy_mod
 from reloaded.deploy import (
-    CLAUDE_STARTED_AT,
+    SESSION_STARTED_AT,
+    LOOP_VERSION,
     LaunchResult,
     PlanEntry,
     _pick_window,
@@ -19,24 +20,30 @@ from reloaded.deploy import (
 from conftest import MONITORS, make_layout as _layout, make_window as _window
 
 from reloaded.layout import LAYOUT_VERSION, Layout, Monitor, Tab, Window
-from reloaded.paths import norm, shell_file_parts, shell_marker, shell_stop
+from reloaded.paths import norm, shell_file_parts, shell_marker
 from reloaded.pwsh import literal
 
 CHILD_SESSION_CLEAR = "$env:CLAUDE_CODE_CHILD_SESSION=$null"
 RESUME_SUPPRESSOR = "$env:CLAUDE_CODE_RESUME_TOKEN_THRESHOLD='999999999'"
 
 
-@pytest.mark.parametrize("var, suffix, named", [("$rlOwn", "marker", shell_marker),
-                                                ("$rlStop", "stop", shell_stop)])
-def test_the_loop_names_its_shell_files_as_paths_does(var, suffix, named):
-    """Python writes a shell's marker and stop file through `paths`, and the
-    loop builds their names from its `$PID`. Spelled twice, a rename on one
-    side would leave every request unread, and nothing would fail."""
-    loop = "".join(deploy_mod.restart_loop(r"C:\repos\app", "claude"))
-    head, tail = shell_file_parts(suffix)
+def test_the_loop_names_its_shell_s_marker_as_paths_does():
+    """Python writes a shell's marker through `paths`, and the loop builds
+    its name from its `$PID`. Spelled twice, a rename on one side would leave
+    every request unread, and nothing would fail."""
+    loop = launcher_command(r"C:\repos\app", 0, 0)
+    head, tail = shell_file_parts("marker")
 
-    assert f"{var}={literal(head)} + $PID + {literal(tail)};" in loop
-    assert head + "1234" + tail == str(named(1234))
+    assert f"$rlOwn={literal(head)} + $PID + {literal(tail)};" in loop
+    assert head + "1234" + tail == str(shell_marker(1234))
+
+
+def test_the_loop_stamps_its_version_first():
+    """Where discover.loop_version reads it: first, so nothing a captured
+    command or a directory name spells can pass for it."""
+    assert launcher_command(r"C:\repos\app", 4, 0).startswith(f"$rlV={LOOP_VERSION}; ")
+    assert launcher_command(r"C:\repos\app", 0, 0, parked=True).startswith(
+        f"$rlV={LOOP_VERSION}; ")
 
 
 @pytest.fixture(autouse=True)
@@ -78,18 +85,19 @@ def test_a_claude_tab_sets_up_its_environment_first_in_the_agents_order():
     moved there."""
     cmd = launcher_command(r"C:\repos\editor-app", 0, 1024)
 
-    assert cmd.startswith(f"{CHILD_SESSION_CLEAR}; {RESUME_SUPPRESSOR}; Write-Host ")
+    assert cmd.startswith(
+        f"$rlV={LOOP_VERSION}; {CHILD_SESSION_CLEAR}; {RESUME_SUPPRESSOR}; Write-Host ")
 
 
 def test_launcher_never_closes_its_tab():
     """Quitting to restart is common, and a closed tab's place in its window
     is gone for good. When the session ends, the tab waits for an Enter."""
     cmd = launcher_command(r"C:\repos\editor-app", 0, 1024)
-    assert cmd.index(CLAUDE_STARTED_AT) < cmd.index("claude ")
-    assert cmd.index("Read-Host") > cmd.index("claude ")
-    # The one exit left is `down`'s, behind its stop file.
+    assert cmd.index(SESSION_STARTED_AT) < cmd.index("else { claude ")
+    assert cmd.index("Read-Host") > cmd.index("else { claude ")
+    # The one exit left is `down`'s, behind the stop in its marker.
     assert cmd.count("{ exit }") == 1
-    assert cmd.index("$rlStop") < cmd.index("{ exit }") < cmd.index("Read-Host")
+    assert cmd.index("'stop'") < cmd.index("{ exit }") < cmd.index("Read-Host")
 
 
 def test_launcher_ended_prompt_survives_wt_argument_escaping():
