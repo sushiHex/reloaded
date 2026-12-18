@@ -250,7 +250,7 @@ def test_the_intermediate_inherits_the_hold_and_nothing_else(spawn):
 
     (call,) = spawn.seen
     assert call.handles and len(call.handles) == 1
-    assert f"_start_helper(*({call.handles[0]}," in call.argv[-1]
+    assert call.argv[4] == str(call.handles[0]), "told which handle to hand on"
     assert repr(str(call.records[0])) in call.argv[-1], "the helper is told its record"
 
 
@@ -325,22 +325,59 @@ def test_an_unreadable_directory_still_starts_the_helper(spawn):
 
     (call,) = spawn.seen
     assert call.handles is None
-    assert "_start_helper(*(None," in call.argv[-1]
+    assert call.argv[4] == "0", "no lease to hand on"
+    assert call.argv[-1].endswith("False, ''))")
 
 
 def test_the_intermediate_hands_the_hold_on_to_the_helper(monkeypatch, tmp_path):
+    """Its program, run here against a fake Popen."""
+    import sys
+
     seen = []
     monkeypatch.setattr(relaunch_mod.subprocess, "Popen",
-                        lambda argv, startupinfo=None, **kw: seen.append(
-                            (argv, startupinfo.lpAttributeList["handle_list"])))
-    monkeypatch.setattr(relaunch_mod, "log_path", lambda: tmp_path / "log")
+                        lambda argv, creationflags=0, startupinfo=None, **kw: seen.append(
+                            (argv, creationflags, startupinfo.lpAttributeList["handle_list"])))
+    helper = ["python", "-c", "bring_back(*(20, 'rec'))"]
+    monkeypatch.setattr(sys, "argv", ["-c", "1234", "7", str(tmp_path / "log"), *helper])
 
-    relaunch_mod._start_helper(1234, 20, 1.0, 10, 1.0, "claude", "c", "m",
-                               False, "rec")
+    exec(relaunch_mod._INTERMEDIATE, {"__name__": "__main__"})
 
-    ((argv, handles),) = seen
-    assert handles == [1234]
-    assert "bring_back(*(20," in argv[-1] and "'rec')" in argv[-1]
+    assert seen == [(helper, 7, [1234])]
+
+
+def test_the_intermediate_imports_the_standard_library_alone():
+    """Importing this package to call Popen took 221 ms against 115 ms
+    (measured, #104), while the session waits."""
+    import ast
+
+    tree = ast.parse(relaunch_mod._INTERMEDIATE)
+    imported = {alias.name for node in ast.walk(tree)
+                if isinstance(node, (ast.Import, ast.ImportFrom))
+                for alias in node.names}
+    assert imported == {"subprocess", "sys"}
+
+
+def test_the_intermediate_runs_for_real(tmp_path):
+    """A program held in a string is checked by nothing until it runs. This
+    runs it, isolated from every path that could reach this package, and
+    has it start a plain interpreter that leaves a file - windowless, and
+    without breakaway, which is not this test's to need."""
+    import subprocess
+    import sys
+    import time
+
+    ran = tmp_path / "ran"
+    intermediate = subprocess.run(
+        [sys.executable, "-I", "-c", relaunch_mod._INTERMEDIATE, "0",
+         str(0x08000000), str(tmp_path / "log"), sys.executable, "-I", "-c",
+         "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text('ran')",
+         str(ran)], timeout=60)
+
+    assert intermediate.returncode == 0
+    deadline = time.time() + 30
+    while not ran.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    assert ran.read_text() == "ran"
 
 
 # ── what the helper writes ───────────────────────────────────────────────

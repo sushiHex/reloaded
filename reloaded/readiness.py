@@ -163,13 +163,68 @@ def wait_for_ready(lo: Layout, timeout: float = 120.0, poll: float = 2.0) -> tup
         time.sleep(poll)
 
 
+# The package families Windows Terminal ships as. One installed some other
+# way is left to Get-AppxPackage's '*WindowsTerminal*' below.
+WT_FAMILIES = ("Microsoft.WindowsTerminal_8wekyb3d8bbwe",
+               "Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe")
+
+
+def _packaged_wt_versions() -> list[tuple[int, ...]]:
+    """Versions of the WT_FAMILIES packages installed for this user, from the
+    package API (kernel32 GetPackagesByPackageFamily): about 7 ms, where
+    Get-AppxPackage took 3-6 s and once ran into its 10 s timeout.
+
+    Not the registry's package repository
+    (HKCU\\...\\AppModel\\Repository\\Packages), which answers as fast but
+    keeps entries for versions since replaced - 354 of 562 on the machine
+    this was measured on, with nothing in their values to tell them from
+    the installed ones. Empty when the API is missing or answers nothing.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        get = ctypes.WinDLL("kernel32").GetPackagesByPackageFamily
+    except (OSError, AttributeError):
+        return []
+    get.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p,
+                    ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
+    get.restype = ctypes.c_long
+    versions = []
+    for family in WT_FAMILIES:
+        count, length = ctypes.c_uint32(0), ctypes.c_uint32(0)
+        get(family, ctypes.byref(count), None, ctypes.byref(length), None)
+        if not count.value:
+            continue
+        names = (ctypes.c_wchar_p * count.value)()
+        buf = ctypes.create_unicode_buffer(length.value)
+        if get(family, ctypes.byref(count), names, ctypes.byref(length), buf) != 0:
+            continue  # it changed between the two calls
+        versions += [v for v in map(_package_version, names) if v]
+    return versions
+
+
+def _package_version(full_name: str | None) -> tuple[int, ...] | None:
+    """The version in a package full name, Name_Version_Arch_ResourceId_PublisherId."""
+    try:
+        return tuple(int(p) for p in (full_name or "").split("_")[1].split("."))
+    except (IndexError, ValueError):
+        return None
+
+
 def wt_version() -> tuple[int, ...] | None:
     """Installed Windows Terminal version, or None if it can't be determined.
 
     `wt --version` does not cooperate with output redirection (verified —
-    it prints nothing through a captured stdout), so this queries the
-    installed package directly via PowerShell instead.
+    it prints nothing through a captured stdout), so this asks for the
+    installed package instead: the package API first, and PowerShell's
+    Get-AppxPackage when it found neither family. With both a release and a
+    Preview installed, the newer is reported - which need not be the one
+    `wt` starts.
     """
+    packaged = _packaged_wt_versions()
+    if packaged:
+        return max(packaged)
     try:
         proc = pwsh.run(
             "$p = Get-AppxPackage -Name '*WindowsTerminal*' | Select-Object -First 1; "

@@ -191,7 +191,23 @@ def test_writing_into_a_real_console_is_refused():
         relaunch_mod.send_keys(1, ("/exit", "{Enter}"))
 
 
-@pytest.mark.parametrize("function", ["bring_back", "_start_helper"])
+def test_the_helper_as_relaunch_really_starts_it_is_refused():
+    """Not a hand-written argv: the one relaunch builds, through its
+    stdlib-only intermediate, which carries the helper's command line as its
+    arguments."""
+    import subprocess
+    import sys
+
+    import reloaded.relaunch as relaunch_mod
+
+    helper = relaunch_mod._helper_argv((20, 100.0))
+    for argv in (helper, [sys.executable, "-I", "-c", relaunch_mod._INTERMEDIATE,
+                          "0", "0", "log", *helper]):
+        with pytest.raises(AssertionError, match="relaunch's helper"):
+            subprocess.Popen(argv)
+
+
+@pytest.mark.parametrize("function", ["bring_back", "_end"])
 def test_starting_relaunchs_helper_for_real_is_refused(function):
     """It is detached, outlives the suite, and types /exit into the session
     it watches - under a test, possibly the one running the suite."""

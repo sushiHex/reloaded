@@ -12,7 +12,9 @@ launcher is right there in it.
 from __future__ import annotations
 
 import reloaded.discover as discover_mod
+import reloaded.win32 as win32_mod
 from reloaded.discover import HAND, RELOADED, launcher_kind
+from reloaded.win32 import Proc
 
 RELOADED_CMDLINE = [
     "pwsh", "-NoExit", "-Command",
@@ -25,13 +27,13 @@ HAND_CMDLINE = [r"C:\Program Files\PowerShell\7\pwsh.exe"]
 
 
 class _Proc:
-    def __init__(self, ppid, cmdline=None, raises=None):
-        self._ppid = ppid
+    def __init__(self, cmdline=None, raises=None, created=1.0):
         self._cmdline = cmdline or []
         self._raises = raises
+        self._created = created
 
-    def ppid(self):
-        return self._ppid
+    def create_time(self):
+        return self._created
 
     def cmdline(self):
         if self._raises:
@@ -40,31 +42,26 @@ class _Proc:
 
 
 def _stub(monkeypatch, parent):
-    """psutil.Process(pid) -> the session, whose parent is `parent`."""
-    procs = {999: _Proc(ppid=1), 1: parent}
-
+    """Session 999 under shell 1, which psutil reads as `parent`."""
     class _Fake:
-        Error = Exception
-        NoSuchProcess = Exception
-        AccessDenied = Exception
-
         @staticmethod
         def Process(pid):
-            if pid not in procs:
+            if pid != 1:
                 raise LookupError(pid)
-            return procs[pid]
+            return parent
 
-    monkeypatch.setattr(discover_mod, "_psutil", _Fake, raising=False)
-    return _Fake
+    monkeypatch.setattr(discover_mod, "_ps", lambda: _Fake)
+    monkeypatch.setattr(win32_mod, "process_table", lambda: {
+        999: Proc(1, "claude.exe", 2.0), 1: Proc(0, "pwsh.exe", 1.0)})
 
 
 def test_a_shell_running_the_launcher_is_reloaded_launched(monkeypatch):
-    _stub(monkeypatch, _Proc(ppid=0, cmdline=RELOADED_CMDLINE))
+    _stub(monkeypatch, _Proc(cmdline=RELOADED_CMDLINE))
     assert launcher_kind(999) == RELOADED
 
 
 def test_a_plain_interactive_shell_is_hand_launched(monkeypatch):
-    _stub(monkeypatch, _Proc(ppid=0, cmdline=HAND_CMDLINE))
+    _stub(monkeypatch, _Proc(cmdline=HAND_CMDLINE))
     assert launcher_kind(999) == HAND
 
 
@@ -73,13 +70,20 @@ def test_an_unreadable_parent_is_treated_as_hand_launched(monkeypatch):
     relaunch that no loop will ever perform, then declares failure. Assuming
     `hand` means it types the launcher into a shell - which a reloaded tab,
     having closed itself, will not be around to receive."""
-    _stub(monkeypatch, _Proc(ppid=0, raises=PermissionError("denied")))
+    _stub(monkeypatch, _Proc(raises=PermissionError("denied")))
     assert launcher_kind(999) == HAND
 
 
 def test_a_vanished_process_is_treated_as_hand_launched(monkeypatch):
-    _stub(monkeypatch, _Proc(ppid=0, cmdline=HAND_CMDLINE))
+    _stub(monkeypatch, _Proc(cmdline=HAND_CMDLINE))
     assert launcher_kind(12345) == HAND
+
+
+def test_a_shell_pid_handed_out_again_is_hand_launched(monkeypatch):
+    """The table named the session's shell; the process at that pid now
+    started later. Its command line says nothing about this session's tab."""
+    _stub(monkeypatch, _Proc(cmdline=RELOADED_CMDLINE, created=60.0))
+    assert launcher_kind(999) == HAND
 
 
 def test_the_marker_is_the_launcher_variable_not_the_word_reloaded(monkeypatch):
@@ -87,7 +91,6 @@ def test_the_marker_is_the_launcher_variable_not_the_word_reloaded(monkeypatch):
     Write-Host banner AND in a hand-launched shell's window title. Matching on
     it would classify by repo name."""
     _stub(monkeypatch, _Proc(
-        ppid=0,
         cmdline=[r"C:\Program Files\PowerShell\7\pwsh.exe", "-WorkingDirectory",
                  r"C:\Users\kfaim\repos\reloaded"],
     ))

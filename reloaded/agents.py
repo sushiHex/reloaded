@@ -110,6 +110,16 @@ class Agent:
     # the tab - which a first bare word that is neither is not: a prompt.
     subcommands: tuple = ()
     session_subcommands: tuple = ()
+    # PowerShell statements a tab runs ahead of this kind's agent, each one
+    # setting up the environment it starts in (deploy.launcher_command). Every
+    # tab's shell is a child of Windows Terminal's one long-lived process, so
+    # only a statement inside the tab reaches the agent: a sanitised `env=`
+    # on the `wt` stub does not.
+    launch_env: tuple = ()
+    # Whether a tab falls back to a new conversation where resuming the
+    # directory's latest found none (`nothing_to_resume`). Only for a kind
+    # whose `resume_latest` fails there instead of starting one itself.
+    fresh_fallback: bool = False
 
 
 def _codex_home() -> str:
@@ -127,7 +137,7 @@ def _claude_home() -> str:
 
     CLAUDE_CONFIG_DIR moves it ("the configuration home (CLAUDE_CONFIG_DIR)",
     2.1.296), and its conversations with it. Read past, the folder that
-    deploy.nothing_to_resume looks in would be empty beside a real
+    `nothing_to_resume` looks in would be empty beside a real
     conversation - the one case its fallback must never start a new one in.
     """
     return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(
@@ -175,6 +185,23 @@ CLAUDE = Agent(
     session_id_env="CLAUDE_CODE_SESSION_ID",
     session_pid_env="CLAUDE_PID",
     title_mark="​",  # ZERO WIDTH SPACE
+    launch_env=(
+        # Claude Code marks the shells it spawns with CLAUDE_CODE_CHILD_SESSION.
+        # `up` and `restart` are normally run from inside a Claude Code
+        # session, so without this every tab inherits the marker, decides it
+        # is a nested child, and silently disables transcript saving - the
+        # sessions come back looking healthy but stop recording history, so
+        # the next `--continue` finds nothing. Assigning $null removes the
+        # variable outright rather than setting it empty, so children of the
+        # shell do not see it at all (verified).
+        "$env:CLAUDE_CODE_CHILD_SESSION=$null",
+        # Suppresses the resume-return prompt ("compact or continue as-is") by
+        # pushing the token gate out of reach. Scoped to the launched process
+        # only - not a global variable - and it does not affect mid-session
+        # auto-compaction.
+        "$env:CLAUDE_CODE_RESUME_TOKEN_THRESHOLD='999999999'",
+    ),
+    fresh_fallback=True,
 )
 
 CODEX = Agent(
@@ -363,7 +390,7 @@ def resuming(kind, command: str) -> str:
     agent = for_kind(kind)
     if not command or not agent.resume_latest or not agent.resume_by_id:
         return command
-    # Judged on what PowerShell passes, kept as written: `_format_command`
+    # Judged on what PowerShell passes, kept as written: `format_command`
     # quotes a whole `--system-prompt=has spaces` argument, and read raw that
     # option looked like prompt text and was dropped. The raw form is what is
     # rejoined, so the result is still the same valid PowerShell.
@@ -517,12 +544,95 @@ def conversations_dir(kind, cwd: str) -> str:
     return os.path.join(CLAUDE.sessions_dir, name)
 
 
+def nothing_to_resume(kind, cwd: str) -> str:
+    """The test, in the tab, that a resume of the latest conversation failed
+    for want of one (`fresh`) - or "" for a kind with no `fresh_fallback`, or
+    a directory whose folder of conversations is not known.
+
+    Measured on Claude Code 2.1.296: it exits 1, and the directory's folder
+    (`conversations_dir`) holds no conversation. Both, because neither alone
+    is that failure. /exit returns 0, and so does declining Claude Code's
+    folder-trust dialog. An exit 1 where a conversation exists is a resume
+    that failed some other way: a new conversation there would become the
+    latest, the one every later restart continues. The folder is looked at on
+    every pass, since a restart can come before the first conversation exists
+    or after.
+
+    Not bounded by the startup grace. In a directory not yet trusted, Claude
+    asks first and looks for a conversation only once answered - measured,
+    exit 1 at 35s - which is how a brand-new repo first opens. A session that
+    was worked in has a conversation to show for it.
+    """
+    folder = conversations_dir(kind, cwd) if for_kind(kind).fresh_fallback else ""
+    if not folder:
+        return ""
+    return (f"$LASTEXITCODE -eq 1 -and "
+            # The first file answers it: stop listing there, however many.
+            f"-not (Get-ChildItem -LiteralPath '{pwsh.escape(folder)}' -Filter *.jsonl "
+            f"-ErrorAction SilentlyContinue | Select-Object -First 1)")
+
+
 _SINGLE = pwsh.SINGLE_QUOTES
+
+_SAFE_EXE = re.compile(r"[A-Za-z0-9._+-]+")
+
+# Everything PowerShell will not read as syntax: no space, no metacharacter.
+# An allowlist rather than a list of things to escape, because the cost of
+# forgetting one is a captured argument being executed as a command. `@` only
+# after the first character: leading, `@name` is splatting, and PowerShell
+# passed $null where `@session` was meant.
+_SAFE_ARG = re.compile(r"[A-Za-z0-9._+=:/\\%-][A-Za-z0-9._+=:/\\@%-]*")
+
+
+def _ps_arg(arg: str) -> str:
+    """One captured argument, safe to paste into a PowerShell command line.
+
+    A plain token is left alone, which keeps the common case (`resume`,
+    `--last`) readable in a saved layout. Anything else is single-quoted
+    (pwsh.literal), which nothing inside can escape.
+
+    Double quotes would not do: PowerShell expands `$` inside them, so a
+    captured argument holding `$(...)` would have run rather than been passed.
+    """
+    if arg and _SAFE_ARG.fullmatch(arg):
+        return arg
+    return pwsh.literal(arg)
+
+
+def format_command(argv: list) -> str:
+    """One process's argv as a command line safe to paste into PowerShell -
+    the form `_ps_tokens` reads back.
+
+    The executable is reduced to its bare name: an absolute path would pin the
+    saved layout to one install location, and every agent binary is on PATH by
+    the time readiness lets a deploy start.
+
+    Returns "" when there is nothing usable, which the caller treats as "use
+    the kind's default" rather than as a failure. A capture that dropped a tab
+    because one cmdline was unreadable would be worse than one that relaunches
+    it with default flags.
+
+    The result is spliced into a PowerShell command by deploy.launcher_command,
+    so every argument is quoted for PowerShell rather than only the ones with
+    spaces in them. Single quotes, not double: PowerShell expands `$` inside
+    double quotes, so a captured argument holding `$(...)` would have run.
+    """
+    if not argv:
+        return ""
+
+    exe = os.path.splitext(os.path.basename(argv[0]))[0]
+    if not exe or not _SAFE_EXE.fullmatch(exe):
+        # argv[0] is the command itself, so it cannot be quoted - quoting it
+        # would make PowerShell print the name rather than run it. An
+        # executable whose name is not a plain word is not something to invoke
+        # on the strength of a guess; the kind's default is the safer answer.
+        return ""
+    return " ".join([exe] + [_ps_arg(a) for a in argv[1:]])
 
 
 def _ps_tokens(command: str) -> list:
     """(start, end, text, quoted, value) for each argument of a PowerShell
-    command line, in the form discover._format_command writes: separated by
+    command line, in the form `format_command` writes: separated by
     whitespace outside quotes; inside single quotes - any of the five
     characters PowerShell reads as one - a doubled quote is a literal one.
     `text` is the raw token, `value` what PowerShell passes."""

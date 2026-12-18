@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import cli_args, OpaqueTab
+from conftest import census_of, cli_args, OpaqueTab, target
 import reloaded.__main__ as main_mod
 from reloaded.discover import HAND, RELOADED
 from reloaded.paths import norm
@@ -36,8 +36,8 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(main_mod, "layout_path", lambda n: tmp_path / "l.json")
     monkeypatch.setattr(main_mod.discover_mod, "transcript_index", lambda *a, **k: {})
     monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: dict(w["pids"]))
-    monkeypatch.setattr(main_mod.discover_mod, "sweep",
-                        lambda: (main_mod.discover_mod.live_sessions(), {}))
+    monkeypatch.setattr(main_mod.discover_mod, "census",
+                        lambda: census_of(main_mod.discover_mod.live_sessions()))
     monkeypatch.setattr(main_mod.discover_mod, "launcher_kind",
                         lambda pid: w["kinds"][
                             next(c for c, p in w["pids"].items() if p == pid)])
@@ -50,7 +50,7 @@ def world(monkeypatch, tmp_path):
 
     def plan_down(repos_root, **kw):
         only = {norm(c) for c in (kw.get("only") or [])}
-        targets = [main_mod.teardown_mod.Target(f"t{i}", c, w["pids"][norm(c)], OpaqueTab())
+        targets = [target(f"t{i}", c, w["pids"][norm(c)], OpaqueTab())
                    for i, c in enumerate([CWD_H, CWD_R])
                    if not only or norm(c) in only]
         if not targets:
@@ -64,7 +64,7 @@ def world(monkeypatch, tmp_path):
         before = kw.get("before_exit")
         exited = []
         for plan in plans:
-            for title, cwd, _pid, _i in plan.targets:
+            for title, cwd, *_ in plan.targets:
                 if before:
                     before(cwd)
                 exited.append((title, cwd))
@@ -163,7 +163,7 @@ def test_a_hand_launched_timeout_does_not_claim_a_restart_is_armed(world, capsys
     expect a restart that cannot happen."""
     def execute_timeout(plans, log=print, **kw):
         for plan in plans:
-            for title, cwd, _p, _i in plan.targets:
+            for title, cwd, *_ in plan.targets:
                 if kw.get("before_exit"):
                     kw["before_exit"](cwd)
         return {"exited": [], "timed_out": [("t0", CWD_H)],

@@ -14,13 +14,15 @@ import os
 import time
 import types
 
-import psutil
 import pytest
 
+from conftest import target
 import reloaded.__main__ as main_mod
 import reloaded.discover as discover_mod
 import reloaded.teardown as teardown_mod
+import reloaded.win32 as win32_mod
 from reloaded.deploy import RESTART_MARKER_TTL_SECONDS
+from reloaded.win32 import Proc
 
 NEW_LOOP = ["pwsh", "-NoExit", "-Command",
             "$rlNext=$null; $rlOwn='C:\\x\\shell-' + $PID + '.marker'; "
@@ -36,17 +38,17 @@ def _table(monkeypatch, shell_cmdline=None, unreadable=False):
             raise PermissionError("denied")
         return list(shell_cmdline)
 
-    shell = types.SimpleNamespace(pid=10, cmdline=cmdline)
-    session = types.SimpleNamespace(pid=20, parent=lambda: shell)
-    procs = {20: session, 10: shell}
+    shell = types.SimpleNamespace(pid=10, cmdline=cmdline, create_time=lambda: 1.0)
 
     def process(pid):
-        if pid not in procs:
+        if pid != 10:
             raise LookupError(pid)
-        return procs[pid]
+        return shell
 
     monkeypatch.setattr(discover_mod, "_ps",
                         lambda: types.SimpleNamespace(Process=process))
+    monkeypatch.setattr(win32_mod, "process_table", lambda: {
+        20: Proc(10, "claude.exe", 2.0), 10: Proc(0, "pwsh.exe", 1.0)})
 
 
 def test_a_loop_with_its_own_marker_is_addressed_by_its_shell(monkeypatch):
@@ -93,7 +95,7 @@ def test_the_snapshot_reads_the_marker_shell_while_the_session_lives(monkeypatch
                         lambda pid: main_mod.discover_mod.RELOADED)
     monkeypatch.setattr(main_mod.discover_mod, "marker_shell", lambda pid: 10)
     plan = teardown_mod.WindowPlan(hwnd=1, total_tabs=1, targets=[
-        teardown_mod.Target("shared", r"C:\repos\shared", 20, object())])
+        target("shared", r"C:\repos\shared", 20, object())])
 
     [s] = main_mod._snapshot_restarts([plan], types.SimpleNamespace())
 
@@ -110,7 +112,7 @@ def test_a_hand_started_session_reads_no_marker_shell(monkeypatch):
     monkeypatch.setattr(main_mod.discover_mod, "marker_shell",
                         lambda pid: pytest.fail("no loop reads a marker there"))
     plan = teardown_mod.WindowPlan(hwnd=1, total_tabs=1, targets=[
-        teardown_mod.Target("shared", r"C:\repos\shared", 20, object())])
+        target("shared", r"C:\repos\shared", 20, object())])
 
     [s] = main_mod._snapshot_restarts([plan], types.SimpleNamespace())
 
@@ -145,10 +147,10 @@ def test_a_gone_session_is_not_armed(monkeypatch):
     monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: True)
     monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes",
                         lambda keys, **k: 0)
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: False)
+    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: False)
     armed = []
 
-    sent = teardown_mod._send_exit(1, object(), pid=4321,
+    sent = teardown_mod._send_exit(1, target("app", r"C:\repos\app", 4321, object()),
                                    before_send=lambda: armed.append(1))
 
     assert armed == []
@@ -160,9 +162,9 @@ def test_a_running_session_is_armed_before_its_keys(monkeypatch):
     monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: True)
     monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes",
                         lambda keys, **k: order.append("keys") or 2)
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
+    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: True)
 
-    teardown_mod._send_exit(1, object(), pid=4321,
+    teardown_mod._send_exit(1, target("app", r"C:\repos\app", 4321, object()),
                             before_send=lambda: order.append("arm"))
 
     assert order == ["arm", "keys"]

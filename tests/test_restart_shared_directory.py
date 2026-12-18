@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import cli_args, OpaqueTab
+from conftest import census_of, cli_args, OpaqueTab, target
 import reloaded.__main__ as main_mod
 from reloaded.paths import norm
 
@@ -31,7 +31,7 @@ ALONE = r"C:\repos\alone"
 def _plan(*cwds):
     return main_mod.teardown_mod.WindowPlan(
         hwnd=1, total_tabs=len(cwds),
-        targets=[main_mod.teardown_mod.Target(c.rsplit("\\", 1)[-1], c, 111,
+        targets=[target(c.rsplit("\\", 1)[-1], c, 111,
                                               OpaqueTab())
                  for c in cwds])
 
@@ -41,14 +41,18 @@ def desktop(monkeypatch):
     """A machine with both directories live, crowding settable per test."""
     state = {"crowded": {}, "swept": 0, "executed": 0}
 
-    def _sweep():
+    def _census():
         state["swept"] += 1
-        return ({norm(SHARED): 111, norm(ALONE): 222}, dict(state["crowded"]))
+        found = {norm(SHARED): [(111, "claude")], norm(ALONE): [(222, "claude")]}
+        for cwd, kinds in state["crowded"].items():
+            found[cwd] = [(300 + i, k) for i, k in enumerate(kinds)]
+        return main_mod.discover_mod.Census(
+            found, {pid: 0.0 for s in found.values() for pid, _k in s})
 
-    monkeypatch.setattr(main_mod.discover_mod, "sweep", _sweep)
+    monkeypatch.setattr(main_mod.discover_mod, "census", _census)
     monkeypatch.setattr(
         main_mod.discover_mod, "live_sessions",
-        lambda: pytest.fail("a second process sweep for a question sweep() "
+        lambda: pytest.fail("a second process sweep for a question census() "
                             "already answered"))
     monkeypatch.setattr(main_mod.teardown_mod, "plan_down",
                         lambda root, **k: [_plan(SHARED, ALONE)])
@@ -140,8 +144,8 @@ def test_two_directories_of_one_name_are_refused_for_that_reason(desktop, monkey
     """#60: a tab is found by its title, its directory's name, so neither
     twin's tab could be found - and the refusal blamed Windows Terminal and
     UIA. Case does not separate them: Windows paths are case-insensitive."""
-    monkeypatch.setattr(main_mod.discover_mod, "sweep",
-                        lambda: ({norm(A_TWIN): 111, norm(B_TWIN): 222}, {}))
+    monkeypatch.setattr(main_mod.discover_mod, "census",
+                        lambda: census_of({norm(A_TWIN): 111, norm(B_TWIN): 222}))
 
     assert main_mod.cmd_restart_one(cli_args(), [A_TWIN]) == 1
 
@@ -153,8 +157,8 @@ def test_two_directories_of_one_name_are_refused_for_that_reason(desktop, monkey
 
 
 def test_the_check_costs_no_extra_walk_of_the_process_table(desktop):
-    """`sweep()` exists because asking these two questions separately pays two
-    process sweeps."""
+    """One census answers these questions and the teardown plan: asked
+    separately, they pay one process sweep each."""
     main_mod.cmd_restart_one(cli_args(), [ALONE])
 
     assert desktop["swept"] == 1

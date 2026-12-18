@@ -9,7 +9,6 @@ title can tell them apart; each session is placed by its tab's shell instead.
 from __future__ import annotations
 
 import os
-import sys
 import types
 from collections import Counter
 
@@ -447,27 +446,25 @@ def test_a_capture_that_lost_one_of_a_directorys_sessions_is_refused(tmp_path, m
     """Guarded by directory, keeping the Claude tab made the lost Codex one
     look fine, and the reconcile wrote the loss over a good layout."""
     from reloaded.__main__ import _capture_shrinkage
-    monkeypatch.setattr(discover_mod, "running", lambda: Counter(
-        {(norm(RETRO), "claude"): 1, (norm(RETRO), "codex"): 1}))
+    census = discover_mod.Census({norm(RETRO): [(1, "claude"), (2, "codex")]})
     path = _saved(tmp_path, Tab(cwd=RETRO, title="retro", agent="claude"),
                   Tab(cwd=RETRO, title="retro", agent="codex"))
     fresh = make_layout([make_window([0, 0, 800, 600], [
         Tab(cwd=RETRO, title="retro", agent="claude")])])
 
-    assert "retro" in _capture_shrinkage(fresh, path, {norm(RETRO): 1})
+    assert "retro" in _capture_shrinkage(fresh, path, census)
 
 
 def test_losing_one_of_two_same_kind_sessions_is_refused(tmp_path, monkeypatch):
     """Matched as a set, the surviving Claude tab stood in for both."""
     from reloaded.__main__ import _capture_shrinkage
-    monkeypatch.setattr(discover_mod, "running", lambda: Counter(
-        {(norm(RETRO), "claude"): 2}))
+    census = discover_mod.Census({norm(RETRO): [(1, "claude"), (2, "claude")]})
     path = _saved(tmp_path, Tab(cwd=RETRO, title="retro", agent="claude"),
                   Tab(cwd=RETRO, title="retro", agent="claude"))
     fresh = make_layout([make_window([0, 0, 800, 600], [
         Tab(cwd=RETRO, title="retro", agent="claude")])])
 
-    assert "retro" in _capture_shrinkage(fresh, path, {norm(RETRO): 1})
+    assert "retro" in _capture_shrinkage(fresh, path, census)
 
 
 def test_status_names_a_live_session_the_saved_layout_lacks(tmp_path, monkeypatch, capsys):
@@ -492,14 +489,13 @@ def test_status_names_a_live_session_the_saved_layout_lacks(tmp_path, monkeypatc
 
 def test_a_directorys_session_the_user_closed_is_let_go(tmp_path, monkeypatch):
     from reloaded.__main__ import _capture_shrinkage
-    monkeypatch.setattr(discover_mod, "running", lambda: Counter(
-        {(norm(RETRO), "claude"): 1}))
+    census = discover_mod.Census({norm(RETRO): [(1, "claude")]})
     path = _saved(tmp_path, Tab(cwd=RETRO, title="retro", agent="claude"),
                   Tab(cwd=RETRO, title="retro", agent="codex"))
     fresh = make_layout([make_window([0, 0, 800, 600], [
         Tab(cwd=RETRO, title="retro", agent="claude")])])
 
-    assert _capture_shrinkage(fresh, path, {norm(RETRO): 1}) == ""
+    assert _capture_shrinkage(fresh, path, census) == ""
 
 
 def test_status_counts_a_directorys_missing_codex_tab(tmp_path, monkeypatch, capsys):
@@ -562,7 +558,7 @@ def test_a_tab_shell_far_up_the_line_still_places_its_session(monkeypatch):
 
 def _machine(monkeypatch, table, *, cwds, shells):
     monkeypatch.setattr(win32_mod, "process_table", lambda: table)
-    monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(
+    monkeypatch.setattr(discover_mod, "_ps", lambda: types.SimpleNamespace(
         Process=lambda pid: types.SimpleNamespace(
             cwd=lambda: cwds[pid], create_time=lambda: table[pid].created)))
     monkeypatch.setattr(win32_mod, "tab_shells", lambda: shells)

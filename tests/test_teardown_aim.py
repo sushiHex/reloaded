@@ -17,10 +17,11 @@ from __future__ import annotations
 
 import pytest
 
+import reloaded.discover as discover_mod
 import reloaded.tabs as tabs_mod
 import reloaded.teardown as teardown_mod
 import reloaded.win32 as win32_mod
-from conftest import SelectableTab
+from conftest import SelectableTab, target
 
 
 @pytest.fixture
@@ -40,21 +41,19 @@ def predicate(monkeypatch):
 def test_a_terminal_that_lost_focus_gets_no_more_keys(predicate, monkeypatch):
     """The gap a selection-only check leaves wide open. The tab is selected,
     the session is alive, and the keystroke goes to whatever is in front."""
-    import psutil
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
+    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: True)
     monkeypatch.setattr(win32_mod, "is_foreground", lambda hwnd: False)
 
-    teardown_mod._send_exit(1, SelectableTab(), pid=4321)
+    teardown_mod._send_exit(1, target("app", r"C:\repos\app", 4321, SelectableTab()))
 
     assert predicate["ask"]() is False
 
 
 def test_a_focused_terminal_showing_the_right_tab_gets_the_rest(predicate, monkeypatch):
-    import psutil
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
+    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: True)
     monkeypatch.setattr(win32_mod, "is_foreground", lambda hwnd: True)
 
-    teardown_mod._send_exit(1, SelectableTab(), pid=4321)
+    teardown_mod._send_exit(1, target("app", r"C:\repos\app", 4321, SelectableTab()))
 
     assert predicate["ask"]() is True
 
@@ -62,12 +61,11 @@ def test_a_focused_terminal_showing_the_right_tab_gets_the_rest(predicate, monke
 def test_the_foreground_is_checked_against_this_window(predicate, monkeypatch):
     """Not "is any terminal in front" - is THIS one."""
     asked_for = []
-    import psutil
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
+    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: True)
     monkeypatch.setattr(win32_mod, "is_foreground",
                         lambda hwnd: asked_for.append(hwnd) or True)
 
-    teardown_mod._send_exit(0xABC, SelectableTab(), pid=4321)
+    teardown_mod._send_exit(0xABC, target("app", r"C:\repos\app", 4321, SelectableTab()))
     predicate["ask"]()
 
     assert asked_for == [0xABC]
@@ -78,8 +76,9 @@ def test_the_foreground_is_checked_against_this_window(predicate, monkeypatch):
 
 def test_an_unreachable_tab_reports_that_nothing_was_typed(monkeypatch):
     monkeypatch.setattr(tabs_mod, "select_tab", lambda hwnd, item, **kw: False)
+    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: True)
 
-    sent = teardown_mod._send_exit(1, SelectableTab(), pid=4321)
+    sent = teardown_mod._send_exit(1, target("app", r"C:\repos\app", 4321, SelectableTab()))
 
     assert sent.reached is False
     assert sent.keys == 0
@@ -90,10 +89,11 @@ def test_a_target_that_had_already_gone_reports_zero_keys(monkeypatch):
     describe something that did not happen, in the log a user reads to decide
     whether to go looking."""
     monkeypatch.setattr(tabs_mod, "select_tab", lambda hwnd, item, **kw: True)
+    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: False)
     monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes",
                         lambda keys, **kw: 0)
 
-    sent = teardown_mod._send_exit(1, SelectableTab(), pid=4321)
+    sent = teardown_mod._send_exit(1, target("app", r"C:\repos\app", 4321, SelectableTab()))
 
     assert sent.reached is True
     assert sent.keys == 0
@@ -101,10 +101,11 @@ def test_a_target_that_had_already_gone_reports_zero_keys(monkeypatch):
 
 def test_a_partial_send_is_not_reported_as_a_whole_one(monkeypatch):
     monkeypatch.setattr(tabs_mod, "select_tab", lambda hwnd, item, **kw: True)
+    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: True)
     monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes",
                         lambda keys, **kw: 1)
 
-    sent = teardown_mod._send_exit(1, SelectableTab(), quit_keys=("a", "b"), pid=4321)
+    sent = teardown_mod._send_exit(1, target("app", r"C:\repos\app", 4321, SelectableTab()))
 
     assert sent.keys == 1
 
@@ -118,7 +119,7 @@ def test_the_log_says_already_gone_rather_than_sent(monkeypatch, teardown_deskto
     lines = []
     plan = teardown_mod.WindowPlan(
         hwnd=1, total_tabs=2,
-        targets=[teardown_mod.Target("app", r"C:\repos\app", 9, SelectableTab())])
+        targets=[target("app", r"C:\repos\app", 9, SelectableTab())])
     result = teardown_mod.execute_down([plan], log=lines.append)
 
     joined = "\n".join(lines)
@@ -130,17 +131,16 @@ def test_the_log_says_already_gone_rather_than_sent(monkeypatch, teardown_deskto
 def _zero_keys_from_a_live_session(monkeypatch, teardown_desktop, *, alive_after: bool):
     """execute_down for one session that is running when its tab is
     reached, sends no quit key, and then is gone or is not."""
-    import psutil
     answers = iter([True])  # asked first as the tab is reached
     teardown_desktop(typed=0)
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: next(answers, alive_after))
+    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: next(answers, alive_after))
     monkeypatch.setattr(teardown_mod.time, "sleep", lambda s: None)
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0)
 
     lines = []
     plan = teardown_mod.WindowPlan(
         hwnd=1, total_tabs=2,
-        targets=[teardown_mod.Target("app", r"C:\repos\app", 9, SelectableTab())])
+        targets=[target("app", r"C:\repos\app", 9, SelectableTab())])
     teardown_mod.execute_down([plan], log=lines.append)
     return "\n".join(lines)
 

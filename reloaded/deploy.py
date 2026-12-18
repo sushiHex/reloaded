@@ -31,25 +31,6 @@ STAGGER_SECONDS = 4
 # pure added serial latency for the same one-time settling.
 GEOMETRY_SETTLE_SECONDS = 0.3
 
-# Suppresses the resume-return prompt ("compact or continue as-is") by pushing
-# the token gate out of reach. Scoped to the launched process only — it is not a
-# global env var, and it does not affect mid-session auto-compaction.
-RESUME_SUPPRESSOR = "$env:CLAUDE_CODE_RESUME_TOKEN_THRESHOLD='999999999'"
-
-# Claude Code marks the shells it spawns with CLAUDE_CODE_CHILD_SESSION. `up`
-# and `restart` are normally run from inside a Claude Code session, so without
-# this every tab we launch inherits the marker, decides it is a nested child,
-# and silently disables transcript saving — the sessions come back looking
-# healthy but stop recording history, so the next `--continue` finds nothing.
-#
-# Cleared per tab rather than by passing a sanitised env= to the Popen below:
-# Windows Terminal hosts every window in one process, so a new tab inherits
-# that long-lived process's environment, not the environment of the short-lived
-# `wt` stub we spawn. Only a statement running inside the tab is reliable.
-# In PowerShell assigning $null removes the variable outright rather than
-# setting it empty, so children of this shell do not see it at all (verified).
-CHILD_SESSION_CLEAR = "$env:CLAUDE_CODE_CHILD_SESSION=$null"
-
 CLAUDE_STARTED_AT = "$rlStart=Get-Date"
 
 
@@ -205,27 +186,6 @@ def ended_prompt(name: str, binary: str, cwd: str, kind: str) -> str:
             f"$rlNext=$rlRan }} else {{ {ask} }}; "
             "$rlStart=Get-Date")
 
-def nothing_to_resume(folder: str) -> str:
-    """The test, in the tab, that a resume of the latest conversation failed
-    for want of one (agents.fresh): it exited 1, and `folder`
-    (agents.conversations_dir) holds no conversation.
-
-    Both, because neither alone is that failure. /exit returns 0, and so does
-    declining Claude Code's folder-trust dialog (measured, 2.1.296). An exit 1
-    where a conversation exists is a resume that failed some other way: a new
-    conversation there would become the latest, the one every later restart
-    continues. The folder is looked at on every pass, since a restart can come
-    before the first conversation exists or after.
-
-    Not bounded by the startup grace. In a directory not yet trusted, Claude
-    asks first and looks for a conversation only once answered - measured,
-    exit 1 at 35s - which is how a brand-new repo first opens. A session that
-    was worked in has a conversation to show for it.
-    """
-    return (f"$LASTEXITCODE -eq 1 -and "
-            # The first file answers it: stop listing there, however many.
-            f"-not (Get-ChildItem -LiteralPath '{pwsh.escape(folder)}' -Filter *.jsonl "
-            f"-ErrorAction SilentlyContinue | Select-Object -First 1)")
 
 # How long a restart marker stays good for. `restart` writes one, then has at
 # most teardown.EXIT_TIMEOUT_SECONDS to get the session to end, so anything
@@ -360,28 +320,30 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
 
     `command` is what capture read off the live process; empty falls back to
     the kind's default. `session_id` is the conversation capture saw it in,
-    which it resumes by name where known. Only that invocation differs
-    between agent kinds - the environment hygiene around it, the restart loop
-    and the ended prompt are properties of the shell and apply to
-    every tab.
+    which it resumes by name where known. What differs between agent kinds -
+    the invocation, the environment set up ahead of it
+    (agents.Agent.launch_env), and the fallback where it finds nothing to
+    resume (agents.nothing_to_resume) - is asked of the agent. The restart
+    loop and the ended prompt are properties of the shell and apply to every
+    tab.
 
     A conversation named and gone is not swapped for another: its resume
     fails on screen, where `--last` would open some other conversation and a
     fresh start an empty one.
     """
 
-    invocation = agents_mod.resuming(agent, command) or agents_mod.for_kind(agent).launch
+    kind = agents_mod.for_kind(agent)
+    invocation = agents_mod.resuming(agent, command) or kind.launch
     invocation = agents_mod.own_server(
         agent, agents_mod.resuming_exactly(agent, invocation, session_id))
     # The agent command alone, for a park to record (park_write).
     agent_command = invocation
-    fresh = agents_mod.fresh(agent, invocation)
-    folder = agents_mod.conversations_dir(agent, cwd)
-    if fresh and folder:
-        invocation += (f"; if ({nothing_to_resume(folder)}) "
-                       f"{{ $rlStart=Get-Date; {fresh} }}")
+    none_found = agents_mod.nothing_to_resume(agent, cwd)
+    fresh = agents_mod.fresh(agent, invocation) if none_found else ""
+    if fresh:
+        invocation += f"; if ({none_found}) {{ $rlStart=Get-Date; {fresh} }}"
     name = tab_title(cwd)
-    parts = [CHILD_SESSION_CLEAR, RESUME_SUPPRESSOR]
+    parts = list(kind.launch_env)
 
     if size_bytes >= SIZE_WARN_BYTES:
         warn = f"[reloaded] {name} - transcript {human_size(size_bytes)}, consider /compact"
@@ -396,7 +358,7 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
     # The restart loop runs again after each session the user starts with
     # Enter, markers and all; `break` in ended_prompt leaves for the shell.
     setup, loop = restart_loop(cwd, invocation)
-    binary = agents_mod.for_kind(agent).binary
+    binary = kind.binary
     # A parked tab opens at the prompt, its session not started, and records
     # itself again: the shell that parked it is gone, and this one is it now.
     setup += (f"$rlInv='{pwsh.escape(agent_command)}'; $rlRan=$null; $rlAgent=$null; "
@@ -472,6 +434,23 @@ def wt_argv_single_tab(cwd: str, size_bytes: int = 0,
     """Open one repo as a tab in the current window (`-w 0`)."""
     return ["wt", "-w", "0"] + new_tab_args(
         cwd, launcher_command(cwd, 0, size_bytes, agent, command), agent)
+
+
+def open_tab(cwd: str, size_bytes: int = 0, agent: str = agents_mod.DEFAULT_KIND,
+             command: str = "", *, launch: bool = True) -> list[str]:
+    """Open one repo as a tab in Windows Terminal's most recently used window,
+    and return the `wt` argv that does it - without running it when `launch`
+    is False, for a dry run that shows what would be.
+
+    The one way a single tab is opened outside a layout: `reloaded open`, and
+    `restart <repo>`'s fallback when a tab closed instead of relaunching.
+    `-w 0` is the MRU window, or a new one if there is none, so where the tab
+    lands is best-effort - see __main__._launch_single_tab.
+    """
+    argv = wt_argv_single_tab(cwd, size_bytes, agent, command)
+    if launch:
+        subprocess.Popen(argv, close_fds=True)
+    return argv
 
 
 def wt_argvs(name: str, rect: list[int], tabs: list[Tab], delays: list[int],

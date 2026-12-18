@@ -107,3 +107,30 @@ def test_open_falls_back_to_claude_for_a_repo_not_in_the_layout(spawned, monkeyp
     main_mod.cmd_open(cli_args(repo="somewhere-else"))
 
     assert "claude --dangerously-skip-permissions" in _command(spawned[0])
+
+
+# ── one way to open one tab ──────────────────────────────────────────────
+
+
+def test_open_and_the_restart_fallback_open_the_same_tab(spawned, monkeypatch):
+    """Both used to build their own argv and spawn it themselves - the
+    duplication that let one of them keep passing no agent while the other
+    learned to. They now go through deploy.open_tab."""
+    monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: {})
+    monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: True)
+
+    main_mod.cmd_open(cli_args(repo="constructicon"))
+    main_mod._launch_single_tab(_session())
+
+    assert len(spawned) == 2 and spawned[0] == spawned[1]
+
+
+def test_a_dry_run_shows_the_tab_without_opening_it(spawned, monkeypatch, capsys):
+    monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: {})
+    monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: True)
+
+    assert main_mod.cmd_open(cli_args(repo="constructicon", dry_run=True)) == 0
+
+    assert spawned == []
+    out = capsys.readouterr().out
+    assert "'wt'" in out and "claude --dangerously-skip-permissions" in out

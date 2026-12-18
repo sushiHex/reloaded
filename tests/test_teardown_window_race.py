@@ -17,7 +17,7 @@ import pytest
 
 import reloaded.tabs as tabs_mod
 import reloaded.teardown as teardown_mod
-from conftest import OpaqueTab
+from conftest import OpaqueTab, target
 
 CWD = r"C:\repos\app"
 
@@ -34,7 +34,7 @@ def desktop(monkeypatch, teardown_desktop):
 def _plan():
     return teardown_mod.WindowPlan(
         hwnd=0x10, total_tabs=1,
-        targets=[teardown_mod.Target("app", CWD, 111, OpaqueTab())])
+        targets=[target("app", CWD, 111, OpaqueTab())])
 
 
 def test_an_emptied_window_is_still_closed(desktop):
@@ -93,7 +93,7 @@ def test_a_window_with_untouched_tabs_still_says_so(desktop):
     desktop.tabs_now = []
     plan = teardown_mod.WindowPlan(
         hwnd=0x10, total_tabs=3,
-        targets=[teardown_mod.Target("app", CWD, 111, OpaqueTab())])
+        targets=[target("app", CWD, 111, OpaqueTab())])
     lines = []
 
     teardown_mod.execute_down([plan], log=lines.append)

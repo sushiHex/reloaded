@@ -50,20 +50,30 @@ capture rather than filled in by shell, which would put its tabs in start
 order; its sessions are then missing, and the save is refused. A restore then
 skips a tab only when that directory and agent kind are both already running.
 
-The rest of the tool is still keyed by normalized working directory: live
-discovery for restarts, and teardown's aim. `status` notes any
-directory hosting more than one agent, since `restart` refuses one and `down`
-may quit only one of its sessions. A restored layout records an agent kind and
-command, not a separate conversation ID. See
+Teardown aims by directory and kind. `plan_down` reads one census
+(`discover.census`, or the capture's own) and gives each target the session
+its tab holds there: the last of the kind the tab's title mark names, or with
+no mark the last in its directory. The target carries that session's pid,
+agent - and so its quit keys - and start time, and teardown waits on the pid
+only while it still names the process that started then
+(`discover.same_process`). A marked tab whose kind is not running in its
+directory is not a target. Restart's completion wait is still keyed by
+directory. `status` notes any directory hosting more than one agent, since
+`restart` refuses one and `down` acts on the first tab that resolves there. A
+restored layout records an agent kind and command, not a separate
+conversation ID. See
 [Codex session identity](codex-session-identity.md) for the investigation and
 limits of reconstructing identities from rollout files.
 
 `restart <repo>` refuses such a directory outright, and refuses the whole batch
-rather than the one repository. Two independent choices go into a target —
-discovery keeps the last process enumerated at a cwd, `plan_down` keeps the
-first tab that resolves to it — so the result can carry one session's pid
-beside another session's tab: the quit keys reach one, the wait watches the
-other, and the outcome is reported against the wrong one. `restart --self`
+rather than the one repository. A tab's kind mark tells a Claude tab from a
+Codex one only while the tab runs what it was opened for - a different CLI
+typed at its ended-session prompt runs under the old mark - two sessions of
+one kind there are told apart by nothing a tab shows, and an unmarked tab
+only names its directory - so a target can still
+carry one session's pid beside another session's tab: the quit keys reach one,
+the wait watches the other, and the outcome is reported against the wrong one
+(#78). `restart --self`
 does not refuse: it takes its session's pid from its own process ancestry and
 ends exactly that process.
 
@@ -174,7 +184,7 @@ takes the next argument even when it starts with `-`; an optional value
 Where `--continue` finds no conversation, Claude exits 1. That is at once, or,
 in a directory not yet trusted, once its folder-trust question is answered.
 The tab then runs the same command without the resume
-(`deploy.nothing_to_resume`), but only when Claude's folder for that directory
+(`agents.nothing_to_resume`), but only when Claude's folder for that directory
 holds no `*.jsonl` (`agents.conversations_dir`). The folder is the path with
 every character but a letter or digit replaced by `-`, under `projects` in
 `CLAUDE_CONFIG_DIR` or `~/.claude`. A name over 200 characters is cut and
@@ -260,7 +270,12 @@ Claude Code ends the process tree of the command it is running when it quits,
 and the command is still running then - waiting for that quit - so a helper
 started from it directly died with the session. It is spawned windowless and
 with breakaway-from-job, and nothing changes if Windows refuses that. The
-helper removes the marker if the session outlives its wait.
+dispatcher builds the helper's command line, and the intermediate runs a
+standard-library-only program that starts it: importing the package there
+roughly doubled its cost. Before sending the quit keys the helper waits to be
+outside the session's tree: it walks its line once, then asks only whether
+the processes between it and the session are still there. It removes the
+marker if the session outlives its wait.
 
 Once the session is gone, the helper has nobody to tell, so each attempt
 leaves a record in `~/.reloaded/attempts/` for the next `--self` in that
@@ -292,10 +307,11 @@ bytes beside the transcript as `.torn`. `capture` prunes these backups after
 30 days. The repair index remains Claude-only so a Codex rollout is never
 truncated on a Claude session's behalf.
 
-The launcher clears `CLAUDE_CODE_CHILD_SESSION` for its child and sets
-`CLAUDE_CODE_RESUME_TOKEN_THRESHOLD=999999999`. The project observed that the
-latter suppresses Claude's resume-summary choice without changing automatic
-compaction; this is version-dependent behavior, not a guaranteed API contract.
+A Claude tab's launcher clears `CLAUDE_CODE_CHILD_SESSION` for its child and
+sets `CLAUDE_CODE_RESUME_TOKEN_THRESHOLD=999999999` (`agents.Agent.launch_env`;
+a Codex tab runs neither). The project observed that the latter suppresses
+Claude's resume-summary choice without changing automatic compaction; this is
+version-dependent behavior, not a guaranteed API contract.
 
 ## Automation
 

@@ -33,7 +33,7 @@ def processes(monkeypatch):
     procs = []
     monkeypatch.setattr(win32_mod, "process_table",
                         lambda: {p.pid: Proc(0, p.name, 0.0) for p in procs})
-    monkeypatch.setitem(__import__("sys").modules, "psutil", types.SimpleNamespace(
+    monkeypatch.setattr(discover_mod, "_ps", lambda: types.SimpleNamespace(
         Process=lambda pid: types.SimpleNamespace(
             cwd=lambda: {p.pid: p.cwd for p in procs}[pid], create_time=lambda: 0.0)))
     return procs
@@ -43,14 +43,14 @@ def test_one_agent_per_directory_is_not_crowded(processes):
     processes += [_Proc("claude.exe", 1, r"C:\repos\app"),
                   _Proc("codex.exe", 2, r"C:\repos\beta")]
 
-    assert discover_mod.sweep()[1] == {}
+    assert discover_mod.census().crowded() == {}
 
 
 def test_two_kinds_in_one_directory_are_named(processes):
     processes += [_Proc("codex.exe", 1, r"C:\repos\app"),
                   _Proc("claude.exe", 2, r"C:\repos\app")]
 
-    assert discover_mod.sweep()[1] == {norm(r"C:\repos\app"): ["claude", "codex"]}
+    assert discover_mod.census().crowded() == {norm(r"C:\repos\app"): ["claude", "codex"]}
 
 
 def test_two_of_the_same_kind_are_named_too(processes):
@@ -59,7 +59,7 @@ def test_two_of_the_same_kind_are_named_too(processes):
     processes += [_Proc("claude.exe", 1, r"C:\repos\app"),
                   _Proc("claude.exe", 2, r"C:\repos\app")]
 
-    assert discover_mod.sweep()[1] == {norm(r"C:\repos\app"): ["claude", "claude"]}
+    assert discover_mod.census().crowded() == {norm(r"C:\repos\app"): ["claude", "claude"]}
 
 
 def test_the_collapsed_session_map_is_unchanged(processes):
@@ -78,7 +78,7 @@ def test_the_highest_pid_holds_a_shared_directory(processes):
                   _Proc("codex.exe", 3, r"C:\repos\app")]
 
     assert discover_mod.live_sessions() == {norm(r"C:\repos\app"): 9}
-    assert discover_mod.live_agents() == {norm(r"C:\repos\app"): "claude"}
+    assert discover_mod.census().found[norm(r"C:\repos\app")][-1] == (9, "claude")
 
 
 def test_status_warns_about_a_shared_directory(monkeypatch, tmp_path, capsys):

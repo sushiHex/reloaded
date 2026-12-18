@@ -9,8 +9,6 @@ is a correctness question, not a formatting one.
 """
 from __future__ import annotations
 
-import sys
-
 import pytest
 
 import reloaded.discover as discover_mod
@@ -42,7 +40,7 @@ def _stub(monkeypatch, proc):
                 raise LookupError(pid)
             return proc
 
-    monkeypatch.setitem(sys.modules, "psutil", _Fake)
+    monkeypatch.setattr(discover_mod, "_ps", lambda: _Fake)
 
 
 def test_the_running_command_is_read_back(monkeypatch):
@@ -211,7 +209,7 @@ def test_an_unrelated_process_yields_neither_half(monkeypatch):
     # Nothing readable at all, from either end.
     _Proc([], image="codex.exe"),
     _Proc(raises=PermissionError("d"), name_raises=OSError("x")),
-    # An executable name that is not a plain word, which _format_command
+    # An executable name that is not a plain word, which agents.format_command
     # refuses to quote and therefore refuses to return.
     _Proc([r"C:\x\co dex;evil.exe"], image="co dex;evil.exe"),
 ], ids=["codex", "name-unreadable", "uppercase", "svchost", "node-shim",

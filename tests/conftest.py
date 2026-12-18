@@ -176,7 +176,7 @@ def _no_real_desktop_effects(monkeypatch, request):
             raise AssertionError(
                 f"a test tried to launch {name!r} for real. That opens a "
                 "window on the user's desktop, or starts an agent. Stub the "
-                "function that spawns it - _launch_single_tab, deploy.execute, "
+                "function that spawns it - deploy.open_tab, deploy.execute, "
                 "or whatever called Popen."
             )
         # Any process bootstrapped from relaunch, not one function name: the
@@ -313,6 +313,29 @@ def cli_args(**kw) -> types.SimpleNamespace:
     return types.SimpleNamespace(**d)
 
 
+def sessions_at(live: dict, kind: str = "claude") -> list:
+    """discover.Session for each {cwd: pid}, all of `kind`, outside any tab."""
+    import reloaded.discover as discover_mod
+
+    return [discover_mod.Session(pid, cwd, kind, 0.0, None) for cwd, pid in live.items()]
+
+
+def census_of(live: dict, kind: str = "claude"):
+    """The discover.Census of `sessions_at(live, kind)`."""
+    import reloaded.discover as discover_mod
+
+    return discover_mod.Census.of(sessions_at(live, kind))
+
+
+def target(title, cwd, pid, item, kind="claude", created=0.0):
+    """A teardown.Target for a session of `kind`. Production takes both the
+    kind and the start time from the census that found the session."""
+    import reloaded.agents as agents_mod
+    import reloaded.teardown as teardown_mod
+
+    return teardown_mod.Target(title, cwd, pid, item, agents_mod.for_kind(kind), created)
+
+
 def staggered_plan(n):
     """One planned window of `n` tabs at C:\\repos\\r<i>, staggered as `execute`
     staggers them."""
@@ -382,8 +405,7 @@ def teardown_desktop(monkeypatch):
     Returns the record: `selected` and `closed` (hwnds), `typed` (one tuple of
     keys per send), and `tabs_now`, the list `list_tab_items` answers with.
     """
-    import psutil
-
+    import reloaded.discover as discover_mod
     import reloaded.tabs as tabs_mod
     import reloaded.win32 as win32_mod
 
@@ -401,7 +423,7 @@ def teardown_desktop(monkeypatch):
         monkeypatch.setattr(win32_mod, "close_window",
                             lambda hwnd: desk.closed.append(hwnd) or True)
         monkeypatch.setattr(win32_mod, "is_wt_window", lambda hwnd: True)
-        monkeypatch.setattr(psutil, "pid_exists", lambda pid: False)
+        monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: False)
         return desk
 
     return install
@@ -435,8 +457,8 @@ def stub_capture_world(monkeypatch, tmp_path, capture_live, **overrides):
 
     `capture_live` stands in for the scan. The rest default to an empty machine:
     no live sessions, no transcripts, the layout at tmp_path/default.json and
-    the log at tmp_path/reloaded.log. Pass any of them by name to override it.
-    Returns the layout and log paths.
+    the log at tmp_path/reloaded.log. Pass any of them by name to override it
+    (`sessions` with `sessions_at`). Returns the layout and log paths.
     """
     import reloaded.__main__ as main_mod
 
@@ -446,7 +468,7 @@ def stub_capture_world(monkeypatch, tmp_path, capture_live, **overrides):
         "layout_path": (main_mod, lambda name: path),
         "log_path": (main_mod, lambda: log),
         "capture_live": (main_mod.capture_mod, capture_live),
-        "live_sessions": (main_mod.discover_mod, lambda: {}),
+        "sessions": (main_mod.discover_mod, lambda: []),
         "title_to_cwd": (main_mod.discover_mod, lambda idx: {}),
         "transcript_index": (main_mod.discover_mod, lambda: {}),
         "prune_torn_backups": (main_mod.transcript_mod, lambda d: []),

@@ -4,9 +4,7 @@ import pytest
 
 import reloaded.deploy as deploy_mod
 from reloaded.deploy import (
-    CHILD_SESSION_CLEAR,
     CLAUDE_STARTED_AT,
-    RESUME_SUPPRESSOR,
     LaunchResult,
     PlanEntry,
     _pick_window,
@@ -23,6 +21,9 @@ from conftest import MONITORS, make_layout as _layout, make_window as _window
 from reloaded.layout import LAYOUT_VERSION, Layout, Monitor, Tab, Window
 from reloaded.paths import norm, shell_file_parts, shell_marker, shell_stop
 from reloaded.pwsh import literal
+
+CHILD_SESSION_CLEAR = "$env:CLAUDE_CODE_CHILD_SESSION=$null"
+RESUME_SUPPRESSOR = "$env:CLAUDE_CODE_RESUME_TOKEN_THRESHOLD='999999999'"
 
 
 @pytest.mark.parametrize("var, suffix, named", [("$rlOwn", "marker", shell_marker),
@@ -69,6 +70,15 @@ def test_launcher_clears_the_inherited_child_session_marker():
     cmd = launcher_command(r"C:\repos\editor-app", 0, 1024)
     assert CHILD_SESSION_CLEAR in cmd
     assert cmd.index(CHILD_SESSION_CLEAR) < cmd.index("claude ")
+
+
+def test_a_claude_tab_sets_up_its_environment_first_in_the_agents_order():
+    """The setup is the agent's (agents.Agent.launch_env) and opens the
+    launcher, in the order it lists - the text every Claude tab ran before it
+    moved there."""
+    cmd = launcher_command(r"C:\repos\editor-app", 0, 1024)
+
+    assert cmd.startswith(f"{CHILD_SESSION_CLEAR}; {RESUME_SUPPRESSOR}; Write-Host ")
 
 
 def test_launcher_never_closes_its_tab():

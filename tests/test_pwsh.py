@@ -47,6 +47,8 @@ def test_readiness_runs_through_it(monkeypatch):
         return subprocess.CompletedProcess([], 0, stdout="1.24.0.0\n", stderr="")
 
     monkeypatch.setattr(pwsh, "run", run)
+    # The package API answers first; with nothing from it, PowerShell does.
+    monkeypatch.setattr(readiness_mod, "_packaged_wt_versions", lambda: [])
 
     assert readiness_mod.wt_version() == (1, 24, 0, 0)
     assert seen == [10]

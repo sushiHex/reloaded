@@ -9,13 +9,11 @@ import itertools
 import json
 import os
 import pathlib
-import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from typing import Container, Iterator, NamedTuple
 
-from . import pwsh
 from .agents import DEFAULT_KIND
 from .paths import norm
 
@@ -134,35 +132,20 @@ def owning_session(pid: int | None = None, depth: int = 12) -> tuple | None:
     `depth` bounds the walk. A parent chain should be three or four processes
     here; anything longer is a pid loop or a surprise, and neither is worth
     hanging on.
+
+    The line is read from one `win32.process_table`, not a psutil parent()
+    per hop, each of which snapshots every process on the machine. psutil is
+    asked only about the agent the walk stops at.
     """
-    from . import agents as agents_mod
-
-    by_process = agents_mod.BY_PROCESS
-    try:
-        proc = _ps().Process(os.getpid() if pid is None else pid)
-    except Exception:
-        return None
-
-    for _step in range(depth):
-        try:
-            proc = proc.parent()
-        except Exception:
-            return None
-        if proc is None:
-            return None
-        try:
-            kind = by_process.get((proc.name() or "").lower())
-        except Exception:
-            return None
-        if kind is None:
-            continue
+    for ancestor, kind, proc in _agents_above(os.getpid() if pid is None else pid,
+                                              depth):
         # A kind's background server runs commands for every session attached
         # to it - Codex 0.162.1's shared daemon runs each tab's tool calls
         # (measured) - so it is nobody's session, and nothing above it is
-        # this process's either: the walk ends. So does one whose command
-        # line cannot be read - walking past it could reach an outer
-        # session, and --self ends what it finds.
-        if _serving(proc, kind, unreadable=True):
+        # this process's either: the walk ends. So does an agent that cannot
+        # be read, or whose command line cannot - walking past it could
+        # reach an outer session, and --self ends what it finds.
+        if proc is None or _serving(proc, kind, unreadable=True):
             return None
         try:
             cwd = proc.cwd()
@@ -172,8 +155,34 @@ def owning_session(pid: int | None = None, depth: int = 12) -> tuple | None:
             # wrong answer, when the truthful one is "inside one I cannot
             # fully read".
             cwd = ""
-        return proc.pid, cwd, kind
+        return ancestor, cwd, kind
     return None
+
+
+def _agents_above(pid: int, depth: int) -> Iterator[tuple[int, str, object]]:
+    """(pid, kind, psutil process) for each agent among the `depth` nearest
+    ancestors of `pid`, nearest first, from one process table. The process
+    is None when psutil cannot read it, or the pid now names a process that
+    started at another time. Nothing when the table cannot be read."""
+    from . import agents as agents_mod
+    from . import win32
+
+    try:
+        table = win32.process_table()
+        ps = _ps()
+    except Exception:
+        return
+    for ancestor in itertools.islice(ancestry(pid, table), depth):
+        kind = agents_mod.BY_PROCESS.get(table[ancestor].name.lower())
+        if kind is None:
+            continue
+        try:
+            proc = ps.Process(ancestor)
+            if not same_start(proc.create_time(), table[ancestor].created):
+                proc = None
+        except Exception:
+            proc = None
+        yield ancestor, kind, proc
 
 
 def held_threads(pid: int, kind: str) -> list[str]:
@@ -221,18 +230,8 @@ def server_above(depth: int = 12) -> str | None:
     """The kind whose background server this process runs under, if any -
     what `owning_session` walked past. A command Codex's shared daemon runs
     for a tab has no line back to that tab's process."""
-    from . import agents as agents_mod
-
-    try:
-        line = _ps().Process(os.getpid()).parents()[:depth]
-    except Exception:
-        return None
-    for proc in line:
-        try:
-            kind = agents_mod.BY_PROCESS.get((proc.name() or "").lower())
-        except Exception:
-            continue
-        if kind and _serving(proc, kind):
+    for _pid, kind, proc in _agents_above(os.getpid(), depth):
+        if proc is not None and _serving(proc, kind):
             return kind
     return None
 
@@ -252,11 +251,46 @@ def launcher_kind(pid: int) -> str:
     means typing into a shell that a reloaded tab, having closed itself, is not
     around to receive.
     """
+    shell = shell_of(pid)
+    return launched_by(shell.command if shell else "")
+
+
+def launched_by(command: str) -> str:
+    """RELOADED for a shell command line that runs the launcher, else HAND -
+    launcher_kind's reading, for a caller that already holds the line."""
+    return RELOADED if _LAUNCHER_MARK in command else HAND
+
+
+class Shell(NamedTuple):
+    """The process a session runs under - its tab's shell - as one process
+    table and one psutil read saw it. `command` is "" when unreadable."""
+    pid: int
+    name: str
+    created: float
+    command: str
+
+
+def shell_of(pid: int) -> Shell | None:
+    """The process session `pid` runs under, from one `win32.process_table`
+    and one read of its command line. None when the session or its parent is
+    not in the table, or that pid now names a process started since."""
+    from . import win32
+
     try:
-        parent = _ps().Process(_ps().Process(pid).ppid())
-        return RELOADED if _LAUNCHER_MARK in " ".join(parent.cmdline()) else HAND
+        table = win32.process_table()
+        parent = next(ancestry(pid, table), None)
+        if parent is None:
+            return None
+        proc = _ps().Process(parent)
+        if not same_start(proc.create_time(), table[parent].created):
+            return None
     except Exception:
-        return HAND
+        return None
+    try:
+        command = " ".join(proc.cmdline())
+    except Exception:
+        command = ""
+    return Shell(parent, table[parent].name, table[parent].created, command)
 
 
 # In the command line of a loop launched since shells had markers of their
@@ -272,11 +306,8 @@ def marker_shell(pid: int) -> int | None:
     does not carry OWN_MARKER, or one that cannot be read: those are sent the
     directory's, which every loop reads.
     """
-    try:
-        shell = _ps().Process(pid).parent()
-        return shell.pid if OWN_MARKER in " ".join(shell.cmdline()) else None
-    except Exception:
-        return None
+    shell = shell_of(pid)
+    return shell.pid if shell and OWN_MARKER in shell.command else None
 
 
 # Codex also runs as a child of its desktop app, where it is not a terminal tab
@@ -290,9 +321,47 @@ DESKTOP_HOSTS = ("chatgpt.exe",)
 # has its shell as the immediate parent.
 _HOST_SEARCH_DEPTH = 8
 
-# psutil's create_time() and the table's agree exactly (measured: 915 of 915
-# processes); the slack only absorbs rounding between the two conversions.
-_SAME_START_SECONDS = 0.001
+# How far two readings of a process's start time may differ and still be the
+# same process. Windows hands a pid out again once its process has gone, so a
+# pid alone can name a stranger; its start time cannot. psutil's create_time()
+# and win32.process_table agree exactly (measured: 881 of 881 processes), and
+# the start time PowerShell records for a parked tab's shell is truncated to
+# the millisecond (measured: 744 of 744 within 1 ms). Ten milliseconds covers
+# both with room. A pid handed out again belongs to a process started after
+# the recorded one ended, so this confuses the two only when one ended and
+# the next took its pid within that window - which matters because it is not
+# only sessions and shells that are checked: relaunch._end checks every
+# descendant it is about to terminate, and a short-lived child's pid can be
+# handed on within a second. Wider is not safer either way: a live session
+# read as a stranger is a session read as gone, and a stranger read as the
+# session is one terminated or typed at.
+SAME_START_SECONDS = 0.01
+
+
+def same_start(a: float, b: float) -> bool:
+    """Whether two start times are one process's (SAME_START_SECONDS)."""
+    return abs(a - b) < SAME_START_SECONDS
+
+
+def same_process(pid: int, created: float, table: dict | None = None) -> bool:
+    """Whether `pid` is still the process that started at `created`.
+
+    Read from `table` (win32.process_table) when the caller holds one, and
+    asked of psutil otherwise. Only a process that is not there, or that
+    started at another time, is gone: any other failure to look reads as
+    still there, which at worst runs out a wait - read as gone, it would type
+    into a tab or close one whose session is still running.
+    """
+    if table is not None:
+        proc = table.get(pid)
+        return proc is not None and same_start(proc.created, created)
+    ps = _ps()
+    try:
+        return same_start(ps.Process(pid).create_time(), created)
+    except ps.NoSuchProcess:
+        return False
+    except Exception:
+        return True
 
 
 def ancestry(pid: int, table: dict) -> Iterator[int]:
@@ -355,7 +424,7 @@ def _agent_processes(table: dict) -> Iterator[tuple[int, str, str]]:
     nothing, as everywhere else here.
     """
     try:
-        import psutil
+        ps = _ps()
     except ImportError:
         return
     from . import agents as agents_mod
@@ -365,9 +434,12 @@ def _agent_processes(table: dict) -> Iterator[tuple[int, str, str]]:
         kind = by_process.get(table[pid].name.lower())
         if kind is None or _hosted_elsewhere(pid, table, by_process):
             continue
+        # Not same_process: one psutil object answers for both the start
+        # time and the cwd, and a failure here skips rather than keeps - the
+        # next sweep sees whatever this one could not read.
         try:
-            proc = psutil.Process(pid)
-            if abs(proc.create_time() - table[pid].created) > _SAME_START_SECONDS:
+            proc = ps.Process(pid)
+            if not same_start(proc.create_time(), table[pid].created):
                 continue
             cwd = proc.cwd()
         except Exception:
@@ -461,13 +533,28 @@ class Census(NamedTuple):
     `live` keeps one session per directory, the last reported, and `crowded`
     names the directories where that dropped one. Capture does not use `live`
     to decide what is saved - `sessions()` places every session by its tab's
-    shell - but teardown still does, and can type into one session while
-    waiting on the other's pid, then report a timeout for a session that did
-    quit, or success for one that did not. teardown.plan_down warns when it
-    sees the matching symptom - two tabs resolving to one cwd - rather than
-    leaving the ambiguity silent.
+    shell. Teardown aims by directory and kind (teardown.plan_down): each
+    target's pid, kind and start time are one entry here. Two sessions of
+    one kind in one directory are still told apart by nothing a tab shows,
+    so plan_down acts on the first tab that resolves there and warns about
+    the rest rather than leaving the ambiguity silent.
+
+    `started` is each pid's start time as the walk saw it, so that a pid can
+    later be checked to still be that session (same_process).
     """
     found: dict[str, list[tuple[int, str]]]
+    started: dict = {}
+
+    @classmethod
+    def of(cls, sessions) -> "Census":
+        """The census of sessions already found - `sessions()`, which a
+        capture reads anyway - rather than a walk of its own."""
+        found: dict[str, list[tuple[int, str]]] = {}
+        started = {}
+        for s in sessions:
+            found.setdefault(norm(s.cwd), []).append((s.pid, s.kind))
+            started[s.pid] = s.started
+        return cls(found, started)
 
     def live(self) -> dict[str, int]:
         return {cwd: s[-1][0] for cwd, s in self.found.items()}
@@ -484,18 +571,9 @@ def census() -> Census:
     """The walk under every directory-keyed answer below."""
     from . import win32
 
-    found: dict[str, list[tuple[int, str]]] = {}
-    for pid, kind, cwd in _agent_processes(win32.process_table()):
-        found.setdefault(norm(cwd), []).append((pid, kind))
-    return Census(found)
-
-
-def sweep() -> tuple[dict[str, int], dict[str, list[str]]]:
-    """Live sessions by cwd, and the directories that collapsed, in one walk:
-    a caller that wants them separately pays two process sweeps for one
-    question."""
-    c = census()
-    return c.live(), c.crowded()
+    table = win32.process_table()
+    return Census.of(Session(pid, cwd, kind, table[pid].created, None)
+                     for pid, kind, cwd in _agent_processes(table))
 
 
 def live_sessions() -> dict[str, int]:
@@ -504,41 +582,12 @@ def live_sessions() -> dict[str, int]:
     Ground truth for liveness, and correct for an idle session, which is why no
     heartbeat is needed.
 
-    The signature is unchanged from when this only knew about Claude Code: nine
-    call sites depend on dict[str, int], and which kind a session is travels
-    beside it in live_agents() rather than through here.
+    The signature is unchanged from when this only knew about Claude Code.
+    A caller that needs a session's kind, or the sessions a directory shares,
+    reads `census()`, whose view this is: a kind looked up beside it by
+    directory was a second walk that could disagree with the first.
     """
     return census().live()
-
-
-def live_agents() -> dict[str, str]:
-    """Map normalized cwd -> agent kind, alongside live_sessions()."""
-    return {cwd: s[-1][1] for cwd, s in census().found.items()}
-
-
-_SAFE_EXE = re.compile(r"[A-Za-z0-9._+-]+")
-
-# Everything PowerShell will not read as syntax: no space, no metacharacter.
-# An allowlist rather than a list of things to escape, because the cost of
-# forgetting one is a captured argument being executed as a command. `@` only
-# after the first character: leading, `@name` is splatting, and PowerShell
-# passed $null where `@session` was meant.
-_SAFE_ARG = re.compile(r"[A-Za-z0-9._+=:/\\%-][A-Za-z0-9._+=:/\\@%-]*")
-
-
-def _ps_arg(arg: str) -> str:
-    """One captured argument, safe to paste into a PowerShell command line.
-
-    A plain token is left alone, which keeps the common case (`resume`,
-    `--last`) readable in a saved layout. Anything else is single-quoted
-    (pwsh.literal), which nothing inside can escape.
-
-    Double quotes would not do: PowerShell expands `$` inside them, so a
-    captured argument holding `$(...)` would have run rather than been passed.
-    """
-    if arg and _SAFE_ARG.fullmatch(arg):
-        return arg
-    return pwsh.literal(arg)
 
 
 def session_launch(pid: int) -> tuple[str, str]:
@@ -564,9 +613,7 @@ def session_launch(pid: int) -> tuple[str, str]:
     from . import agents as agents_mod
 
     try:
-        import psutil
-
-        proc = psutil.Process(pid)
+        proc = _ps().Process(pid)
     except Exception:
         return "", ""
 
@@ -582,7 +629,7 @@ def session_launch(pid: int) -> tuple[str, str]:
     except Exception:
         argv = []
 
-    command = _format_command(argv)
+    command = agents_mod.format_command(argv)
     # Both lookups fold case. `name` is already lowered; argv[0] is whatever
     # the process was launched with, and `CODEX.EXE` on the command line is
     # the same program as `codex.exe`. A case-sensitive miss here does not
@@ -609,36 +656,6 @@ def session_command(pid: int) -> str:
     session_launch rather than from here.
     """
     return session_launch(pid)[1]
-
-
-def _format_command(argv: list) -> str:
-    """One process's argv as a command line safe to paste into PowerShell.
-
-    The executable is reduced to its bare name: an absolute path would pin the
-    saved layout to one install location, and every agent binary is on PATH by
-    the time readiness lets a deploy start.
-
-    Returns "" when there is nothing usable, which the caller treats as "use
-    the kind's default" rather than as a failure. A capture that dropped a tab
-    because one cmdline was unreadable would be worse than one that relaunches
-    it with default flags.
-
-    The result is spliced into a PowerShell command by deploy.launcher_command,
-    so every argument is quoted for PowerShell rather than only the ones with
-    spaces in them. Single quotes, not double: PowerShell expands `$` inside
-    double quotes, so a captured argument holding `$(...)` would have run.
-    """
-    if not argv:
-        return ""
-
-    exe = os.path.splitext(os.path.basename(argv[0]))[0]
-    if not exe or not _SAFE_EXE.fullmatch(exe):
-        # argv[0] is the command itself, so it cannot be quoted - quoting it
-        # would make PowerShell print the name rather than run it. An
-        # executable whose name is not a plain word is not something to invoke
-        # on the strength of a guess; the kind's default is the safer answer.
-        return ""
-    return " ".join([exe] + [_ps_arg(a) for a in argv[1:]])
 
 
 def _str_field(obj: dict, key: str) -> bool:

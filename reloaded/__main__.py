@@ -83,16 +83,13 @@ def _print_down_result(result: dict, *, timed_out_note: str = "") -> None:
         print(f"{len(result['left_open'])} window(s) left open (see warnings above).")
 
 
-def _announce_quit(plans) -> dict[str, str]:
-    """Name the keystrokes about to be sent, and return the map they came from.
+def _announce_quit(plans) -> None:
+    """Name the keystrokes about to be sent.
 
     Named rather than assumed: half these tabs may be quit with an interrupt
     rather than `/exit`, and this line is the user's only record of what the
-    command did to their desktop.
-
-    Returns the map so `execute_down` is handed the same answer rather than
-    being left to its Claude-Code default - which is the whole bug this exists
-    to close, since a sweep that came back short landed in the same place.
+    command did to their desktop. Each target carries its agent, so what is
+    named is what `execute_down` sends.
 
     Says nothing when there is nothing to send. `cmd_restart` reaches here
     through a `plan_down` separate from its capture, so a window that closed in
@@ -100,15 +97,12 @@ def _announce_quit(plans) -> dict[str, str]:
     "Sending  to 0 session(s)", an empty label list and a threat to steal focus
     for no reason.
     """
-    kinds = teardown_mod.agent_kinds(plans)
-    labels = sorted({agents_mod.for_kind(kinds.get(norm(t.cwd))).quit_label
-                     for t in teardown_mod.targets(plans)})
+    labels = sorted({t.agent.quit_label for t in teardown_mod.targets(plans)})
     if not labels:
-        return kinds
+        return
     total = sum(len(p.targets) for p in plans)
     print(f"\nSending {' / '.join(labels)} to {total} session(s) — "
           "this will steal keyboard focus...")
-    return kinds
 
 
 def _restore_in_flight(args) -> bool:
@@ -220,19 +214,25 @@ def _save_capture(lo, path, args, writer: str = "capture") -> None:
 
 def _capture_layout(args):
     """Load the previous layout (if any) and capture the current live
-    arrangement. Returns (Layout, path, live, title_map) - the last two are
+    arrangement. Returns (Layout, path, census, title_map) - the last two are
     the raw discovery snapshot capture_live used, so a caller doing more
-    work against the same live state (restart's teardown plan) can reuse it
-    instead of re-scanning. Raises UIAUnavailable; callers report it via
-    _report_uia_unavailable.
+    work against the same live state (the shrinkage guard, restart's teardown
+    plan) can reuse it instead of re-scanning. Raises UIAUnavailable; callers
+    report it via _report_uia_unavailable.
+
+    One process walk per capture: `sessions()`, which placing the tabs needs
+    anyway, and the census is its view. The capture, the guard and the
+    teardown plan each walked the machine before.
     """
     path = layout_path(args.layout)
     # Load the existing layout first so pinned tabs survive the reconcile.
     previous = layout_mod.load(path) if path.exists() else None
-    live = discover_mod.live_sessions()
+    found = discover_mod.sessions()
+    census = discover_mod.Census.of(found)
     title_map = discover_mod.title_to_cwd(discover_mod.transcript_index())
-    lo = capture_mod.capture_live(args.repos_root, previous, live=live, title_map=title_map)
-    return lo, path, live, title_map
+    lo = capture_mod.capture_live(args.repos_root, previous, live=census.live(),
+                                  title_map=title_map, sessions=found)
+    return lo, path, census, title_map
 
 
 def cmd_capture(args) -> int:
@@ -245,7 +245,7 @@ def cmd_capture(args) -> int:
         return 1
 
     try:
-        lo, path, live, _title_map = _capture_layout(args)
+        lo, path, census, _title_map = _capture_layout(args)
     except tabs_mod.UIAUnavailable as exc:
         # Printed only, this was silent under pyw on every reconcile.
         refusal_mod.note(args.layout,
@@ -259,7 +259,7 @@ def cmd_capture(args) -> int:
     if pruned:
         print(f"[reloaded] pruned {len(pruned)} stale .torn backup(s)")
 
-    unresolved = _unresolved_live_repos(lo, live)
+    unresolved = _unresolved_live_repos(lo, census.live())
     if not lo.windows:
         if unresolved:
             # Every tab unreadable is the same failed read as some tabs
@@ -285,7 +285,7 @@ def cmd_capture(args) -> int:
         )
 
     if _refused_for_shrinkage(
-        lo, path, live, args,
+        lo, path, census, args,
         cost="Saving now would drop them from `up`.",
         escape="Re-run once they read cleanly, or pass --force to accept it.",
     ):
@@ -322,7 +322,7 @@ def _unresolved_live_repos(fresh, live) -> list[str]:
     )
 
 
-def _capture_shrinkage(fresh, path, live) -> str:
+def _capture_shrinkage(fresh, path, census) -> str:
     """Describe sessions the saved layout has that this capture lost *while
     they were still running*. Returns "" when there are none.
 
@@ -337,6 +337,13 @@ def _capture_shrinkage(fresh, path, live) -> str:
     that shrink forever, wedging the reconcile task against a layout that can
     only ever grow. A repo that is still in `live` but absent from the capture
     is the opposite: it did not go anywhere, so the capture failed to see it.
+
+    `census` is the capture's own (_capture_layout), so a capture that kept
+    every saved session costs no second walk. One that dropped a saved tab is
+    judged again against a walk of its own: a session whose process could not
+    be read during the capture's walk is missing from the capture *and* its
+    census, and judged by that census alone it would read as closed and be
+    saved away.
     """
     try:
         previous = layout_mod.load(path)
@@ -351,31 +358,43 @@ def _capture_shrinkage(fresh, path, live) -> str:
     # finds one of its own unclaimed.
     # Counted, not a set: two saved Claude tabs in one directory need two
     # captured to be matched.
-    unclaimed = discover_mod.running()
-    captured = Counter()
-    # A parked tab answers to no live session (parked.py): counted, it would
-    # stand in for a live sibling of its directory and kind that this capture
-    # lost.
-    for w in fresh.windows:
-        for t in w.tabs:
-            if t.parked:
-                continue
-            discover_mod.claim_running(unclaimed, live, t.cwd, t.agent)
-            captured[layout_mod.session_key(t)] += 1
-    lost_cwds = set()
-    # Saved parked and parked still: one taken back since is a session again,
-    # and a live sibling of its directory and kind was never parked.
     held = parked_mod.by_key(parked_mod.load_all())
-    for w in previous.windows:
-        for t in w.tabs:
-            key = layout_mod.session_key(t)
-            if t.parked and key in held:
-                continue
-            if captured[key] > 0:
-                captured[key] -= 1
-            elif discover_mod.claim_running(unclaimed, live, t.cwd, t.agent):
-                lost_cwds.add(t.cwd)
-    lost = sorted(lost_cwds)
+
+    def lost_against(running, live) -> tuple[list, bool]:
+        """The saved tabs' directories still running in `running` but missing
+        from the capture, and whether any saved tab went uncaptured at all."""
+        unclaimed = Counter(running)
+        captured = Counter()
+        # A parked tab answers to no live session (parked.py): counted, it
+        # would stand in for a live sibling of its directory and kind that
+        # this capture lost.
+        for w in fresh.windows:
+            for t in w.tabs:
+                if t.parked:
+                    continue
+                discover_mod.claim_running(unclaimed, live, t.cwd, t.agent)
+                captured[layout_mod.session_key(t)] += 1
+        lost_cwds, dropped = set(), False
+        # Saved parked and parked still: one taken back since is a session
+        # again, and a live sibling of its directory and kind was never parked.
+        for w in previous.windows:
+            for t in w.tabs:
+                key = layout_mod.session_key(t)
+                if t.parked and key in held:
+                    continue
+                if captured[key] > 0:
+                    captured[key] -= 1
+                    continue
+                dropped = True
+                if discover_mod.claim_running(unclaimed, live, t.cwd, t.agent):
+                    lost_cwds.add(t.cwd)
+        return sorted(lost_cwds), dropped
+
+    lost, dropped = lost_against(census.running(), census.live())
+    if not lost and dropped:
+        # Its directory fallback read from the same walk, not the capture's.
+        again = discover_mod.running()
+        lost, _ = lost_against(again, {cwd: 0 for cwd, _kind in again})
     if not lost:
         return ""
 
@@ -421,7 +440,7 @@ def _record(message: str) -> bool:
     return _append(stamped(message))
 
 
-def _refused_for_shrinkage(lo, path, live, args, *, cost: str, escape: str) -> bool:
+def _refused_for_shrinkage(lo, path, census, args, *, cost: str, escape: str) -> bool:
     """Whether this capture drops sessions that are still running, reported.
 
     One decision with one cause, so one implementation. `tabs.list_tab_items`
@@ -440,7 +459,7 @@ def _refused_for_shrinkage(lo, path, live, args, *, cost: str, escape: str) -> b
     A dry run says "would refuse" and records nothing: a preview must leave
     nothing behind, and the log is something behind.
     """
-    shrink = _capture_shrinkage(lo, path, live)
+    shrink = _capture_shrinkage(lo, path, census)
     if not shrink or getattr(args, "force", False):
         return False
 
@@ -727,7 +746,7 @@ RELAUNCH_POLL_SECONDS = 1.0
 # How long a relaunched pid has to stay the session at its directory before it
 # counts. A relaunch can start and die at once: Claude Code's `--continue`
 # with nothing to continue exits 1 about two seconds in (measured, 2.1.296),
-# and the tab's fallback starts another (deploy.nothing_to_resume).
+# and the tab's fallback starts another (agents.nothing_to_resume).
 RELAUNCH_SETTLE_SECONDS = 5.0
 
 
@@ -795,10 +814,7 @@ def _launch_single_tab(s: _Restarting) -> None:
     strip rather than in its old slot - restoring the slot is what the in-place
     restart is for, and this path exists because that did not happen.
     """
-    import subprocess
-
-    argv = deploy_mod.wt_argv_single_tab(s.cwd, s.size_bytes, s.agent, s.command)
-    subprocess.Popen(argv, close_fds=True)
+    deploy_mod.open_tab(s.cwd, s.size_bytes, s.agent, s.command)
 
 
 def _type_relaunch(s: _Restarting) -> bool:
@@ -907,9 +923,10 @@ def cmd_restart_one(args, repos: list[str]) -> int:
     """Restart only the named sessions, in place, without closing their tabs."""
     cwds = [resolve_repo(r, args.repos_root) for r in repos]
 
-    # Both halves of one walk: asked separately, they are two process sweeps
-    # for one question.
-    live, crowded = discover_mod.sweep()
+    # One walk for every question below, the teardown plan's included: asked
+    # separately, they are one process sweep each.
+    census = discover_mod.census()
+    live, crowded = census.live(), census.crowded()
 
     refusal = _nothing_running_there(cwds, live)
     if refusal:
@@ -922,7 +939,7 @@ def cmd_restart_one(args, repos: list[str]) -> int:
         return 1
 
     try:
-        plans = teardown_mod.plan_down(args.repos_root, live=live, only=cwds)
+        plans = teardown_mod.plan_down(args.repos_root, census=census, only=cwds)
     except tabs_mod.UIAUnavailable as exc:
         return _report_uia_unavailable(exc)
 
@@ -951,10 +968,7 @@ def cmd_restart_one(args, repos: list[str]) -> int:
     # Armed per tab, as its turn comes, rather than all up front: targets are
     # exited serially with a wait each, so a marker written now for the last
     # target would spend every earlier target's wait ageing toward its TTL.
-    down = teardown_mod.execute_down(
-        plans, close_emptied=False, before_exit=arm,
-        kinds={s.key: s.agent for s in sessions},
-    )
+    down = teardown_mod.execute_down(plans, close_emptied=False, before_exit=arm)
     _print_down_result(down, timed_out_note=" — not restarted")
 
     stuck = {norm(cwd) for _t, cwd in down["timed_out"]}
@@ -1097,7 +1111,6 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
     than merely tidy.
     """
     sizes = _transcript_sizes(discover_mod.transcript_index(need_title=False))
-    live_kinds = None  # a full process sweep, so only if a process is unreadable
     saved = _recorded_launches(args)
 
     sessions = []
@@ -1106,13 +1119,15 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
             key = norm(t.cwd)
             saved_agent, saved_command = saved.get(
                 key, (agents_mod.DEFAULT_KIND, ""))
-            # Both from the same process, in one read. See session_launch for
-            # what taking them from two sweeps costs.
-            agent, command = discover_mod.session_launch(t.pid)
-            if not agent:
-                if live_kinds is None:
-                    live_kinds = discover_mod.live_agents()
-                agent = live_kinds.get(key) or saved_agent
+            # The kind is the target's, from the census that found it - the
+            # same answer teardown quits it by. The command is read off its
+            # process, and kept only if that process still reads as the same
+            # kind: one that does not is no longer this session, and its
+            # command would relaunch another CLI (see session_launch).
+            agent = t.agent.kind
+            kind, command = discover_mod.session_launch(t.pid)
+            if kind != agent:
+                command = ""
             if not command and agent == saved_agent:
                 # The layout lends its command line only to the agent it
                 # recorded it for. A repo that has changed CLI since the last
@@ -1350,7 +1365,7 @@ def cmd_restart(args) -> int:
         return 1
 
     try:
-        lo, path, live, title_map = _capture_layout(args)
+        lo, path, census, title_map = _capture_layout(args)
     except tabs_mod.UIAUnavailable as exc:
         return _report_uia_unavailable(exc)
 
@@ -1361,7 +1376,7 @@ def cmd_restart(args) -> int:
         # reading of "nothing found" is "nothing is running". Say which
         # sessions are running but unreadable, or a wedged UIA looks like an
         # empty desktop.
-        for name in _unresolved_live_repos(lo, live):
+        for name in _unresolved_live_repos(lo, census.live()):
             print(f"    still running but unreadable: {name}")
         return 1
 
@@ -1378,7 +1393,7 @@ def cmd_restart(args) -> int:
     # brought back. Naming only the worse outcome would be stating a coin flip
     # as a certainty; naming only the milder one would undersell it.
     refused = _refused_for_shrinkage(
-        lo, path, live, args,
+        lo, path, census, args,
         cost="Restarting now would relaunch from this capture, so a session it "
              "missed is dropped from the layout — and exited without being "
              "brought back if its window recovers before teardown.",
@@ -1411,11 +1426,12 @@ def cmd_restart(args) -> int:
     _print_capture_summary(lo, path)
 
     try:
-        plans = teardown_mod.plan_down(args.repos_root, live=live, title_map=title_map)
+        plans = teardown_mod.plan_down(args.repos_root, census=census, title_map=title_map)
     except tabs_mod.UIAUnavailable as exc:
         return _report_uia_unavailable(exc)
 
-    down_result = teardown_mod.execute_down(plans, kinds=_announce_quit(plans))
+    _announce_quit(plans)
+    down_result = teardown_mod.execute_down(plans)
     _print_down_result(
         down_result,
         timed_out_note=" — the relaunch below will skip them rather than duplicate them",
@@ -1457,7 +1473,8 @@ def cmd_down(args) -> int:
         print("\nDry run — nothing sent, nothing closed.")
         return 0
 
-    result = teardown_mod.execute_down(plans, kinds=_announce_quit(plans))
+    _announce_quit(plans)
+    result = teardown_mod.execute_down(plans)
     print()
     _print_down_result(result)
     return 1 if result["timed_out"] else 0
@@ -1749,16 +1766,13 @@ def cmd_open(args) -> int:
     # second kind existed.
     agent, command = _recorded_launches(args).get(
         norm(cwd), (agents_mod.DEFAULT_KIND, ""))
-    argv = deploy_mod.wt_argv_single_tab(cwd, sizes.get(norm(cwd), 0),
-                                         agent, command)
+    argv = deploy_mod.open_tab(cwd, sizes.get(norm(cwd), 0), agent, command,
+                               launch=not args.dry_run)
 
     if args.dry_run:
         print(" ".join(repr(a) for a in argv))
         return 0
 
-    import subprocess
-
-    subprocess.Popen(argv, close_fds=True)
     print(f"Launched {cwd}")
     return 0
 
@@ -1792,7 +1806,7 @@ def cmd_edit(args) -> int:
         if _restore_in_flight(args):
             return 1
         try:
-            lo, path, _live, _title_map = _capture_layout(args)
+            lo, path, _census, _title_map = _capture_layout(args)
         except tabs_mod.UIAUnavailable as exc:
             return _report_uia_unavailable(exc)
         if not lo.windows:

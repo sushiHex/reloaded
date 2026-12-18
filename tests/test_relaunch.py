@@ -21,6 +21,11 @@ import reloaded.discover as discover_mod
 import reloaded.relaunch as relaunch_mod
 
 CWD = r"C:\repos\app"
+# A loop from before shells had markers of their own, reading commands
+# from its directory's.
+LOOP = ["pwsh", "-NoExit", "-Command",
+        "$rlNext=$null; while ($true) { $rlStart=Get-Date; claude }"]
+HAND_SHELL = [r"C:\Program Files\PowerShell\7\pwsh.exe"]
 
 
 class _Proc:
@@ -57,7 +62,7 @@ class _Proc:
 def desk(monkeypatch, tmp_path):
     """A Claude session in a PowerShell tab, with this process running inside
     it the way a `!` step does: session -> bash -> us."""
-    shell = _Proc(10, "pwsh.exe")
+    shell = _Proc(10, "pwsh.exe", cmdline=LOOP)
     session = _Proc(20, "claude.exe", parent=shell,
                     cmdline=["claude", "--dangerously-skip-permissions",
                              "--continue"])
@@ -86,8 +91,6 @@ def desk(monkeypatch, tmp_path):
         p.pid: relaunch_mod.win32_mod.Proc(p._parent.pid if p._parent else 0,
                                            p._name, p._created)
         for p in table.values()})
-    monkeypatch.setattr(discover_mod, "launcher_kind",
-                        lambda pid: discover_mod.RELOADED)
     marker = tmp_path / "m.marker"
     monkeypatch.setattr(relaunch_mod, "restart_marker", lambda cwd: marker)
     own_marker = tmp_path / "shell.marker"
@@ -132,7 +135,8 @@ def test_a_loop_that_reads_its_own_marker_is_addressed_by_it(desk):
     """The directory's marker is shared by every tab in it: in one holding a
     Claude and a Codex tab, the other exiting first took this session's
     resume command. A loop with a marker of its own gets the request there."""
-    desk.shell._cmdline = ["pwsh", "-Command", "$rlNext=$null; $rlOwn='x' + $PID"]
+    desk.shell._cmdline = ["pwsh", "-Command",
+                           "$rlNext=$null; $rlOwn='x' + $PID; $rlStart=Get-Date"]
 
     _run(desk)
 
@@ -142,7 +146,7 @@ def test_a_loop_that_reads_its_own_marker_is_addressed_by_it(desk):
 
 def test_a_loop_older_than_that_still_gets_the_directory_marker(desk):
     """It watches nothing else."""
-    desk.shell._cmdline = ["pwsh", "-Command", "while ($true) { claude }"]
+    desk.shell._cmdline = ["pwsh", "-Command", "$rlStart=Get-Date; while ($true) { claude }"]
 
     _run(desk)
 
@@ -254,8 +258,32 @@ def test_a_loop_that_reads_commands_but_not_its_own_marker_is_never_stopped(
     assert desk.marker.exists() and not desk.own_marker.exists()
 
 
+def test_the_shells_command_line_is_read_once(desk):
+    """What launched the tab and which marker its loop reads are one fact,
+    read from one line."""
+    reads = []
+    line = desk.shell.cmdline
+    desk.shell.cmdline = lambda: reads.append(1) or line()
+
+    _run(desk)
+
+    assert reads == [1]
+
+
+def test_a_shell_whose_pid_was_handed_out_again_is_not_read(desk):
+    """The table named the session's shell; the process at that pid now
+    started later and is something else, whose command line would decide
+    how the tab is brought back."""
+    desk.shell.create_time = lambda: 160.0  # the table still says 100
+
+    assert relaunch_mod.relaunch(desk.session.pid, CWD, "claude",
+                                 say=lambda *_: None) == 1
+    assert not desk.spawned
+
+
 def test_a_loop_that_cannot_be_read_is_not_judged_stale(desk):
-    """Stopping a replay that was the right command costs the session."""
+    """Stopping a replay that was the right command costs the session. It
+    reads as started by hand, as discover.launcher_kind reads it."""
     def unreadable():
         raise PermissionError
     desk.shell.cmdline = unreadable
@@ -267,8 +295,7 @@ def test_a_loop_that_cannot_be_read_is_not_judged_stale(desk):
 
 
 def test_a_plain_tab_has_no_loop_to_stop(desk, monkeypatch):
-    monkeypatch.setattr(discover_mod, "launcher_kind",
-                        lambda pid: discover_mod.HAND)
+    desk.shell._cmdline = HAND_SHELL
 
     _run(desk)
 
@@ -277,8 +304,7 @@ def test_a_plain_tab_has_no_loop_to_stop(desk, monkeypatch):
 
 def test_a_plain_tab_is_addressed_by_its_shell(desk, monkeypatch):
     """Nothing but the helper reads it, so no sibling can take it."""
-    monkeypatch.setattr(discover_mod, "launcher_kind",
-                        lambda pid: discover_mod.HAND)
+    desk.shell._cmdline = HAND_SHELL
 
     _run(desk)
 
@@ -319,8 +345,7 @@ def test_a_plain_powershell_tab_is_not_refused(desk, monkeypatch):
     """What the old design refused, for the sake of not upgrading the tab.
     Nothing is upgraded now: the helper writes the resume command into the
     plain shell and it stays a plain shell."""
-    monkeypatch.setattr(discover_mod, "launcher_kind",
-                        lambda pid: discover_mod.HAND)
+    desk.shell._cmdline = HAND_SHELL
 
     assert _run(desk) == 0
 
@@ -328,8 +353,7 @@ def test_a_plain_powershell_tab_is_not_refused(desk, monkeypatch):
 def test_a_plain_tab_under_something_else_is_refused_first(desk, monkeypatch):
     """The resume command is quoted for PowerShell, so a session under any
     other parent would be ended into a prompt that cannot run it back."""
-    monkeypatch.setattr(discover_mod, "launcher_kind",
-                        lambda pid: discover_mod.HAND)
+    desk.shell._cmdline = HAND_SHELL
     desk.shell._name = "cmd.exe"
 
     assert _run(desk) == 1
@@ -439,10 +463,9 @@ def test_the_helper_is_started_through_an_intermediate(popen, tmp_path):
     descendant."""
     _spawn(tmp_path)
 
-    assert len(popen) == 1
-    assert "_start_helper(" in popen[0][0][-1]
-    relaunch_mod._start_helper(None, 20, 1.0, 10, 1.0, "claude", "claude", "m")
-    assert "bring_back(" in popen[1][0][-1]
+    ((argv, _flags),) = popen
+    assert argv[3] == relaunch_mod._INTERMEDIATE
+    assert "bring_back(*(20," in argv[-1], "the helper's command line is built here"
 
 
 def test_an_intermediate_that_fails_starts_nothing(popen, monkeypatch, tmp_path):
@@ -502,9 +525,10 @@ def test_the_helper_opens_no_window(popen, tmp_path):
     windowless console is inherited instead; the two flags are exclusive."""
     _spawn(tmp_path)
 
-    flags = popen[0][1]
+    argv, flags = popen[0]
     assert flags & 0x08000000, "CREATE_NO_WINDOW"
     assert not flags & 0x00000008, "DETACHED_PROCESS"
+    assert argv[5] == str(flags), "the helper is started the way its intermediate is"
 
 
 # ── the fallback: ending it by pid ───────────────────────────────────────
@@ -513,7 +537,7 @@ def test_the_helper_opens_no_window(popen, tmp_path):
 def test_its_children_are_ended_too(desk):
     """Ended by pid, a session does not get to shut its MCP servers down the
     way `/exit` would. Left alone they would outlive it."""
-    relaunch_mod._end(desk.session)
+    relaunch_mod._end(desk.session, 100.0)
 
     assert desk.session.ended
     assert desk.mcp.ended
@@ -524,12 +548,54 @@ def test_this_process_and_what_hangs_off_it_are_spared(desk):
     """From a pipx venv a spawned pid is a redirector, and the interpreter
     doing the work is its child. Spared by pid alone, that child was once
     ended with the session on every run, silently."""
-    relaunch_mod._end(desk.session)
+    relaunch_mod._end(desk.session, 100.0)
 
     assert not desk.me.ended
     assert not desk.bash.ended
     assert not desk.helper.ended
     assert not desk.helper_child.ended
+
+
+def test_its_descendants_come_from_the_process_table(desk):
+    """psutil's children() is a second snapshot of the machine; the table
+    already read holds the same lines."""
+    def _asked(recursive=False):
+        raise AssertionError("asked psutil for the children")
+
+    desk.session.children = _asked
+
+    relaunch_mod._end(desk.session, 100.0)
+
+    assert desk.mcp.ended and desk.mcp_child.ended
+
+
+def test_a_descendant_whose_pid_was_handed_out_since_is_spared(desk):
+    desk.mcp_child.create_time = lambda: 160.0  # the table still says 100
+
+    relaunch_mod._end(desk.session, 100.0)
+
+    assert desk.mcp.ended
+    assert not desk.mcp_child.ended
+
+
+def test_a_session_whose_pid_names_another_process_takes_no_one_with_it(desk):
+    """The pid was looked up again after the wait, and now names a stranger:
+    neither it nor what hangs off it is ended."""
+    desk.session.create_time = lambda: 160.0
+
+    relaunch_mod._end(desk.session, 100.0)
+
+    assert not desk.session.ended
+    assert not desk.mcp.ended and not desk.mcp_child.ended
+
+
+def test_a_table_entry_that_is_not_the_session_ends_nothing(desk, monkeypatch):
+    """The session the caller waited on started at 50; the table and psutil
+    agree on a process at its pid that started at 100 - a stranger."""
+    relaunch_mod._end(desk.session, 50.0)
+
+    assert not desk.session.ended
+    assert not desk.mcp.ended
 
 
 def test_a_child_the_process_table_does_not_hold_is_spared(desk):
@@ -538,7 +604,7 @@ def test_a_child_the_process_table_does_not_hold_is_spared(desk):
     late = _Proc(80, "node.exe", parent=desk.session)
     desk.session._children.append(late)
 
-    relaunch_mod._end(desk.session)
+    relaunch_mod._end(desk.session, 100.0)
 
     assert not late.ended
     assert desk.mcp.ended
@@ -548,7 +614,7 @@ def test_the_fallback_works_from_outside_the_session(desk):
     """The helper that runs it is nobody's descendant by then."""
     desk.me._parent = None
 
-    relaunch_mod._end(desk.session)
+    relaunch_mod._end(desk.session, 100.0)
 
     assert desk.session.ended
     assert desk.mcp.ended
@@ -671,7 +737,7 @@ def helper(monkeypatch, tmp_path):
         if state["quits_on_keys"]:
             state["session_alive"] = False
 
-    def _end(proc):
+    def _end(proc, created):
         state["ended"].append(proc.pid)
         if marker.exists():
             state["marker_when_ended"] = marker.read_text(encoding="utf-8")
@@ -719,12 +785,23 @@ def _outside():
     return {os.getpid(): relaunch_mod.win32_mod.Proc(0, "python.exe", 2.0)}
 
 
-def _inside_until(helper, monkeypatch, moment):
-    """This process descends from the session (pid 20) until `moment`."""
+def _inside_until(helper, monkeypatch, moment, redirector=False):
+    """This process descends from the session (pid 20) through the
+    intermediate that started it (pid 15), which exits at `moment`. From a
+    venv, between the two is the redirector that runs this process (pid 16),
+    which lives as long as it does."""
     proc = relaunch_mod.win32_mod.Proc
+    line = {os.getpid(): proc(16 if redirector else 15, "python.exe", 2.0),
+            16: proc(15, "python.exe", 1.8), 15: proc(20, "python.exe", 1.5),
+            20: proc(0, "claude.exe", 1.0)}
+    reads = []
     monkeypatch.setattr(relaunch_mod.win32_mod, "process_table", lambda: (
-        {os.getpid(): proc(20, "python.exe", 2.0), 20: proc(0, "claude.exe", 1.0)}
-        if helper["now"] < moment else _outside()))
+        reads.append(1) or line if helper["now"] < moment else _outside()))
+    alive = relaunch_mod._alive
+    monkeypatch.setattr(relaunch_mod, "_alive", lambda pid, created: (
+        helper["now"] < moment if pid == 15 else True if pid == 16
+        else alive(pid, created)))
+    return reads
 
 
 def _unreadable():
@@ -757,6 +834,28 @@ def test_the_keys_wait_until_the_helper_is_outside_the_session(helper, monkeypat
     _bring_back(helper)
 
     assert sent_at and sent_at[0] >= 1.0
+
+
+def test_the_line_is_walked_once_and_then_only_its_links_are_asked(helper, monkeypatch):
+    """A process table is a snapshot of the machine, 27 ms a poll (measured).
+    Windows never gives a process a new parent, so once the line is read,
+    only a link of it going can take this process outside."""
+    reads = _inside_until(helper, monkeypatch, moment=1.0)
+
+    _bring_back(helper)
+
+    assert reads == [1]
+    assert helper["keys"]
+
+
+def test_a_venvs_redirector_does_not_keep_it_inside(helper, monkeypatch):
+    """The redirector lives exactly as long as this process. Waiting on the
+    nearest link alone, every restart from a venv would be called off."""
+    _inside_until(helper, monkeypatch, moment=1.0, redirector=True)
+
+    _bring_back(helper)
+
+    assert helper["keys"]
 
 
 def test_a_helper_that_never_gets_outside_calls_it_off(helper, monkeypatch):

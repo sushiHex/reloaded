@@ -13,78 +13,13 @@ import reloaded.__main__ as main_mod
 import reloaded.discover as discover_mod
 import reloaded.teardown as teardown_mod
 import reloaded.layout as layout_mod
-from conftest import cli_args, one_window_layout, OpaqueTab
+from conftest import cli_args, one_window_layout, OpaqueTab, target
 from reloaded.paths import norm
 
 CWD = r"C:\repos\app"
 
 
-# ── the quit keys come from the target's own pid ─────────────────────────
-
-
-def _plans(*targets):
-    return [main_mod.teardown_mod.WindowPlan(
-        hwnd=1, total_tabs=len(targets), targets=list(targets))]
-
-
-def test_the_quit_kind_is_read_from_the_targets_own_process(monkeypatch):
-    """`live_agents()` is a separate sweep of every process on the machine,
-    keyed by directory. A target it misses falls back to Claude Code, and a
-    Codex tab gets `/exit` typed into it. The pid is right there in the plan."""
-    monkeypatch.setattr(discover_mod, "session_launch",
-                        lambda pid: ("codex", "codex resume"))
-    monkeypatch.setattr(discover_mod, "live_agents", lambda: {})
-
-    kinds = teardown_mod.agent_kinds(_plans(
-        main_mod.teardown_mod.Target("app", CWD, 111, OpaqueTab())))
-
-    assert kinds == {norm(CWD): "codex"}
-
-
-def test_the_sweep_is_the_fallback_for_a_pid_that_will_not_answer(monkeypatch):
-    monkeypatch.setattr(discover_mod, "session_launch", lambda pid: ("", ""))
-    monkeypatch.setattr(discover_mod, "live_agents",
-                        lambda: {norm(CWD): "codex"})
-
-    kinds = teardown_mod.agent_kinds(_plans(
-        main_mod.teardown_mod.Target("app", CWD, 111, OpaqueTab())))
-
-    assert kinds == {norm(CWD): "codex"}
-
-
-def test_nothing_answering_falls_back_to_the_default_kind(monkeypatch):
-    monkeypatch.setattr(discover_mod, "session_launch", lambda pid: ("", ""))
-    monkeypatch.setattr(discover_mod, "live_agents", lambda: {})
-
-    kinds = teardown_mod.agent_kinds(_plans(
-        main_mod.teardown_mod.Target("app", CWD, 111, OpaqueTab())))
-
-    assert kinds == {norm(CWD): main_mod.agents_mod.DEFAULT_KIND}
-
-
-def test_the_sweep_is_not_run_when_every_pid_answers(monkeypatch):
-    """It walks every process on the machine. Paying for that to answer a
-    question the pids already answered is pure cost."""
-    swept = []
-    monkeypatch.setattr(discover_mod, "session_launch",
-                        lambda pid: ("codex", "codex resume"))
-    monkeypatch.setattr(discover_mod, "live_agents",
-                        lambda: swept.append(1) or {})
-
-    teardown_mod.agent_kinds(_plans(
-        main_mod.teardown_mod.Target("app", CWD, 111, OpaqueTab())))
-
-    assert swept == []
-
-
-# ── the site that pass missed: a bare restart ────────────────────────────
-
-
-def _codex_tab_plan():
-    return main_mod.teardown_mod.WindowPlan(
-        hwnd=1, total_tabs=1,
-        targets=[main_mod.teardown_mod.Target("app", CWD, 222, _TabItem())],
-    )
+# ── the quit keys come from the census that found the session ────────────
 
 
 class _TabItem:
@@ -92,7 +27,7 @@ class _TabItem:
         return []
 
 
-def test_a_bare_restart_reads_the_quit_kind_from_the_targets_own_process(
+def test_a_bare_restart_quits_each_session_by_the_kind_its_census_found(
     tmp_path, monkeypatch, teardown_desktop
 ):
     """`cmd_down` was given `_agent_kinds`; `cmd_restart` was not, and kept
@@ -101,20 +36,29 @@ def test_a_bare_restart_reads_the_quit_kind_from_the_targets_own_process(
     A Codex session the sweep misses is treated as Claude Code, so `/exit` and
     Enter are typed into a TUI that ignores them. The resend types them again,
     the pid never goes away, and twenty seconds later the session is reported
-    as "did not exit in time" — neither quit nor restarted, with nothing on
+    as "did not exit in time" - neither quit nor restarted, with nothing on
     screen saying the wrong keys were sent.
+
+    There is no second source left to miss: the kind is the one the capture's
+    own walk found, carried by the target.
     """
     monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "default.json")
+    monkeypatch.setattr(discover_mod, "sessions",
+                        lambda: [discover_mod.Session(222, CWD, "codex", 4.0, None)])
     monkeypatch.setattr(main_mod.capture_mod, "capture_live",
                         lambda *a, **k: one_window_layout("app"))
     monkeypatch.setattr(main_mod.layout_mod, "save", lambda layout, path: None)
-    monkeypatch.setattr(main_mod.teardown_mod, "plan_down",
-                        lambda repos_root, **kw: [_codex_tab_plan()])
-    monkeypatch.setattr(main_mod, "_deploy_layout", lambda layout, args: 0)
 
-    # The tab is Codex, and the machine-wide sweep does not know about it.
-    monkeypatch.setattr(discover_mod, "session_launch", lambda pid: ("codex", "codex resume"))
-    monkeypatch.setattr(discover_mod, "live_agents", lambda: {})
+    def plan_down(repos_root, **kw):
+        # Aimed as the real one aims (test_teardown.py pins that): the
+        # census's entry for the tab's directory is the target's session.
+        census = kw["census"]
+        pid, kind = census.found[norm(CWD)][-1]
+        return [teardown_mod.WindowPlan(hwnd=1, total_tabs=1, targets=[
+            target("app", CWD, pid, _TabItem(), kind, census.started[pid])])]
+
+    monkeypatch.setattr(main_mod.teardown_mod, "plan_down", plan_down)
+    monkeypatch.setattr(main_mod, "_deploy_layout", lambda layout, args: 0)
 
     # The real execute_down runs, with every desktop effect replaced. Stubbing
     # `execute_down` itself would assert that a particular argument was
@@ -147,8 +91,7 @@ def test_an_uppercase_command_still_names_its_agent(monkeypatch):
     class _Fake:
         Process = staticmethod(lambda pid: _Proc())
 
-    import sys
-    monkeypatch.setitem(sys.modules, "psutil", _Fake)
+    monkeypatch.setattr(discover_mod, "_ps", lambda: _Fake)
 
     assert discover_mod.session_launch(7)[0] == "codex"
 
