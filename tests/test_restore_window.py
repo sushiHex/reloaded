@@ -66,7 +66,7 @@ def test_the_mark_expires_on_its_own(state, monkeypatch):
     assert deploy_mod.restoring_for() == 0
 
 
-def test_executing_a_plan_marks_the_restore(state, monkeypatch):
+def test_executing_a_plan_marks_the_restore(state, monkeypatch, fake_clock):
     """The assertion the whole design rests on, and it was missing: every test
     above calls `mark_restoring` directly, so deleting the call inside
     `execute` left the suite green and the feature gone."""
@@ -75,14 +75,13 @@ def test_executing_a_plan_marks_the_restore(state, monkeypatch):
                         lambda hwnd, rect, state_: deploy_mod.win32.Placed(True, ""))
     monkeypatch.setattr(deploy_mod.win32, "verify_and_fix_geometry",
                         lambda hwnd, rect, state_: deploy_mod.win32.Placed(True, ""))
-    monkeypatch.setattr(deploy_mod.time, "sleep", lambda s: None)
 
     deploy_mod.execute(staggered_plan(3))
 
     assert deploy_mod.restoring_for() > 0
 
 
-def test_the_mark_is_refreshed_once_the_spawning_is_done(state, monkeypatch):
+def test_the_mark_is_refreshed_once_the_spawning_is_done(state, monkeypatch, fake_clock):
     """`execute` can take tens of seconds when a window's HWND has to be waited
     out, and each tab only starts sleeping its delay once its own window is
     spawned. Timing the window from the first mark would let it lapse while the
@@ -93,7 +92,6 @@ def test_the_mark_is_refreshed_once_the_spawning_is_done(state, monkeypatch):
                         lambda hwnd, rect, state_: deploy_mod.win32.Placed(True, ""))
     monkeypatch.setattr(deploy_mod.win32, "verify_and_fix_geometry",
                         lambda hwnd, rect, state_: deploy_mod.win32.Placed(True, ""))
-    monkeypatch.setattr(deploy_mod.time, "sleep", lambda s: None)
     real = deploy_mod.mark_restoring
     monkeypatch.setattr(deploy_mod, "mark_restoring",
                         lambda plan: marks.append(1) or real(plan))

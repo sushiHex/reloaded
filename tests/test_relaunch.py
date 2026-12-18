@@ -18,6 +18,7 @@ import types
 import pytest
 
 import frozen_v1_loop
+from fakes import FakeProcesses
 import reloaded.agents as agents_mod
 import reloaded.discover as discover_mod
 import reloaded.relaunch as relaunch_mod
@@ -44,69 +45,27 @@ OLD_LOOP = ["pwsh", "-NoExit", "-Command",
 HAND_SHELL = [r"C:\Program Files\PowerShell\7\pwsh.exe"]
 
 
-class _Proc:
-    def __init__(self, pid, name="claude.exe", parent=None, cmdline=(),
-                 children=(), created=100.0):
-        self.pid = pid
-        self._name = name
-        self._parent = parent
-        self._cmdline = list(cmdline)
-        self._children = list(children)
-        self._created = created
-        self.ended = False
-
-    def parent(self):
-        return self._parent
-
-    def name(self):
-        return self._name
-
-    def cmdline(self):
-        return list(self._cmdline)
-
-    def children(self, recursive=False):
-        return list(self._children)
-
-    def create_time(self):
-        return self._created
-
-    def terminate(self):
-        self.ended = True
-
-
 @pytest.fixture
-def desk(monkeypatch, tmp_path):
+def desk(monkeypatch, tmp_path, fake_processes):
     """A Claude session in a PowerShell tab, with this process running inside
-    it the way a `!` step does: session -> bash -> us."""
-    shell = _Proc(10, "pwsh.exe", cmdline=LOOP())
-    session = _Proc(20, "claude.exe", parent=shell,
-                    cmdline=["claude", "--dangerously-skip-permissions",
-                             "--continue"])
-    bash = _Proc(30, "bash.exe", parent=session)
-    me = _Proc(os.getpid(), "python.exe", parent=bash)
-    mcp = _Proc(40, "node.exe", parent=session)
-    helper = _Proc(50, "python.exe", parent=me)
+    it the way a `!` step does: session -> bash -> us. One machine behind
+    psutil and the process table both (conftest's fake_processes), read
+    when asked, so a test that rewires a parent first is seen as it leaves
+    it. Every process started at 100.0."""
+    def add(pid, image, ppid=0, argv=None):
+        return fake_processes.add(pid, image, ppid=ppid, created=100.0, argv=argv)
+
+    shell = add(10, "pwsh.exe", argv=LOOP())
+    session = add(20, "claude.exe", 10,
+                  ["claude", "--dangerously-skip-permissions", "--continue"])
+    bash = add(30, "bash.exe", 20)
+    me = add(os.getpid(), "python.exe", 30)
+    mcp = add(40, "node.exe", 20)
+    helper = add(50, "python.exe", me.pid)
     # From a venv, python.exe is a redirector: the helper's real work runs in
     # its child, whose pid nobody was handed.
-    helper_child = _Proc(60, "python.exe", parent=helper)
-    mcp_child = _Proc(70, "python.exe", parent=mcp)
-    session._children = [bash, me, mcp, helper, helper_child, mcp_child]
-    table = {p.pid: p for p in (shell, session, bash, me, mcp, helper,
-                                helper_child, mcp_child)}
-
-    def _process(pid):
-        if pid not in table:
-            raise LookupError(pid)
-        return table[pid]
-
-    monkeypatch.setattr(discover_mod, "_ps",
-                        lambda: types.SimpleNamespace(Process=_process))
-    # The same machine as the kernel's process list, read when asked, so a
-    # test that rewires a parent first is seen as it leaves it.
-    monkeypatch.setattr(relaunch_mod.win32_mod, "process_table", lambda: {
-        p.pid: relaunch_mod.win32_mod.Proc(p._parent.pid if p._parent else 0,
-                                           p._name, p._created)
-        for p in table.values()})
+    helper_child = add(60, "python.exe", 50)
+    mcp_child = add(70, "python.exe", 40)
     marker = tmp_path / "shell.marker"
     shells = []
     monkeypatch.setattr(relaunch_mod, "shell_marker",
@@ -152,7 +111,7 @@ def test_every_tab_is_addressed_by_its_shell(desk, cmdline):
     Claude and a Codex tab, the other exiting first took this session's
     resume command. A v1 loop reads its own first, a v2 loop nothing else,
     and for a plain shell only the helper looks."""
-    desk.shell._cmdline = cmdline() if callable(cmdline) else cmdline
+    desk.shell.argv = cmdline() if callable(cmdline) else cmdline
 
     assert _run(desk) == 0
     assert desk.shells == [desk.shell.pid]
@@ -163,7 +122,7 @@ def test_a_loop_from_before_october_is_refused(desk):
     """Retired (#104): it reads its directory's marker, which a sibling there
     can take, and may replay its launch command instead of this
     conversation. Nothing is ended, armed or started."""
-    desk.shell._cmdline = OLD_LOOP
+    desk.shell.argv = OLD_LOOP
     said = []
 
     assert relaunch_mod.relaunch(desk.session.pid, CWD, "claude",
@@ -175,7 +134,7 @@ def test_a_loop_from_before_october_is_refused(desk):
 
 
 def test_the_dry_run_refuses_a_retired_loop_too(desk):
-    desk.shell._cmdline = OLD_LOOP
+    desk.shell.argv = OLD_LOOP
 
     assert _run(desk, dry_run=True) == 1
 
@@ -215,7 +174,7 @@ def test_a_shell_that_cannot_be_read_is_a_hand_started_one(desk):
 
 def test_without_its_session_id_the_command_still_resumes(desk):
     """Plain `claude` came back as an empty conversation."""
-    desk.session._cmdline = ["claude", "--dangerously-skip-permissions"]
+    desk.session.argv = ["claude", "--dangerously-skip-permissions"]
 
     _run(desk)
 
@@ -246,7 +205,7 @@ def test_a_session_still_here_after_the_wait_is_told_where_to_look(desk, monkeyp
 def test_a_plain_powershell_tab_is_not_refused(desk, monkeypatch):
     """The helper brings the session back into the plain shell, through the
     launcher, which leaves the tab looping from then on."""
-    desk.shell._cmdline = HAND_SHELL
+    desk.shell.argv = HAND_SHELL
 
     assert _run(desk) == 0
 
@@ -254,8 +213,8 @@ def test_a_plain_powershell_tab_is_not_refused(desk, monkeypatch):
 def test_a_plain_tab_under_something_else_is_refused_first(desk, monkeypatch):
     """The launcher is PowerShell, so a session under any other parent would
     be ended into a prompt that cannot run it back."""
-    desk.shell._cmdline = HAND_SHELL
-    desk.shell._name = "cmd.exe"
+    desk.shell.argv = HAND_SHELL
+    desk.shell.image = "cmd.exe"
 
     assert _run(desk) == 1
     assert not desk.session.ended
@@ -263,7 +222,7 @@ def test_a_plain_tab_under_something_else_is_refused_first(desk, monkeypatch):
 
 
 def test_a_looping_tab_is_fine_under_any_parent(desk):
-    desk.shell._name = "cmd.exe"
+    desk.shell.image = "cmd.exe"
 
     assert _run(desk) == 0
 
@@ -353,8 +312,10 @@ def popen(monkeypatch, tmp_path):
 
 
 def _spawn(tmp_path):
-    relaunch_mod._spawn_helper(_Proc(20), _Proc(10), "claude", "claude",
-                               tmp_path / "m", CWD, "v2")
+    machine = FakeProcesses()
+    relaunch_mod._spawn_helper(machine.add(20, created=100.0),
+                               machine.add(10, "pwsh.exe", created=100.0),
+                               "claude", "claude", tmp_path / "m", CWD, "v2")
 
 
 def test_the_helper_is_started_through_an_intermediate(popen, tmp_path):
@@ -499,11 +460,12 @@ def test_a_table_entry_that_is_not_the_session_ends_nothing(desk, monkeypatch):
     assert not desk.mcp.ended
 
 
-def test_a_child_the_process_table_does_not_hold_is_spared(desk):
+def test_a_child_the_process_table_does_not_hold_is_spared(desk, fake_processes):
     """Started since the table was read, or gone already, it has no line to be
-    judged by - so it is left, as one whose parents() failed always was."""
-    late = _Proc(80, "node.exe", parent=desk.session)
-    desk.session._children.append(late)
+    judged by - so it is left, as one whose parents() failed always was.
+    psutil reads it, under the session; the table does not hold it."""
+    late = fake_processes.add(80, "node.exe", ppid=desk.session.pid, created=100.0)
+    late.in_table = False
 
     relaunch_mod._end(desk.session, 100.0)
 
@@ -513,7 +475,7 @@ def test_a_child_the_process_table_does_not_hold_is_spared(desk):
 
 def test_the_fallback_works_from_outside_the_session(desk):
     """The helper that runs it is nobody's descendant by then."""
-    desk.me._parent = None
+    desk.me.ppid = 0
 
     relaunch_mod._end(desk.session, 100.0)
 
@@ -615,11 +577,12 @@ def test_no_id_means_no_rewrite():
 
 
 @pytest.fixture
-def helper(monkeypatch, tmp_path):
-    """bring_back against a controllable world and clock. By default the
-    session quits on its quit keys, the way a real one does."""
+def helper(monkeypatch, tmp_path, fake_clock, fake_processes):
+    """bring_back against a controllable world, on fake_clock (`clock`:
+    `clock.now` is the seconds since it started). By default the session
+    quits on its quit keys, the way a real one does."""
     state = {"session_alive": True, "shell_alive": True, "typed": [],
-             "keys": [], "ended": [], "now": 0.0, "loop_takes_marker": False,
+             "keys": [], "ended": [], "clock": fake_clock, "loop_takes_marker": False,
              "quits_on_keys": True, "dies_when_ended": True, "loop": "hand"}
     marker = tmp_path / "m.marker"
     marker.write_text("restart", encoding="utf-8")
@@ -627,11 +590,12 @@ def helper(monkeypatch, tmp_path):
     def _alive(pid, created):
         return state["session_alive"] if pid == 20 else state["shell_alive"]
 
-    def _sleep(seconds):
-        state["now"] += seconds
+    def _meanwhile(clock):
         # A loop, when there is one, takes the marker once its agent is gone.
         if state["loop_takes_marker"] and not state["session_alive"]:
             marker.unlink(missing_ok=True)
+
+    fake_clock.on_sleep(_meanwhile)
 
     def _send_keys(pid, keys, created=None):
         state["keys"].append((pid, tuple(keys)))
@@ -646,14 +610,14 @@ def helper(monkeypatch, tmp_path):
             state["session_alive"] = False
 
     monkeypatch.setattr(relaunch_mod, "_alive", _alive)
-    monkeypatch.setattr(relaunch_mod, "time", types.SimpleNamespace(
-        time=lambda: state["now"], sleep=_sleep))
     monkeypatch.setattr(relaunch_mod, "type_into_console",
                         lambda pid, text: state["typed"].append((pid, text)))
     monkeypatch.setattr(relaunch_mod, "send_keys", _send_keys)
     monkeypatch.setattr(relaunch_mod, "_end", _end)
-    monkeypatch.setattr(discover_mod, "_ps", lambda: types.SimpleNamespace(
-        Process=lambda pid: _Proc(pid)))
+    # psutil finds the session and its shell; whether they are alive is
+    # `_alive` above, and the process table is `_outside` below.
+    fake_processes.add(20, "claude.exe", created=100.0)
+    fake_processes.add(10, "pwsh.exe", created=100.0)
     # This process is nobody's child here: the helper is outside the session.
     monkeypatch.setattr(relaunch_mod.win32_mod, "process_table", _outside)
     state["marker"] = marker
@@ -710,10 +674,10 @@ def _inside_until(helper, monkeypatch, moment, redirector=False):
             20: proc(0, "claude.exe", 1.0)}
     reads = []
     monkeypatch.setattr(relaunch_mod.win32_mod, "process_table", lambda: (
-        reads.append(1) or line if helper["now"] < moment else _outside()))
+        reads.append(1) or line if helper["clock"].now < moment else _outside()))
     alive = relaunch_mod._alive
     monkeypatch.setattr(relaunch_mod, "_alive", lambda pid, created: (
-        helper["now"] < moment if pid == 15 else True if pid == 16
+        helper["clock"].now < moment if pid == 15 else True if pid == 16
         else alive(pid, created)))
     return reads
 
@@ -743,7 +707,7 @@ def test_the_keys_wait_until_the_helper_is_outside_the_session(helper, monkeypat
     _inside_until(helper, monkeypatch, moment=1.0)
     sent_at = []
     monkeypatch.setattr(relaunch_mod, "send_keys",
-                        lambda pid, keys, created=None: sent_at.append(helper["now"]))
+                        lambda pid, keys, created=None: sent_at.append(helper["clock"].now))
 
     _bring_back(helper)
 
@@ -849,7 +813,7 @@ def test_the_wait_outlasts_the_marker(helper, monkeypatch):
                 + relaunch_mod.RESTART_MARKER_TTL_SECONDS - 1)
     helper["quits_on_keys"] = helper["dies_when_ended"] = False
     monkeypatch.setattr(relaunch_mod, "_alive", lambda pid, created:
-                        pid != 20 or helper["now"] < exits_at)
+                        pid != 20 or helper["clock"].now < exits_at)
 
     _bring_back(helper)
 
@@ -1005,15 +969,14 @@ def test_quit_keys_are_read_in_the_notation_agents_py_writes():
     assert [ch for ch, _vk, _state in _pressed("/exit")] == list("/exit")
 
 
-def test_quit_keys_go_in_one_at_a_time(monkeypatch):
+def test_quit_keys_go_in_one_at_a_time(monkeypatch, fake_clock):
     """Written in one burst, Claude Code reads `/exit` and its Enter as a
     paste, and the Enter becomes a newline in the prompt instead of sending
     it. Measured with a longer line; `/exit` is not left to chance."""
     events = []
     monkeypatch.setattr(relaunch_mod, "_write_input",
                         lambda pid, records: events.append(("write", len(records))))
-    monkeypatch.setattr(relaunch_mod, "time", types.SimpleNamespace(
-        sleep=lambda s: events.append(("pause", s))))
+    fake_clock.on_sleep(lambda clock: events.append(("pause", clock.sleeps[-1])))
 
     relaunch_mod.send_keys(20, ("/exit", "{Enter}"))
 
@@ -1022,14 +985,13 @@ def test_quit_keys_go_in_one_at_a_time(monkeypatch):
                       ("write", 2)]
 
 
-def test_quit_keys_stop_once_the_session_has_quit(monkeypatch):
+def test_quit_keys_stop_once_the_session_has_quit(monkeypatch, fake_clock):
     """An idle Codex quits on the first of its two Ctrl+C (measured,
     0.162.1). The second has no console left to go into, and its failure
     read as a quit that had not worked."""
     writes = []
     monkeypatch.setattr(relaunch_mod, "_write_input",
                         lambda pid, records: writes.append(pid))
-    monkeypatch.setattr(relaunch_mod, "time", types.SimpleNamespace(sleep=lambda s: None))
     monkeypatch.setattr(relaunch_mod, "_alive", lambda pid, created: not writes)
 
     relaunch_mod.send_keys(20, ("{Ctrl}c", "{Ctrl}c"), 1.0)

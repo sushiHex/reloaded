@@ -63,14 +63,13 @@ def test_a_key_the_fake_cannot_read_is_refused(key):
 
 
 @pytest.fixture
-def desk(monkeypatch):
+def desk(monkeypatch, fake_clock):
     """A tab that selects, a window that has focus, and a uiautomation that
     records what was typed instead of typing it."""
     monkeypatch.delenv("MSYSTEM", raising=False)
     typed = []
     fake = types.SimpleNamespace(SendKeys=lambda key, *a, **k: typed.append(key))
     monkeypatch.setitem(sys.modules, "uiautomation", fake)
-    monkeypatch.setattr(tabs_mod, "MENU_SETTLE_SECONDS", 0)
     monkeypatch.setattr(win32_mod, "set_foreground", lambda hwnd: True)
     item = SelectableTab()
     monkeypatch.setattr(smoke, "_tab", lambda repo: (0x1234, item))

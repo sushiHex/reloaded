@@ -12,7 +12,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+# pytest-xdist: CI runs the suite with `-n auto --dist loadgroup`. Most of
+# its time is PowerShell starting, one shell per loop test.
+dev = ["pytest", "pytest-xdist"]
 
 [project.urls]
 Repository = "https://github.com/sushiHex/reloaded"

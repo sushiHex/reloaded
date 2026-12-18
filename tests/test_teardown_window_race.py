@@ -27,7 +27,6 @@ def desktop(monkeypatch, teardown_desktop):
     """`tabs_now` is what the window holds when teardown re-asks."""
     desk = teardown_desktop(typed=len)
     monkeypatch.setattr(tabs_mod, "close_tab", lambda item: True)
-    monkeypatch.setattr(teardown_mod.time, "sleep", lambda s: None)
     return desk
 
 

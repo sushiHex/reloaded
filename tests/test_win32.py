@@ -245,14 +245,12 @@ def test_close_window_sends_wm_close_and_confirms_the_window_went(monkeypatch):
     assert calls == [(12345, win32_mod.WM_CLOSE)]
 
 
-def test_a_window_that_ignores_wm_close_is_not_reported_as_closed(monkeypatch):
+def test_a_window_that_ignores_wm_close_is_not_reported_as_closed(monkeypatch, fake_clock):
     """The Windows Terminal confirmation-prompt case. The message is accepted
     and the window stays exactly where it was."""
     monkeypatch.setattr(win32_mod, "_class_name", lambda hwnd: win32_mod.WT_CLASS)
     monkeypatch.setattr(win32_mod._u32, "PostMessageW", lambda h, m, w, l: True)
     monkeypatch.setattr(win32_mod, "is_wt_window", lambda hwnd: True)
-    monkeypatch.setattr(win32_mod, "CLOSE_SETTLE_SECONDS", 0.02)
-    monkeypatch.setattr(win32_mod, "CLOSE_POLL_SECONDS", 0.01)
 
     assert close_window(12345) is False
 

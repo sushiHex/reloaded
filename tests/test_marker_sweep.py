@@ -13,6 +13,7 @@ import time
 import pytest
 
 import reloaded.__main__ as main_mod
+import reloaded.paths as paths_mod
 from reloaded.deploy import RESTART_MARKER_TTL_SECONDS
 
 
@@ -63,13 +64,16 @@ def test_a_marker_just_inside_the_ttl_survives(markers):
     assert edge.exists()
 
 
-@pytest.mark.parametrize("name", ["shell-1.marker.taken", "shell-1.stop"])
+@pytest.mark.parametrize("name", [
+    lambda pid: paths_mod.shell_marker(pid).name + ".taken",
+    lambda pid: paths_mod.shell_stop(pid).name,
+], ids=["taken", "stop"])
 def test_what_a_loop_or_teardown_could_not_delete_goes_too(markers, name):
     """A v2 loop's taken request it could not delete, and a v1 stop file a
     teardown that died left behind: both judged by the same TTL."""
     _d, write = markers
-    old = write(name, RESTART_MARKER_TTL_SECONDS + 60)
-    fresh = write(name.replace("shell-1", "shell-2"), 0)
+    old = write(name(1), RESTART_MARKER_TTL_SECONDS + 60)
+    fresh = write(name(2), 0)
 
     main_mod._sweep_stale_markers()
 

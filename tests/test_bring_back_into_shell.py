@@ -10,7 +10,6 @@ replaced).
 """
 from __future__ import annotations
 
-import shutil
 import subprocess
 
 import pytest
@@ -114,11 +113,8 @@ def test_a_command_someone_reads_types_from_another_process(monkeypatch, shell):
     assert calls == [10] and shell["typed"] == []
 
 
-WINDOWS_POWERSHELL = shutil.which("powershell")
-
-
-@pytest.mark.skipif(WINDOWS_POWERSHELL is None, reason="no Windows PowerShell 5.1")
-def test_windows_powershell_reads_the_script_as_written(shell, tmp_path):
+@pytest.mark.parametrize("shell_exe", ["powershell"], indirect=True)
+def test_windows_powershell_reads_the_script_as_written(shell, tmp_path, shell_exe):
     """Windows PowerShell 5.1 - the fallback shell - reads a file with no
     byte-order mark in the ANSI code page: measured, `café` came back
     `cafÃ©`, and with it a captured command's arguments and every marker path
@@ -129,7 +125,7 @@ def test_windows_powershell_reads_the_script_as_written(shell, tmp_path):
     read = tmp_path / "read.txt"
 
     subprocess.run(
-        [WINDOWS_POWERSHELL, "-NoProfile", "-Command",
+        [shell_exe, "-NoProfile", "-Command",
          f"[IO.File]::ReadAllText('{relaunch_script_path(10)}') | "
          f"Set-Content -LiteralPath '{read}' -Encoding UTF8"],
         check=True, timeout=60)
@@ -137,8 +133,6 @@ def test_windows_powershell_reads_the_script_as_written(shell, tmp_path):
     assert "[reloaded] café" in read.read_text(encoding="utf-8-sig")
 
 
-@pytest.mark.parametrize("shell_exe", sorted({s for s in (shutil.which("pwsh"),
-                                                          WINDOWS_POWERSHELL) if s}))
 def test_the_typed_line_runs_the_launcher_and_stop_closes_the_shell(tmp_path, shell_exe):
     """Run for real, in both shells: the line runs the file without the
     execution policy's say (a script block, not a script file), and `exit` in

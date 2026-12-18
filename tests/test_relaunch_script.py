@@ -12,15 +12,9 @@ into a file and one short line runs it. These tests run it for real.
 """
 from __future__ import annotations
 
-import shutil
 import subprocess
 
-import pytest
-
 from reloaded.deploy import relaunch_script
-
-SHELL = shutil.which("pwsh") or shutil.which("powershell")
-pytestmark = pytest.mark.skipif(SHELL is None, reason="no PowerShell on PATH")
 
 CWD = r"C:\repos\stub-repo"
 
@@ -31,7 +25,7 @@ def test_the_script_never_stops_the_shell_that_called_it():
     assert "Stop-Process" not in relaunch_script(CWD, 0)
 
 
-def test_the_shell_that_ran_it_is_handed_back(tmp_path):
+def test_the_shell_that_ran_it_is_handed_back(tmp_path, shell_exe):
     """The load-bearing one, run for real: the script returns to the shell
     that called it, which outlives it - and Enter starts the session again
     first.
@@ -48,7 +42,7 @@ def test_the_shell_that_ran_it_is_handed_back(tmp_path):
     script.write_text(relaunch_script(CWD, 0), encoding="utf-8")
 
     proc = subprocess.run(
-        [SHELL, "-NoProfile", "-Command",
+        [shell_exe, "-NoProfile", "-Command",
          f"$env:PATH='{stub_dir}';& '{script}';'SHELL SURVIVED'"],
         input="\n", capture_output=True, text=True, timeout=90,
     )

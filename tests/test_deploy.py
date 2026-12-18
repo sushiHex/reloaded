@@ -422,7 +422,7 @@ def _entry(id_="w1", rect=None, state="normal"):
     )
 
 
-def test_the_rest_of_the_tabs_go_in_only_once_every_window_is_placed(monkeypatch):
+def test_the_rest_of_the_tabs_go_in_only_once_every_window_is_placed(monkeypatch, fake_clock):
     """Added any earlier, a tab starts at whatever size the window had - and
     a background tab is not resized until it is first shown."""
     events = []
@@ -432,7 +432,6 @@ def test_the_rest_of_the_tabs_go_in_only_once_every_window_is_placed(monkeypatch
                         events.append(("place",)) or deploy_mod.win32.Placed(True, ""))
     monkeypatch.setattr(deploy_mod.win32, "verify_and_fix_geometry", lambda hwnd, rect, state:
                         events.append(("verify",)) or deploy_mod.win32.Placed(True, ""))
-    monkeypatch.setattr(deploy_mod.time, "sleep", lambda s: None)
     monkeypatch.setattr(deploy_mod.subprocess, "Popen",
                         lambda argv, **kw: events.append(("rest", argv[0])))
     first, second = _entry("w1"), _entry("w2")
@@ -531,7 +530,7 @@ def test_execute_batches_the_settle_wait_once_not_per_window(monkeypatch):
     assert [r.placed for r in results] == [True, True, True]
 
 
-def test_execute_verifies_each_placed_window_with_its_own_target_after_the_wait(monkeypatch):
+def test_execute_verifies_each_placed_window_with_its_own_target_after_the_wait(monkeypatch, fake_clock):
     monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tabs: 100)
     monkeypatch.setattr(deploy_mod.win32, "set_geometry", lambda hwnd, rect, state: deploy_mod.win32.Placed(True, ""))
     verify_calls = []
@@ -541,7 +540,6 @@ def test_execute_verifies_each_placed_window_with_its_own_target_after_the_wait(
         lambda hwnd, rect, state: verify_calls.append((hwnd, rect, state))
         or deploy_mod.win32.Placed(True, ""),
     )
-    monkeypatch.setattr(deploy_mod.time, "sleep", lambda s: None)
 
     entry = _entry("w1", rect=[1, 2, 3, 4], state="maximized")
     results = execute([entry])
@@ -586,7 +584,7 @@ def test_execute_skips_settle_and_verify_when_initial_placement_fails(monkeypatc
     assert results[0].spawned_at is not None
 
 
-def test_execute_final_placed_reflects_the_verify_step_not_just_the_initial_apply(monkeypatch):
+def test_execute_final_placed_reflects_the_verify_step_not_just_the_initial_apply(monkeypatch, fake_clock):
     """Even when the initial set_geometry succeeds, the reported placed
     status is whatever verify_and_fix_geometry ultimately determines - it
     may have had to correct drift, or found the window gone by then."""
@@ -595,7 +593,6 @@ def test_execute_final_placed_reflects_the_verify_step_not_just_the_initial_appl
     monkeypatch.setattr(
         deploy_mod.win32, "verify_and_fix_geometry", lambda hwnd, rect, state: deploy_mod.win32.Placed(False, "drift")
     )
-    monkeypatch.setattr(deploy_mod.time, "sleep", lambda s: None)
 
     results = execute([_entry("w1")])
     assert results[0].placed is False

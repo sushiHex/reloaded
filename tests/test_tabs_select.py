@@ -39,8 +39,8 @@ class _Item:
 
 
 @pytest.fixture(autouse=True)
-def _no_sleep(monkeypatch):
-    monkeypatch.setattr("time.sleep", lambda s: None)
+def _no_sleep(fake_clock):
+    """select_tab's settle between attempts, on the fake clock."""
 
 
 @pytest.fixture

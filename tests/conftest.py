@@ -19,6 +19,7 @@ and a test that forgets gets a loud error instead of a wrecked desktop.
 """
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import types
@@ -277,6 +278,122 @@ def _no_real_state_dir(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(paths_mod, "state_dir", lambda: root)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_shell_lookup():
+    """deploy.shell_executable caches its PATH lookup for the process. A test
+    that narrows PATH (test_restart_loop's stub directory) and resolves it
+    there would leave "powershell" cached for every later test in that
+    process - which, under xdist, depends on which worker drew what. Each
+    test starts and ends with nothing cached."""
+    import reloaded.deploy as deploy_mod
+
+    # Held, not looked up again after: a test may have swapped the name
+    # for a lambda by then.
+    lookup = deploy_mod.shell_executable
+    lookup.cache_clear()
+    yield
+    lookup.cache_clear()
+
+
+# ── shared fakes (tests/fakes.py) ────────────────────────────────────────
+#
+# Opt-in, each at a boundary rather than a function name: a test asks for
+# the one it needs. None of them loosens the blast door above - fake_desktop
+# swaps the poisoned uiautomation for a recording fake for that one test,
+# exactly as a test substituting its own module always could.
+
+
+@pytest.fixture
+def fake_clock(monkeypatch):
+    """Virtual time for the whole `time` module: `time.time`,
+    `time.monotonic` and `time.sleep`. Sleeping advances the clock and
+    returns at once, so a wait loop runs to its real timeout in no time and
+    production's timing constants stay as they are. `sleeps` records each
+    sleep; `on_sleep(hook)` runs the test's world while the code waits.
+
+    The functions are replaced on the module, so `time.sleep` reaches the
+    fake from every module that did `import time`. pytest's own timing and
+    subprocess's timeouts bound theirs at import and keep real time."""
+    import time as time_mod
+
+    from fakes import FakeClock
+
+    clock = FakeClock(time_mod.time())
+    monkeypatch.setattr(time_mod, "time", clock.time)
+    monkeypatch.setattr(time_mod, "monotonic", clock.monotonic)
+    monkeypatch.setattr(time_mod, "sleep", clock.sleep)
+    return clock
+
+
+@pytest.fixture
+def fake_processes(monkeypatch):
+    """One fake machine behind `win32.process_table` and psutil (through
+    `discover._ps`), so discovery, `same_process` and the ancestry walks run
+    for real against processes the test adds: `fake_processes.add(pid,
+    image, ppid=..., created=..., argv=..., cwd=...)`. Ending one (`end`)
+    makes it gone to both readers."""
+    from fakes import install_processes
+
+    return install_processes(monkeypatch)
+
+
+@pytest.fixture
+def fake_desktop(monkeypatch, fake_clock):
+    """Windows Terminal windows and tabs behind a recording `uiautomation`
+    module, so `tabs.select_tab`, `send_quit_keystrokes`, `list_tab_items`
+    and `close_tab` run for real. `fake_desktop.window(hwnd, *titles)` adds
+    a window and returns its tabs - the items a teardown target carries.
+
+    The win32 wrappers that act on a window - `set_foreground`,
+    `close_window`, plus `is_foreground`, `is_wt_window` and
+    `list_wt_windows` - answer from the same desktop: focus is where the
+    last set_foreground put it, and SendKeys lands on that window's selected
+    tab. Brings fake_clock with it, since the real sender pauses between
+    keys."""
+    import reloaded.win32 as win32_mod
+
+    from fakes import FakeDesktop
+
+    desk = FakeDesktop(clock=fake_clock)
+    monkeypatch.setitem(sys.modules, "uiautomation", desk.uiautomation)
+    for name in ("set_foreground", "is_foreground", "is_wt_window",
+                 "list_wt_windows", "close_window"):
+        monkeypatch.setattr(win32_mod, name, getattr(desk, name))
+    return desk
+
+
+@pytest.fixture
+def key_log(fake_desktop, fake_clock):
+    """Every key the fake desktop was sent and every sleep, in the order
+    they happened: ("keys", key) and ("sleep", seconds). For a test about
+    the pacing of a quit sequence rather than where it landed."""
+    log = []
+    fake_desktop.on_key(lambda tab, key: log.append(("keys", key)))
+    fake_clock.on_sleep(lambda clock: log.append(("sleep", clock.sleeps[-1])))
+    return log
+
+
+# The shells the tab loop runs in: pwsh 7 where installed, and Windows
+# PowerShell 5.1, deploy.shell_executable's fallback. Resolved at import,
+# before any fixture narrows PATH to a stub directory.
+POWERSHELLS = {"pwsh": shutil.which("pwsh"), "powershell": shutil.which("powershell")}
+
+
+@pytest.fixture(params=sorted(POWERSHELLS))
+def shell_exe(request):
+    """Each installed PowerShell in turn, for a test that runs generated
+    script in a real shell. A shell that is not installed is skipped - unless
+    RELOADED_REQUIRE_SHELLS is set, as CI sets it, where a skip would hide
+    that half of the coverage going missing."""
+    exe = POWERSHELLS[request.param]
+    if exe is None:
+        if os.environ.get("RELOADED_REQUIRE_SHELLS"):
+            pytest.fail(f"{request.param} is not installed, and "
+                        "RELOADED_REQUIRE_SHELLS says it must be")
+        pytest.skip(f"{request.param} is not installed")
+    return exe
+
+
 PRIMARY = r"\\.\DISPLAY1"
 SECONDARY = r"\\.\DISPLAY2"
 
@@ -388,8 +505,14 @@ class SelectableTab:
 
 
 @pytest.fixture
-def teardown_desktop(monkeypatch):
-    """Fakes for every desktop effect `teardown.execute_down` reaches for.
+def teardown_desktop(monkeypatch, fake_clock):
+    """Fakes for every desktop effect `teardown.execute_down` reaches for,
+    on fake_clock: teardown's waits run to production's own timeouts at
+    once.
+
+    Stubs teardown's tab helpers by name, which `fake_desktop` does not: a
+    test that drives teardown end to end through the real sender uses that
+    instead (tests/test_teardown.py).
 
     A factory: `desk = teardown_desktop(typed=...)`. `typed` is what
     `send_quit_keystrokes` reports - None, a count, or a function of the keys

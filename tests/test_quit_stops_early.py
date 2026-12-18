@@ -15,9 +15,6 @@ to keep making it.
 """
 from __future__ import annotations
 
-import sys
-import types
-
 import pytest
 
 import reloaded.discover as discover_mod
@@ -27,12 +24,10 @@ from conftest import SelectableTab, target
 
 
 @pytest.fixture
-def keys(monkeypatch):
+def keys(fake_desktop):
+    """Every key sent, as it is sent."""
     log = []
-    fake = types.ModuleType("uiautomation")
-    fake.SendKeys = lambda text, **kw: log.append(text)
-    monkeypatch.setitem(sys.modules, "uiautomation", fake)
-    monkeypatch.setattr("time.sleep", lambda s: None)
+    fake_desktop.on_key(lambda tab, key: log.append(key))
     return log
 
 

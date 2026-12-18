@@ -12,9 +12,6 @@ appearing to have typed correctly.
 """
 from __future__ import annotations
 
-import sys
-import types
-
 import pytest
 
 import reloaded.tabs as tabs_mod
@@ -24,22 +21,9 @@ CLAUDE_QUIT = CLAUDE.quit_keys
 
 
 @pytest.fixture
-def keys(monkeypatch):
-    """Record every SendKeys call and the sleeps between them."""
-    log = []
-
-    fake = types.ModuleType("uiautomation")
-    fake.SendKeys = lambda text, **kw: log.append(("keys", text))
-    monkeypatch.setitem(sys.modules, "uiautomation", fake)
-
-    monkeypatch.setattr(
-        tabs_mod.time if hasattr(tabs_mod, "time") else __import__("time"),
-        "sleep",
-        lambda s: log.append(("sleep", s)),
-        raising=False,
-    )
-    monkeypatch.setattr("time.sleep", lambda s: log.append(("sleep", s)))
-    return log
+def keys(key_log):
+    """Every SendKeys call and the sleeps between them (conftest's key_log)."""
+    return key_log
 
 
 def _sent(log):
@@ -82,14 +66,8 @@ def test_the_overlay_escape_still_comes_first(keys):
     assert _sent(keys)[0] == "{Esc}"
 
 
-def test_the_retry_still_skips_the_escape(monkeypatch):
-    log = []
-    fake = types.ModuleType("uiautomation")
-    fake.SendKeys = lambda text, **kw: log.append(text)
-    monkeypatch.setitem(sys.modules, "uiautomation", fake)
-    monkeypatch.setattr("time.sleep", lambda s: None)
-
+def test_the_retry_still_skips_the_escape(keys):
     tabs_mod.send_quit_keystrokes(CLAUDE_QUIT, dismiss_overlay=False)
 
-    assert "{Esc}" not in log
-    assert "/exit" in log and "{Enter}" in log
+    assert "{Esc}" not in _sent(keys)
+    assert "/exit" in _sent(keys) and "{Enter}" in _sent(keys)

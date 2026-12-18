@@ -114,7 +114,6 @@ def test_the_log_says_already_gone_rather_than_sent(monkeypatch, teardown_deskto
     """End to end through execute_down, because the log line is the only
     consumer of the count and a test of the count alone proves nothing."""
     teardown_desktop(typed=0)
-    monkeypatch.setattr(teardown_mod.time, "sleep", lambda s: None)
 
     lines = []
     plan = teardown_mod.WindowPlan(
@@ -134,8 +133,6 @@ def _zero_keys_from_a_live_session(monkeypatch, teardown_desktop, *, alive_after
     answers = iter([True])  # asked first as the tab is reached
     teardown_desktop(typed=0)
     monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: next(answers, alive_after))
-    monkeypatch.setattr(teardown_mod.time, "sleep", lambda s: None)
-    monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0)
 
     lines = []
     plan = teardown_mod.WindowPlan(

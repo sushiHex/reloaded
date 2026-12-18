@@ -6,9 +6,6 @@ and two interrupts sent together read as one.
 """
 from __future__ import annotations
 
-import sys
-import types
-
 import pytest
 
 from conftest import target
@@ -16,13 +13,8 @@ import reloaded.tabs as tabs_mod
 
 
 @pytest.fixture
-def keys(monkeypatch):
-    log = []
-    fake = types.ModuleType("uiautomation")
-    fake.SendKeys = lambda text, **kw: log.append(("keys", text))
-    monkeypatch.setitem(sys.modules, "uiautomation", fake)
-    monkeypatch.setattr("time.sleep", lambda s: log.append(("sleep", s)))
-    return log
+def keys(key_log):
+    return key_log
 
 
 def _sent(log):
@@ -80,8 +72,6 @@ class _Item:
 
 
 def _run(monkeypatch, teardown_desktop, kind):
-    monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.2)
-    monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
     desk = teardown_desktop()
 
     plan = teardown_mod.WindowPlan(

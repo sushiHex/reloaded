@@ -20,8 +20,6 @@ CWD_B = r"C:\repos\app-b"
 
 @pytest.fixture
 def clean_exit(monkeypatch, teardown_desktop):
-    monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.2)
-    monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
     teardown_desktop()
     # Running when its turn comes, gone as soon as it is asked to quit: a
     # session already gone is never armed (test_a_gone_session_is_not_armed).

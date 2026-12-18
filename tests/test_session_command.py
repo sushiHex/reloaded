@@ -9,38 +9,28 @@ is a correctness question, not a formatting one.
 """
 from __future__ import annotations
 
+import types
+
 import pytest
 
 import reloaded.discover as discover_mod
+from fakes import install_processes
 
 
-class _Proc:
-    def __init__(self, argv=None, raises=None, image=None, name_raises=None):
-        self._argv = argv or []
-        self._raises = raises
-        self._image = image
-        self._name_raises = name_raises
-
-    def cmdline(self):
-        if self._raises:
-            raise self._raises
-        return list(self._argv)
-
-    def name(self):
-        if self._name_raises:
-            raise self._name_raises
-        return self._image or ""
+def _Proc(argv=None, raises=None, image=None, name_raises=None):
+    """Process 7 as psutil would read it: `argv`, or a command line that
+    raises `raises`; an image name, or one that raises `name_raises`."""
+    return types.SimpleNamespace(argv=argv or [], raises=raises, image=image or "",
+                                 name_raises=name_raises)
 
 
 def _stub(monkeypatch, proc):
-    class _Fake:
-        @staticmethod
-        def Process(pid):
-            if proc is None:
-                raise LookupError(pid)
-            return proc
-
-    monkeypatch.setattr(discover_mod, "_ps", lambda: _Fake)
+    """The machine holds `proc` as pid 7, or nothing at that pid (None)."""
+    machine = install_processes(monkeypatch)
+    if proc is not None:
+        fail = {"cmdline": proc.raises, "name": proc.name_raises}
+        machine.add(7, proc.image, argv=proc.argv,
+                    fail={k: v for k, v in fail.items() if v is not None})
 
 
 def test_the_running_command_is_read_back(monkeypatch):
