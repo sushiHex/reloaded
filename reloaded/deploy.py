@@ -436,6 +436,23 @@ def wt_argv_single_tab(cwd: str, size_bytes: int = 0,
         cwd, launcher_command(cwd, 0, size_bytes, agent, command), agent)
 
 
+def open_tab(cwd: str, size_bytes: int = 0, agent: str = agents_mod.DEFAULT_KIND,
+             command: str = "", *, launch: bool = True) -> list[str]:
+    """Open one repo as a tab in Windows Terminal's most recently used window,
+    and return the `wt` argv that does it - without running it when `launch`
+    is False, for a dry run that shows what would be.
+
+    The one way a single tab is opened outside a layout: `reloaded open`, and
+    `restart <repo>`'s fallback when a tab closed instead of relaunching.
+    `-w 0` is the MRU window, or a new one if there is none, so where the tab
+    lands is best-effort - see __main__._launch_single_tab.
+    """
+    argv = wt_argv_single_tab(cwd, size_bytes, agent, command)
+    if launch:
+        subprocess.Popen(argv, close_fds=True)
+    return argv
+
+
 def wt_argvs(name: str, rect: list[int], tabs: list[Tab], delays: list[int],
              sizes: list[int]) -> tuple[list[str], list[str]]:
     """Two wt invocations for one window: one creating it, named `name`, with

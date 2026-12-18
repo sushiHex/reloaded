@@ -799,10 +799,7 @@ def _launch_single_tab(s: _Restarting) -> None:
     strip rather than in its old slot - restoring the slot is what the in-place
     restart is for, and this path exists because that did not happen.
     """
-    import subprocess
-
-    argv = deploy_mod.wt_argv_single_tab(s.cwd, s.size_bytes, s.agent, s.command)
-    subprocess.Popen(argv, close_fds=True)
+    deploy_mod.open_tab(s.cwd, s.size_bytes, s.agent, s.command)
 
 
 def _type_relaunch(s: _Restarting) -> bool:
@@ -1754,16 +1751,13 @@ def cmd_open(args) -> int:
     # second kind existed.
     agent, command = _recorded_launches(args).get(
         norm(cwd), (agents_mod.DEFAULT_KIND, ""))
-    argv = deploy_mod.wt_argv_single_tab(cwd, sizes.get(norm(cwd), 0),
-                                         agent, command)
+    argv = deploy_mod.open_tab(cwd, sizes.get(norm(cwd), 0), agent, command,
+                               launch=not args.dry_run)
 
     if args.dry_run:
         print(" ".join(repr(a) for a in argv))
         return 0
 
-    import subprocess
-
-    subprocess.Popen(argv, close_fds=True)
     print(f"Launched {cwd}")
     return 0
 

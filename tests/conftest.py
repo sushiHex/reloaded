@@ -176,7 +176,7 @@ def _no_real_desktop_effects(monkeypatch, request):
             raise AssertionError(
                 f"a test tried to launch {name!r} for real. That opens a "
                 "window on the user's desktop, or starts an agent. Stub the "
-                "function that spawns it - _launch_single_tab, deploy.execute, "
+                "function that spawns it - deploy.open_tab, deploy.execute, "
                 "or whatever called Popen."
             )
         # Any process bootstrapped from relaunch, not one function name: the
