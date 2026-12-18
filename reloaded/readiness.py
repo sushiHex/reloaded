@@ -19,7 +19,7 @@ import time
 # getattr: the constant is Windows-only, and 0 is "no extra flags" elsewhere.
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-from . import win32
+from . import pwsh, win32
 from .layout import Layout
 
 # --pos=x,y and -w -1 verified present at this version; older releases are
@@ -171,13 +171,9 @@ def wt_version() -> tuple[int, ...] | None:
     installed package directly via PowerShell instead.
     """
     try:
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-             "$p = Get-AppxPackage -Name '*WindowsTerminal*' | Select-Object -First 1; "
-             "if ($p) { $p.Version.ToString() }"],
-            capture_output=True, text=True, timeout=10,
-            creationflags=NO_WINDOW,
-        )
+        proc = pwsh.run(
+            "$p = Get-AppxPackage -Name '*WindowsTerminal*' | Select-Object -First 1; "
+            "if ($p) { $p.Version.ToString() }", timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
     out = (proc.stdout or "").strip()
