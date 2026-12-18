@@ -16,7 +16,7 @@ import subprocess
 import pytest
 
 import reloaded.agents as agents_mod
-from reloaded.discover import _format_command
+from reloaded.agents import format_command
 
 SHELLS = [s for s in (shutil.which("pwsh"), shutil.which("powershell")) if s]
 pytestmark = pytest.mark.skipif(not SHELLS, reason="no PowerShell on PATH")
@@ -43,7 +43,7 @@ def _batch_script() -> str:
              "function claude { foreach ($a in $args) { "
              "Write-Output ('ARG:' + (([int[]][char[]]$a) -join ',')) } }"]
     for i, arg in enumerate(ARGS):
-        command = _format_command(["claude", "--resume", arg])
+        command = format_command(["claude", "--resume", arg])
         encoded = base64.b64encode(command.encode("utf-8")).decode("ascii")
         lines += [
             f"'CASE {i}'",
@@ -98,6 +98,6 @@ def test_an_argument_arrives_as_itself(batch, shell, arg):
 def test_the_tokenizer_reads_typographic_quotes_as_powershell_does():
     """`resuming` judges options by the tokens; a curly quote must open and
     close the same string PowerShell sees."""
-    command = _format_command(["claude", "--append-system-prompt", "a’b c"])
+    command = format_command(["claude", "--append-system-prompt", "a’b c"])
 
     assert agents_mod.resuming("claude", command) == command + " --continue"

@@ -9,13 +9,11 @@ import itertools
 import json
 import os
 import pathlib
-import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from typing import Container, Iterator, NamedTuple
 
-from . import pwsh
 from .agents import DEFAULT_KIND
 from .paths import norm
 
@@ -516,31 +514,6 @@ def live_agents() -> dict[str, str]:
     return {cwd: s[-1][1] for cwd, s in census().found.items()}
 
 
-_SAFE_EXE = re.compile(r"[A-Za-z0-9._+-]+")
-
-# Everything PowerShell will not read as syntax: no space, no metacharacter.
-# An allowlist rather than a list of things to escape, because the cost of
-# forgetting one is a captured argument being executed as a command. `@` only
-# after the first character: leading, `@name` is splatting, and PowerShell
-# passed $null where `@session` was meant.
-_SAFE_ARG = re.compile(r"[A-Za-z0-9._+=:/\\%-][A-Za-z0-9._+=:/\\@%-]*")
-
-
-def _ps_arg(arg: str) -> str:
-    """One captured argument, safe to paste into a PowerShell command line.
-
-    A plain token is left alone, which keeps the common case (`resume`,
-    `--last`) readable in a saved layout. Anything else is single-quoted
-    (pwsh.literal), which nothing inside can escape.
-
-    Double quotes would not do: PowerShell expands `$` inside them, so a
-    captured argument holding `$(...)` would have run rather than been passed.
-    """
-    if arg and _SAFE_ARG.fullmatch(arg):
-        return arg
-    return pwsh.literal(arg)
-
-
 def session_launch(pid: int) -> tuple[str, str]:
     """One live session's (agent kind, command line), read from one process.
 
@@ -582,7 +555,7 @@ def session_launch(pid: int) -> tuple[str, str]:
     except Exception:
         argv = []
 
-    command = _format_command(argv)
+    command = agents_mod.format_command(argv)
     # Both lookups fold case. `name` is already lowered; argv[0] is whatever
     # the process was launched with, and `CODEX.EXE` on the command line is
     # the same program as `codex.exe`. A case-sensitive miss here does not
@@ -609,36 +582,6 @@ def session_command(pid: int) -> str:
     session_launch rather than from here.
     """
     return session_launch(pid)[1]
-
-
-def _format_command(argv: list) -> str:
-    """One process's argv as a command line safe to paste into PowerShell.
-
-    The executable is reduced to its bare name: an absolute path would pin the
-    saved layout to one install location, and every agent binary is on PATH by
-    the time readiness lets a deploy start.
-
-    Returns "" when there is nothing usable, which the caller treats as "use
-    the kind's default" rather than as a failure. A capture that dropped a tab
-    because one cmdline was unreadable would be worse than one that relaunches
-    it with default flags.
-
-    The result is spliced into a PowerShell command by deploy.launcher_command,
-    so every argument is quoted for PowerShell rather than only the ones with
-    spaces in them. Single quotes, not double: PowerShell expands `$` inside
-    double quotes, so a captured argument holding `$(...)` would have run.
-    """
-    if not argv:
-        return ""
-
-    exe = os.path.splitext(os.path.basename(argv[0]))[0]
-    if not exe or not _SAFE_EXE.fullmatch(exe):
-        # argv[0] is the command itself, so it cannot be quoted - quoting it
-        # would make PowerShell print the name rather than run it. An
-        # executable whose name is not a plain word is not something to invoke
-        # on the strength of a guess; the kind's default is the safer answer.
-        return ""
-    return " ".join([exe] + [_ps_arg(a) for a in argv[1:]])
 
 
 def _str_field(obj: dict, key: str) -> bool:

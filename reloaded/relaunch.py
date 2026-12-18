@@ -64,7 +64,7 @@ from .deploy import RESTART_MARKER_TTL_SECONDS
 from .paths import log_path, restart_marker, shell_marker, stamped
 
 # The shells a resume command can be written into. The command is quoted for
-# PowerShell (discover._format_command), so nothing else would parse it.
+# PowerShell (agents.format_command), so nothing else would parse it.
 SHELLS = ("pwsh.exe", "powershell.exe")
 
 # How long this command waits for its session to quit before returning. The
@@ -286,7 +286,7 @@ def _resume_command(session, kind: str) -> str:
     # through the same rewrite as every launch. A named `--resume <id>` is
     # left as it is.
     command = agents_mod.own_server(kind, agents_mod.resuming(
-        kind, discover_mod._format_command(argv) or agents_mod.for_kind(kind).launch))
+        kind, agents_mod.format_command(argv) or agents_mod.for_kind(kind).launch))
     # An id handed down that is not this session's is not used, and the
     # command resumes as it would have. Where that resumes nothing - a Codex
     # started as plain `codex` - the restart would end the session and start
@@ -331,7 +331,7 @@ def _launch_command(session) -> str:
     formats - what an old loop replays. "" when unreadable, which leaves the
     loop to it, as before."""
     try:
-        return discover_mod._format_command(session.cmdline())
+        return agents_mod.format_command(session.cmdline())
     except Exception:
         return ""
 
