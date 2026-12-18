@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import cli_args, OpaqueTab
+from conftest import census_of, cli_args, OpaqueTab, target
 import reloaded.__main__ as main_mod
 from reloaded.paths import norm
 
@@ -46,11 +46,12 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "default.json")
     monkeypatch.setattr(main_mod.discover_mod, "transcript_index", lambda *a, **k: {})
     monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: dict(w["pids"]))
-    # `cmd_restart_one` asks `sweep()` so that crowded directories cost no
-    # second walk of the process table; `_wait_for_session` still asks
-    # `live_sessions()`. Delegating keeps the one source of truth above.
-    monkeypatch.setattr(main_mod.discover_mod, "sweep",
-                        lambda: (main_mod.discover_mod.live_sessions(), {}))
+    # `cmd_restart_one` asks `census()` so that crowded directories and the
+    # teardown plan cost no second walk of the process table;
+    # `_wait_for_session` still asks `live_sessions()`. Delegating keeps the
+    # one source of truth above.
+    monkeypatch.setattr(main_mod.discover_mod, "census",
+                        lambda: census_of(main_mod.discover_mod.live_sessions()))
     # Everything here models a reloaded-launched session; the hand-launched
     # path has its own file. Without this the real launcher_kind runs against
     # fabricated pids, can read nothing, and safely answers HAND - which sends
@@ -70,7 +71,7 @@ def world(monkeypatch, tmp_path):
                 if only is None or norm(c) in {norm(x) for x in only}]
         if not keep:
             return []
-        targets = [main_mod.teardown_mod.Target(f"tab-{i}", c, w["pids"][norm(c)], OpaqueTab())
+        targets = [target(f"tab-{i}", c, w["pids"][norm(c)], OpaqueTab())
                    for i, c in enumerate(keep)]
         return [main_mod.teardown_mod.WindowPlan(hwnd=1, total_tabs=len(targets),
                                                  targets=targets)]
@@ -82,7 +83,7 @@ def world(monkeypatch, tmp_path):
         before = kw.get("before_exit")
         exited, timed_out = [], []
         for plan in plans:
-            for title, cwd, _pid, _item in plan.targets:
+            for title, cwd, *_ in plan.targets:
                 if before is not None:
                     before(cwd)
                     w["armed"].append(cwd)
@@ -300,7 +301,7 @@ def test_a_tab_that_is_still_there_is_not_duplicated(world, capsys):
     def execute_no_relaunch(plans, log=print, **kw):
         world["down_kwargs"] = kw
         for plan in plans:
-            for _t, cwd, _p, _i in plan.targets:
+            for _t, cwd, *_ in plan.targets:
                 if kw.get("before_exit"):
                     kw["before_exit"](cwd)
                 del world["pids"][norm(cwd)]

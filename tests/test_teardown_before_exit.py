@@ -9,11 +9,10 @@ tab's exit, not by the batch.
 """
 from __future__ import annotations
 
-import psutil
 import pytest
 
 import reloaded.teardown as teardown_mod
-from conftest import OpaqueTab
+from conftest import OpaqueTab, target
 
 CWD_A = r"C:\repos\app-a"
 CWD_B = r"C:\repos\app-b"
@@ -28,18 +27,18 @@ def clean_exit(monkeypatch, teardown_desktop):
     # session already gone is never armed (test_a_gone_session_is_not_armed).
     asked = set()
 
-    def pid_exists(pid):
+    def same_process(pid, *_):
         alive = pid not in asked
         asked.add(pid)
         return alive
 
-    monkeypatch.setattr(psutil, "pid_exists", pid_exists)
+    monkeypatch.setattr(teardown_mod.discover, "same_process", same_process)
 
 
 def _plan(targets):
     """Bare tuples in, real Targets out - a fixture that cannot be told apart
     from the real thing is how a whole integration went untested."""
-    targets = [teardown_mod.Target(*t) for t in targets]
+    targets = [target(*t) for t in targets]
     return teardown_mod.WindowPlan(hwnd=1, total_tabs=len(targets), targets=targets)
 
 

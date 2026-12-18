@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from conftest import cli_args, make_layout, make_window, sessions_at, stub_capture_world
+from conftest import cli_args, make_layout, make_window, sessions_at, stub_capture_world, target
 
 import reloaded.__main__ as main_mod
 from reloaded.layout import Tab
@@ -59,7 +59,7 @@ def _fake_plan(hwnd=0x100, total_tabs=1, targets=None):
     return main_mod.teardown_mod.WindowPlan(
         hwnd=hwnd,
         total_tabs=total_tabs,
-        targets=targets or [main_mod.teardown_mod.Target(
+        targets=targets or [target(
             "app-a", r"C:\repos\app-a", 111, object())],
     )
 
@@ -173,7 +173,7 @@ def test_a_capture_walks_the_processes_once(tmp_path, monkeypatch):
     each walked every process on the machine. `sessions()` places the tabs
     and has to be read; everything else is a view of it."""
     walks = []
-    for walk in ("census", "running", "live_sessions", "sweep"):
+    for walk in ("census", "running", "live_sessions"):
         monkeypatch.setattr(main_mod.discover_mod, walk,
                             lambda walk=walk: walks.append(walk))
     stub_capture_world(monkeypatch, tmp_path, lambda *a, **k: _fake_captured_layout(),

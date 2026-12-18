@@ -85,9 +85,9 @@ def test_both_kinds_are_reported_together(monkeypatch):
         _Proc(2, "codex.exe", REPOS + r"\beta"),
     ])
 
-    assert discover_mod.live_agents() == {
-        norm(REPOS + r"\alpha"): "claude",
-        norm(REPOS + r"\beta"): "codex",
+    assert discover_mod.census().found == {
+        norm(REPOS + r"\alpha"): [(1, "claude")],
+        norm(REPOS + r"\beta"): [(2, "codex")],
     }
 
 
@@ -114,7 +114,7 @@ def test_the_desktop_app_codex_is_excluded(monkeypatch):
     ])
 
     assert discover_mod.live_sessions() == {}
-    assert discover_mod.live_agents() == {}
+    assert discover_mod.census().found == {}
 
 
 def test_a_terminal_codex_beside_a_desktop_one_is_still_found(monkeypatch):
@@ -154,7 +154,7 @@ def test_a_nested_agent_does_not_steal_a_directory_from_a_real_one(monkeypatch):
               ancestors=("python.exe", "hardline-mcp.exe", "claude.exe")),
     ])
 
-    assert discover_mod.live_agents() == {norm(REPOS + r"\delta"): "claude"}
+    assert discover_mod.census().found == {norm(REPOS + r"\delta"): [(1, "claude")]}
     assert discover_mod.live_sessions() == {norm(REPOS + r"\delta"): 1}
 
 

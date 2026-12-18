@@ -11,6 +11,7 @@ import types
 
 import pytest
 
+from conftest import target
 import reloaded.tabs as tabs_mod
 
 
@@ -69,7 +70,6 @@ def test_the_retry_skips_the_escape(keys):
 # ── wired into teardown ──────────────────────────────────────────────────
 
 import reloaded.teardown as teardown_mod  # noqa: E402
-from reloaded.paths import norm  # noqa: E402
 
 CWD = r"C:\repos\beta"
 
@@ -79,58 +79,41 @@ class _Item:
         return []
 
 
-def _run(monkeypatch, teardown_desktop, kinds):
+def _run(monkeypatch, teardown_desktop, kind):
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
     desk = teardown_desktop()
 
     plan = teardown_mod.WindowPlan(
-        hwnd=1, total_tabs=1, targets=[teardown_mod.Target("beta", CWD, 222, _Item())]
+        hwnd=1, total_tabs=1, targets=[target("beta", CWD, 222, _Item(), kind)]
     )
-    teardown_mod.execute_down([plan], log=lambda *_: None, kinds=kinds)
+    teardown_mod.execute_down([plan], log=lambda *_: None)
     return desk.typed
 
 
 def test_a_codex_target_is_sent_two_interrupts(monkeypatch, teardown_desktop):
-    assert _run(monkeypatch, teardown_desktop, {norm(CWD): "codex"}) == [("{Ctrl}c", "{Ctrl}c")]
+    assert _run(monkeypatch, teardown_desktop, "codex") == [("{Ctrl}c", "{Ctrl}c")]
 
 
 def test_a_claude_target_is_sent_exit(monkeypatch, teardown_desktop):
-    assert _run(monkeypatch, teardown_desktop, {norm(CWD): "claude"}) == [("/exit", "{Enter}")]
+    assert _run(monkeypatch, teardown_desktop, "claude") == [("/exit", "{Enter}")]
 
 
-def test_an_unknown_target_is_treated_as_claude(monkeypatch, teardown_desktop):
-    """Which is what every teardown before agent kinds assumed."""
-    assert _run(monkeypatch, teardown_desktop, {}) == [("/exit", "{Enter}")]
+def test_the_keys_are_the_targets_and_nothing_is_asked_of_the_machine(
+    monkeypatch, teardown_desktop
+):
+    """The kind travels with the target, from the census that found it.
 
-
-def test_kinds_may_be_omitted_entirely(monkeypatch, teardown_desktop):
-    assert _run(monkeypatch, teardown_desktop, None) == [("/exit", "{Enter}")]
-
-
-def test_omitting_kinds_asks_nothing_of_the_machine(monkeypatch, teardown_desktop):
-    """The reason `execute_down` does not resolve kinds itself.
-
-    Making omission mean "read each target's pid" is the tempting fix, and it
-    is wrong here: ~30 call sites across this suite omit `kinds`, so every one
-    of them would reach `discover.session_launch` on a fixture pid like 111 and
-    then fall through to `live_agents()`, a psutil sweep of every process on
-    the developer's machine. Measured when it was briefly done that way: three
-    teardown files went from 0.70s to 28.40s, and they still passed - fixture
-    cwds are not on the machine, so the sweep missed and the Claude default
-    came back anyway.
-
-    Passing for an accidental reason, slowly, against live machine state is
-    precisely the failure conftest.py was written about: "the only symptom at
-    the time was the suite getting slower, which was written off as the real
-    function's sleeps."
-    """
+    It used to travel beside the plan in a map keyed by directory, which
+    `execute_down` defaulted to Claude Code's keys when it was not given -
+    and a directory the map missed got `/exit` typed into a Codex tab. With
+    no map there is nothing to miss, and no reason to go back to the machine
+    for a kind: a target cannot be built without one."""
     asked = []
     monkeypatch.setattr(teardown_mod.discover, "session_launch",
                         lambda pid: asked.append(pid) or ("", ""))
-    monkeypatch.setattr(teardown_mod.discover, "live_agents",
-                        lambda: asked.append("sweep") or {})
+    monkeypatch.setattr(teardown_mod.discover, "census",
+                        lambda: asked.append("census"))
 
-    _run(monkeypatch, teardown_desktop, None)
-
-    assert asked == [], "execute_down reached discovery for a caller that omitted kinds"
+    assert _run(monkeypatch, teardown_desktop, "codex") == [("{Ctrl}c", "{Ctrl}c")]
+    assert asked == []

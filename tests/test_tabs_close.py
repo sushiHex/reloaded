@@ -7,6 +7,8 @@ Ctrl+D would not close, with three live sessions in the same window untouched.
 """
 from __future__ import annotations
 
+from conftest import target
+import reloaded.discover as discover_mod
 import reloaded.tabs as tabs_mod
 import reloaded.teardown as teardown_mod
 
@@ -112,7 +114,7 @@ CWD_A = r"C:\repos\alpha"
 def _plan(item, total_tabs=2):
     return teardown_mod.WindowPlan(
         hwnd=1, total_tabs=total_tabs,
-        targets=[teardown_mod.Target("alpha", CWD_A, 111, item)],
+        targets=[target("alpha", CWD_A, 111, item)],
     )
 
 
@@ -190,13 +192,12 @@ def test_execute_down_closes_a_tab_the_shell_left_behind(monkeypatch, teardown_d
 def test_execute_down_leaves_the_tab_of_a_session_that_would_not_exit(
         monkeypatch, teardown_desktop):
     """It is still running behind that tab."""
-    import psutil
 
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(teardown_mod, "EXIT_POLL_SECONDS", 0.01)
     monkeypatch.setattr(teardown_mod, "EXIT_RETRY_AFTER_SECONDS", 999)
     teardown_desktop()
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
+    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: True)
 
     button = _Button()
     teardown_mod.execute_down([_plan(_Item(button), total_tabs=2)],

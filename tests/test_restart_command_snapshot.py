@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import cli_args, OpaqueTab
+from conftest import census_of, cli_args, OpaqueTab, target
 import reloaded.__main__ as main_mod
 from reloaded.discover import HAND
 from reloaded.paths import norm
@@ -38,10 +38,8 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(main_mod.discover_mod, "transcript_index", lambda *a, **k: {})
     monkeypatch.setattr(main_mod.discover_mod, "live_sessions",
                         lambda: {norm(CWD): 111} if 111 in w["alive"] else {})
-    monkeypatch.setattr(main_mod.discover_mod, "sweep",
-                        lambda: (main_mod.discover_mod.live_sessions(), {}))
-    monkeypatch.setattr(main_mod.discover_mod, "live_agents",
-                        lambda: {norm(CWD): "codex"})
+    monkeypatch.setattr(main_mod.discover_mod, "census",
+                        lambda: census_of(main_mod.discover_mod.live_sessions(), "codex"))
     monkeypatch.setattr(main_mod.discover_mod, "launcher_kind", lambda pid: HAND)
     monkeypatch.setattr(main_mod, "RELAUNCH_WAIT_SECONDS", 0.2, raising=False)
     monkeypatch.setattr(main_mod, "RELAUNCH_SETTLE_SECONDS", 0)
@@ -61,19 +59,21 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(main_mod.discover_mod, "session_launch", session_launch)
 
     def plan_down(repos_root, **kw):
+        # Aimed as the real one aims: the session, and so its kind, is the
+        # census's entry for the tab's directory.
+        pid, kind = kw["census"].found[norm(CWD)][-1]
         return [main_mod.teardown_mod.WindowPlan(
-            hwnd=1, total_tabs=2, targets=[main_mod.teardown_mod.Target("t", CWD, 111, OpaqueTab())])]
+            hwnd=1, total_tabs=2, targets=[target("t", CWD, pid, OpaqueTab(), kind)])]
 
     monkeypatch.setattr(main_mod.teardown_mod, "plan_down", plan_down)
 
     def execute_down(plans, log=print, **kw):
-        # Record the kind map rather than ignoring it. This fake stood in for
-        # the one argument that decides which keystrokes a tab receives, so a
-        # Codex tab being handed Claude's `/exit` would have passed every test
-        # in this file.
-        w["kinds"] = dict(kw.get("kinds") or {})
+        # Record each target's kind rather than ignoring it. It decides which
+        # keystrokes a tab receives, so a Codex tab being handed Claude's
+        # `/exit` would otherwise pass every test in this file.
+        w["kinds"] = {norm(t.cwd): t.agent.kind for p in plans for t in p.targets}
         for plan in plans:
-            for _title, cwd, _pid, _i in plan.targets:
+            for _title, cwd, *_ in plan.targets:
                 if kw.get("before_exit"):
                     kw["before_exit"](cwd)
         w["alive"].discard(111)          # the session is gone from here on
@@ -99,9 +99,9 @@ def test_the_relaunch_uses_the_command_the_session_was_running(world):
 
 
 def test_teardown_is_told_this_is_a_codex_tab(world):
-    """The map that picks the quit keystrokes. Without asserting it, a Codex
-    tab handed Claude's `/exit` passes every other test in this file - the
-    fake swallowed the argument and nothing downstream noticed."""
+    """The kind that picks the quit keystrokes, carried by the target from
+    the census restart walked. Without asserting it, a Codex tab handed
+    Claude's `/exit` passes every other test in this file."""
     main_mod.cmd_restart(cli_args(repos=["safe-codex"]))
 
     assert world["kinds"] == {norm(CWD): "codex"}

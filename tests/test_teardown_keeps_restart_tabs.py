@@ -16,10 +16,10 @@ from __future__ import annotations
 
 import pytest
 
+import reloaded.discover as discover_mod
 import reloaded.tabs as tabs_mod
 import reloaded.teardown as teardown_mod
-from conftest import OpaqueTab
-from reloaded.paths import norm
+from conftest import OpaqueTab, target
 
 CWD = r"C:\repos\demo"
 
@@ -38,10 +38,10 @@ def desktop(monkeypatch, teardown_desktop):
     return desk
 
 
-def _plan(total_tabs=1, item=None):
+def _plan(total_tabs=1, item=None, kind="claude"):
     return teardown_mod.WindowPlan(
         hwnd=0x1234, total_tabs=total_tabs,
-        targets=[teardown_mod.Target("demo", CWD, 4321, item or OpaqueTab())],
+        targets=[target("demo", CWD, 4321, item or OpaqueTab(), kind)],
     )
 
 
@@ -67,8 +67,7 @@ def test_a_plain_down_still_closes_the_dead_tab(desktop):
 def test_a_session_that_never_exited_keeps_its_tab(desktop, monkeypatch):
     """Closing the tab of a session that is still running kills it. That is
     the one thing a graceful teardown must never do."""
-    import psutil
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
+    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: True)
     monkeypatch.setattr(teardown_mod, "EXIT_TIMEOUT_SECONDS", 0.0)
 
     teardown_mod.execute_down([_plan(total_tabs=2)], log=lambda *a: None)
@@ -77,7 +76,6 @@ def test_a_session_that_never_exited_keeps_its_tab(desktop, monkeypatch):
 
 
 def test_the_codex_keys_reach_a_codex_tab(desktop):
-    teardown_mod.execute_down([_plan(total_tabs=2)], log=lambda *a: None,
-                              kinds={norm(CWD): "codex"})
+    teardown_mod.execute_down([_plan(total_tabs=2, kind="codex")], log=lambda *a: None)
 
     assert desktop.typed == [("{Ctrl}c", "{Ctrl}c")]

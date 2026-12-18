@@ -529,11 +529,11 @@ class Census(NamedTuple):
     `live` keeps one session per directory, the last reported, and `crowded`
     names the directories where that dropped one. Capture does not use `live`
     to decide what is saved - `sessions()` places every session by its tab's
-    shell - but teardown still does, and can type into one session while
-    waiting on the other's pid, then report a timeout for a session that did
-    quit, or success for one that did not. teardown.plan_down warns when it
-    sees the matching symptom - two tabs resolving to one cwd - rather than
-    leaving the ambiguity silent.
+    shell. Teardown aims by directory and kind (teardown.plan_down): each
+    target's pid, kind and start time are one entry here. Two sessions of
+    one kind in one directory are still told apart by nothing a tab shows,
+    so plan_down acts on the first tab that resolves there and warns about
+    the rest rather than leaving the ambiguity silent.
 
     `started` is each pid's start time as the walk saw it, so that a pid can
     later be checked to still be that session (same_process).
@@ -572,30 +572,18 @@ def census() -> Census:
                      for pid, kind, cwd in _agent_processes(table))
 
 
-def sweep() -> tuple[dict[str, int], dict[str, list[str]]]:
-    """Live sessions by cwd, and the directories that collapsed, in one walk:
-    a caller that wants them separately pays two process sweeps for one
-    question."""
-    c = census()
-    return c.live(), c.crowded()
-
-
 def live_sessions() -> dict[str, int]:
     """Map normalized cwd -> pid for every running agent session.
 
     Ground truth for liveness, and correct for an idle session, which is why no
     heartbeat is needed.
 
-    The signature is unchanged from when this only knew about Claude Code: nine
-    call sites depend on dict[str, int], and which kind a session is travels
-    beside it in live_agents() rather than through here.
+    The signature is unchanged from when this only knew about Claude Code.
+    A caller that needs a session's kind, or the sessions a directory shares,
+    reads `census()`, whose view this is: a kind looked up beside it by
+    directory was a second walk that could disagree with the first.
     """
     return census().live()
-
-
-def live_agents() -> dict[str, str]:
-    """Map normalized cwd -> agent kind, alongside live_sessions()."""
-    return {cwd: s[-1][1] for cwd, s in census().found.items()}
 
 
 def session_launch(pid: int) -> tuple[str, str]:

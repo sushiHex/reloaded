@@ -6,7 +6,7 @@ monkeypatched at the module boundary.
 from __future__ import annotations
 
 import reloaded.teardown as teardown_mod
-from conftest import OpaqueTab
+from conftest import OpaqueTab, census_of, target
 from reloaded.paths import norm
 
 REPOS = r"C:\Users\k\repos"
@@ -16,7 +16,7 @@ CWD_C = r"C:\Users\k\repos\app-c"
 
 
 def _stub(monkeypatch, windows: dict[int, list[str]], live: dict[str, int]):
-    monkeypatch.setattr(teardown_mod.discover, "live_sessions", lambda: dict(live))
+    monkeypatch.setattr(teardown_mod.discover, "census", lambda: census_of(live))
     monkeypatch.setattr(teardown_mod.discover, "title_to_cwd", lambda index: {})
     monkeypatch.setattr(teardown_mod.discover, "transcript_index", lambda: {})
     monkeypatch.setattr(teardown_mod.win32, "list_wt_windows", lambda: list(windows))
@@ -28,7 +28,7 @@ def _stub(monkeypatch, windows: dict[int, list[str]], live: dict[str, int]):
 
 
 def _cwds(plans):
-    return sorted(norm(cwd) for p in plans for _t, cwd, _p, _i in p.targets)
+    return sorted(norm(t.cwd) for p in plans for t in p.targets)
 
 
 def test_no_filter_still_selects_everything(monkeypatch):
@@ -138,7 +138,7 @@ def _exit_cleanly(monkeypatch, teardown_desktop):
 
 def _one_tab_window():
     return teardown_mod.WindowPlan(
-        hwnd=1, total_tabs=1, targets=[teardown_mod.Target("app-a", CWD_A, 111, OpaqueTab())]
+        hwnd=1, total_tabs=1, targets=[target("app-a", CWD_A, 111, OpaqueTab())]
     )
 
 

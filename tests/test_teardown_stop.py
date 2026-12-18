@@ -8,25 +8,26 @@ target's shell as its turn comes, and removes them all when it is done.
 """
 from __future__ import annotations
 
-import sys
 import types
 
+from conftest import target
 import reloaded.teardown as teardown_mod
 from reloaded.paths import shell_stop
 
 
 def _plan(*pids):
     return teardown_mod.WindowPlan(hwnd=0x10, total_tabs=len(pids), targets=[
-        teardown_mod.Target(f"t{p}", rf"C:\repos\t{p}", p, object()) for p in pids])
+        target(f"t{p}", rf"C:\repos\t{p}", p, object()) for p in pids])
 
 
 def _world(monkeypatch, shells):
     proc = lambda pid: types.SimpleNamespace(ppid=lambda: shells[pid])  # noqa: E731
-    monkeypatch.setattr(sys.modules["psutil"], "Process", proc)
+    monkeypatch.setattr(teardown_mod.discover, "_ps",
+                        lambda: types.SimpleNamespace(Process=proc))
     seen = []
 
-    def _send(hwnd, item, *, pid, **kw):
-        seen.append((pid, sorted(p for p in shells.values() if shell_stop(p).exists())))
+    def _send(hwnd, t, **kw):
+        seen.append((t.pid, sorted(p for p in shells.values() if shell_stop(p).exists())))
         return teardown_mod.Sent(reached=False, keys=0)
 
     monkeypatch.setattr(teardown_mod, "_send_exit", _send)

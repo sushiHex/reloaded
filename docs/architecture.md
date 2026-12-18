@@ -50,20 +50,28 @@ capture rather than filled in by shell, which would put its tabs in start
 order; its sessions are then missing, and the save is refused. A restore then
 skips a tab only when that directory and agent kind are both already running.
 
-The rest of the tool is still keyed by normalized working directory: live
-discovery for restarts, and teardown's aim. `status` notes any
-directory hosting more than one agent, since `restart` refuses one and `down`
-may quit only one of its sessions. A restored layout records an agent kind and
-command, not a separate conversation ID. See
+Teardown aims by directory and kind. `plan_down` reads one census
+(`discover.census`, or the capture's own) and gives each target the session
+its tab holds there: the last of the kind the tab's title mark names, or with
+no mark the last in its directory. The target carries that session's pid,
+agent - and so its quit keys - and start time, and teardown waits on the pid
+only while it still names the process that started then
+(`discover.same_process`). A marked tab whose kind is not running in its
+directory is not a target. Restart's completion wait is still keyed by
+directory. `status` notes any directory hosting more than one agent, since
+`restart` refuses one and `down` acts on the first tab that resolves there. A
+restored layout records an agent kind and command, not a separate
+conversation ID. See
 [Codex session identity](codex-session-identity.md) for the investigation and
 limits of reconstructing identities from rollout files.
 
 `restart <repo>` refuses such a directory outright, and refuses the whole batch
-rather than the one repository. Two independent choices go into a target —
-discovery keeps the last process enumerated at a cwd, `plan_down` keeps the
-first tab that resolves to it — so the result can carry one session's pid
-beside another session's tab: the quit keys reach one, the wait watches the
-other, and the outcome is reported against the wrong one. `restart --self`
+rather than the one repository. A tab's kind mark tells a Claude tab from a
+Codex one, but two sessions of one kind there are told apart by nothing a tab
+shows, and an unmarked tab only names its directory - so a target can still
+carry one session's pid beside another session's tab: the quit keys reach one,
+the wait watches the other, and the outcome is reported against the wrong one
+(#78). `restart --self`
 does not refuse: it takes its session's pid from its own process ancestry and
 ends exactly that process.
 

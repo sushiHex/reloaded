@@ -20,9 +20,10 @@ import types
 
 import pytest
 
+import reloaded.discover as discover_mod
 import reloaded.tabs as tabs_mod
 import reloaded.teardown as teardown_mod
-from conftest import SelectableTab
+from conftest import SelectableTab, target
 
 
 @pytest.fixture
@@ -109,10 +110,9 @@ def _capture(monkeypatch):
 
 def test_a_dead_session_needs_no_more_keys(monkeypatch):
     asked = _capture(monkeypatch)
-    import psutil
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: False)
+    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: False)
 
-    teardown_mod._send_exit(1, SelectableTab(), pid=4321)
+    teardown_mod._send_exit(1, target("app", r"C:\repos\app", 4321, SelectableTab()))
 
     assert asked["predicate"]() is False
 
@@ -121,22 +121,36 @@ def test_a_tab_that_lost_the_selection_needs_no_more_keys(monkeypatch):
     """Still running, but no longer the tab in front. Typing now reaches
     whatever took its place."""
     asked = _capture(monkeypatch)
-    import psutil
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
+    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: True)
 
-    teardown_mod._send_exit(1, SelectableTab(selected=False), pid=4321)
+    teardown_mod._send_exit(1, target("app", r"C:\repos\app", 4321, SelectableTab(selected=False)))
 
     assert asked["predicate"]() is False
 
 
 def test_a_live_session_in_a_selected_tab_gets_the_rest(monkeypatch):
     asked = _capture(monkeypatch)
-    import psutil
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
+    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: True)
 
-    teardown_mod._send_exit(1, SelectableTab(), pid=4321)
+    teardown_mod._send_exit(1, target("app", r"C:\repos\app", 4321, SelectableTab()))
 
     assert asked["predicate"]() is True
+
+
+def test_the_session_is_known_by_its_start_time_as_well_as_its_pid(monkeypatch):
+    """Windows hands a freed pid to the next process. Asked by pid alone, a
+    session that ended while its turn waited reads as running again the
+    moment anything else takes its number - and gets its keys."""
+    asked = _capture(monkeypatch)
+    seen = []
+    monkeypatch.setattr(discover_mod, "same_process",
+                        lambda pid, created: seen.append((pid, created)) or True)
+
+    teardown_mod._send_exit(1, target("app", r"C:\repos\app", 4321, SelectableTab(),
+                                      created=7.5))
+    asked["predicate"]()
+
+    assert seen and set(seen) == {(4321, 7.5)}
 
 
 def test_claude_still_gets_its_enter(monkeypatch):
@@ -144,9 +158,8 @@ def test_claude_still_gets_its_enter(monkeypatch):
     when the predicate is asked. A gate that swallowed Enter would break every
     Claude teardown."""
     asked = _capture(monkeypatch)
-    import psutil
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
+    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: True)
 
-    teardown_mod._send_exit(1, SelectableTab(), quit_keys=("/exit", "{Enter}"), pid=4321)
+    teardown_mod._send_exit(1, target("app", r"C:\repos\app", 4321, SelectableTab()))
 
     assert asked["predicate"]() is True

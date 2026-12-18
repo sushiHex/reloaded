@@ -174,7 +174,7 @@ def test_status_asks_for_one_census_and_no_other_walk(desktop, capsys, monkeypat
     census = main_mod.discover_mod.census
     monkeypatch.setattr(main_mod.discover_mod, "census",
                         lambda: walks.append(1) or census())
-    for walk in ("sweep", "running", "live_sessions", "live_agents"):
+    for walk in ("running", "live_sessions", "sessions"):
         monkeypatch.setattr(main_mod.discover_mod, walk,
                             lambda: pytest.fail("a second process walk"))
 

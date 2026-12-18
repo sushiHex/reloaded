@@ -83,16 +83,13 @@ def _print_down_result(result: dict, *, timed_out_note: str = "") -> None:
         print(f"{len(result['left_open'])} window(s) left open (see warnings above).")
 
 
-def _announce_quit(plans) -> dict[str, str]:
-    """Name the keystrokes about to be sent, and return the map they came from.
+def _announce_quit(plans) -> None:
+    """Name the keystrokes about to be sent.
 
     Named rather than assumed: half these tabs may be quit with an interrupt
     rather than `/exit`, and this line is the user's only record of what the
-    command did to their desktop.
-
-    Returns the map so `execute_down` is handed the same answer rather than
-    being left to its Claude-Code default - which is the whole bug this exists
-    to close, since a sweep that came back short landed in the same place.
+    command did to their desktop. Each target carries its agent, so what is
+    named is what `execute_down` sends.
 
     Says nothing when there is nothing to send. `cmd_restart` reaches here
     through a `plan_down` separate from its capture, so a window that closed in
@@ -100,15 +97,12 @@ def _announce_quit(plans) -> dict[str, str]:
     "Sending  to 0 session(s)", an empty label list and a threat to steal focus
     for no reason.
     """
-    kinds = teardown_mod.agent_kinds(plans)
-    labels = sorted({agents_mod.for_kind(kinds.get(norm(t.cwd))).quit_label
-                     for t in teardown_mod.targets(plans)})
+    labels = sorted({t.agent.quit_label for t in teardown_mod.targets(plans)})
     if not labels:
-        return kinds
+        return
     total = sum(len(p.targets) for p in plans)
     print(f"\nSending {' / '.join(labels)} to {total} session(s) — "
           "this will steal keyboard focus...")
-    return kinds
 
 
 def _restore_in_flight(args) -> bool:
@@ -917,9 +911,10 @@ def cmd_restart_one(args, repos: list[str]) -> int:
     """Restart only the named sessions, in place, without closing their tabs."""
     cwds = [resolve_repo(r, args.repos_root) for r in repos]
 
-    # Both halves of one walk: asked separately, they are two process sweeps
-    # for one question.
-    live, crowded = discover_mod.sweep()
+    # One walk for every question below, the teardown plan's included: asked
+    # separately, they are one process sweep each.
+    census = discover_mod.census()
+    live, crowded = census.live(), census.crowded()
 
     refusal = _nothing_running_there(cwds, live)
     if refusal:
@@ -932,7 +927,7 @@ def cmd_restart_one(args, repos: list[str]) -> int:
         return 1
 
     try:
-        plans = teardown_mod.plan_down(args.repos_root, live=live, only=cwds)
+        plans = teardown_mod.plan_down(args.repos_root, census=census, only=cwds)
     except tabs_mod.UIAUnavailable as exc:
         return _report_uia_unavailable(exc)
 
@@ -961,10 +956,7 @@ def cmd_restart_one(args, repos: list[str]) -> int:
     # Armed per tab, as its turn comes, rather than all up front: targets are
     # exited serially with a wait each, so a marker written now for the last
     # target would spend every earlier target's wait ageing toward its TTL.
-    down = teardown_mod.execute_down(
-        plans, close_emptied=False, before_exit=arm,
-        kinds={s.key: s.agent for s in sessions},
-    )
+    down = teardown_mod.execute_down(plans, close_emptied=False, before_exit=arm)
     _print_down_result(down, timed_out_note=" — not restarted")
 
     stuck = {norm(cwd) for _t, cwd in down["timed_out"]}
@@ -1107,7 +1099,6 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
     than merely tidy.
     """
     sizes = _transcript_sizes(discover_mod.transcript_index(need_title=False))
-    live_kinds = None  # a full process sweep, so only if a process is unreadable
     saved = _recorded_launches(args)
 
     sessions = []
@@ -1116,13 +1107,15 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
             key = norm(t.cwd)
             saved_agent, saved_command = saved.get(
                 key, (agents_mod.DEFAULT_KIND, ""))
-            # Both from the same process, in one read. See session_launch for
-            # what taking them from two sweeps costs.
-            agent, command = discover_mod.session_launch(t.pid)
-            if not agent:
-                if live_kinds is None:
-                    live_kinds = discover_mod.live_agents()
-                agent = live_kinds.get(key) or saved_agent
+            # The kind is the target's, from the census that found it - the
+            # same answer teardown quits it by. The command is read off its
+            # process, and kept only if that process still reads as the same
+            # kind: one that does not is no longer this session, and its
+            # command would relaunch another CLI (see session_launch).
+            agent = t.agent.kind
+            kind, command = discover_mod.session_launch(t.pid)
+            if kind != agent:
+                command = ""
             if not command and agent == saved_agent:
                 # The layout lends its command line only to the agent it
                 # recorded it for. A repo that has changed CLI since the last
@@ -1421,11 +1414,12 @@ def cmd_restart(args) -> int:
     _print_capture_summary(lo, path)
 
     try:
-        plans = teardown_mod.plan_down(args.repos_root, live=census.live(), title_map=title_map)
+        plans = teardown_mod.plan_down(args.repos_root, census=census, title_map=title_map)
     except tabs_mod.UIAUnavailable as exc:
         return _report_uia_unavailable(exc)
 
-    down_result = teardown_mod.execute_down(plans, kinds=_announce_quit(plans))
+    _announce_quit(plans)
+    down_result = teardown_mod.execute_down(plans)
     _print_down_result(
         down_result,
         timed_out_note=" — the relaunch below will skip them rather than duplicate them",
@@ -1467,7 +1461,8 @@ def cmd_down(args) -> int:
         print("\nDry run — nothing sent, nothing closed.")
         return 0
 
-    result = teardown_mod.execute_down(plans, kinds=_announce_quit(plans))
+    _announce_quit(plans)
+    result = teardown_mod.execute_down(plans)
     print()
     _print_down_result(result)
     return 1 if result["timed_out"] else 0
