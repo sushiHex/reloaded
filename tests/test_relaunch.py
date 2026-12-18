@@ -24,8 +24,19 @@ import reloaded.relaunch as relaunch_mod
 from reloaded.deploy import launcher_command
 
 CWD = r"C:\repos\app"
-LOOP = ["pwsh", "-NoExit", "-Command", launcher_command(CWD, 0, 0)]
-V1_LOOP = ["pwsh", "-NoExit", "-Command", frozen_v1_loop.launcher_command(CWD, 0, 0)]
+
+
+# Built when asked, not at import: a launcher names the restart directory,
+# which is created where it is named - before conftest points the state
+# directory away from the real one.
+def LOOP():
+    return ["pwsh", "-NoExit", "-Command", launcher_command(CWD, 0, 0)]
+
+
+def V1_LOOP():
+    return ["pwsh", "-NoExit", "-Command", frozen_v1_loop.launcher_command(CWD, 0, 0)]
+
+
 # A loop from before shells had markers of their own, reading its
 # directory's: retired (#104).
 OLD_LOOP = ["pwsh", "-NoExit", "-Command",
@@ -67,7 +78,7 @@ class _Proc:
 def desk(monkeypatch, tmp_path):
     """A Claude session in a PowerShell tab, with this process running inside
     it the way a `!` step does: session -> bash -> us."""
-    shell = _Proc(10, "pwsh.exe", cmdline=LOOP)
+    shell = _Proc(10, "pwsh.exe", cmdline=LOOP())
     session = _Proc(20, "claude.exe", parent=shell,
                     cmdline=["claude", "--dangerously-skip-permissions",
                              "--continue"])
@@ -103,7 +114,7 @@ def desk(monkeypatch, tmp_path):
     spawned = []
     monkeypatch.setattr(
         relaunch_mod, "_spawn_helper",
-        lambda s, sh, kind, command, m, cwd: spawned.append(command))
+        lambda s, sh, kind, command, m, cwd, loop: spawned.append(command))
     waited = []
     monkeypatch.setattr(relaunch_mod, "_wait_until_gone",
                         lambda pid, created, seconds: waited.append(pid) or True)
@@ -141,7 +152,7 @@ def test_every_tab_is_addressed_by_its_shell(desk, cmdline):
     Claude and a Codex tab, the other exiting first took this session's
     resume command. A v1 loop reads its own first, a v2 loop nothing else,
     and for a plain shell only the helper looks."""
-    desk.shell._cmdline = cmdline
+    desk.shell._cmdline = cmdline() if callable(cmdline) else cmdline
 
     assert _run(desk) == 0
     assert desk.shells == [desk.shell.pid]
@@ -343,7 +354,7 @@ def popen(monkeypatch, tmp_path):
 
 def _spawn(tmp_path):
     relaunch_mod._spawn_helper(_Proc(20), _Proc(10), "claude", "claude",
-                               tmp_path / "m", CWD)
+                               tmp_path / "m", CWD, "v2")
 
 
 def test_the_helper_is_started_through_an_intermediate(popen, tmp_path):
@@ -609,7 +620,7 @@ def helper(monkeypatch, tmp_path):
     session quits on its quit keys, the way a real one does."""
     state = {"session_alive": True, "shell_alive": True, "typed": [],
              "keys": [], "ended": [], "now": 0.0, "loop_takes_marker": False,
-             "quits_on_keys": True, "dies_when_ended": True}
+             "quits_on_keys": True, "dies_when_ended": True, "loop": "hand"}
     marker = tmp_path / "m.marker"
     marker.write_text("restart", encoding="utf-8")
 
@@ -651,7 +662,7 @@ def helper(monkeypatch, tmp_path):
 
 def _bring_back(helper):
     relaunch_mod.bring_back(20, 1.0, 10, 1.0, "claude", "claude --resume id",
-                            str(helper["marker"]), CWD)
+                            str(helper["marker"]), CWD, helper["loop"])
 
 
 def _line():
@@ -913,6 +924,23 @@ def test_nothing_is_written_to_a_shell_that_is_gone(helper):
     _bring_back(helper)
 
     assert helper["typed"] == []
+
+
+@pytest.mark.parametrize("loop, grace", [("v1", "V1_GRACE_SECONDS"),
+                                         ("v2", "LOOP_GRACE_SECONDS"),
+                                         ("hand", "LOOP_GRACE_SECONDS")])
+def test_a_v1_loop_is_given_longer_to_take_the_marker(helper, monkeypatch, loop, grace):
+    """It reads the marker and only then deletes it; the helper's delete
+    landing between the two would bring back a session its loop started."""
+    given = []
+    real = relaunch_mod.taken_by_loop
+    monkeypatch.setattr(relaunch_mod, "taken_by_loop",
+                        lambda marker, say, g: given.append(g) or real(marker, say, g))
+    helper["loop"] = loop
+
+    _bring_back(helper)
+
+    assert given == [getattr(relaunch_mod, grace)]
 
 
 def test_nothing_is_written_to_a_shell_its_loop_relaunched_in(helper, monkeypatch):

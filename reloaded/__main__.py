@@ -923,6 +923,7 @@ def cmd_restart_one(args, repos: list[str]) -> int:
         return 1
     _sweep_stale_markers()
     by_key = {s.key: s for s in sessions}
+    armed = set()
 
     def arm(cwd):
         # Every tab gets the same request in the same place, its shell's own
@@ -934,6 +935,7 @@ def cmd_restart_one(args, repos: list[str]) -> int:
         s = by_key.get(norm(cwd))
         if s is not None:
             write_atomic(s.marker, b"restart")
+            armed.add(s.key)
 
     _warn_about_empty_relaunches(sessions)
 
@@ -950,7 +952,16 @@ def cmd_restart_one(args, repos: list[str]) -> int:
     for s in sessions:
         if s.key in stuck:
             came_back = _report_never_exited(s)
-        elif relaunch_mod.taken_by_loop(s.marker, lambda line: print(f"    [warn] {line}")):
+        elif s.key not in armed:
+            # It ended on its own before its turn, so nothing was asked of
+            # it, and a marker gone says nothing: a loop is at its prompt,
+            # a hand shell at its own.
+            came_back = (_relaunch_by_typing(s, tabs_before)
+                         if s.loop == discover_mod.HAND
+                         else _await_relaunch(s, tabs_before))
+        elif relaunch_mod.taken_by_loop(s.marker,
+                                        lambda line: print(f"    [warn] {line}"),
+                                        relaunch_mod.grace_for(s.loop)):
             came_back = _await_relaunch(s, tabs_before)
         else:
             came_back = _relaunch_by_typing(s, tabs_before)

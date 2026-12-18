@@ -92,10 +92,10 @@ def test_a_version_this_code_does_not_know_is_retired():
 
 def test_a_stamp_anywhere_but_first_is_not_read():
     """A captured argument or a directory name can spell it."""
-    line = " ".join(_argv(frozen_v1_loop.launcher_command(
-        r"C:\repos\$rlV=2; x", 0, 0)))
-    assert "$rlV=2;" in line
-    assert version_of(line) == V1
+    for cwd in (r"C:\repos\$rlV=2; x", r"C:\repos\repo -Command $rlV=2; demo"):
+        line = " ".join(_argv(frozen_v1_loop.launcher_command(cwd, 0, 0)))
+        assert "$rlV=2;" in line
+        assert version_of(line) == V1, cwd
 
 
 def test_a_plain_interactive_shell_is_hand(monkeypatch):

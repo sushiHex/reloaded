@@ -102,7 +102,8 @@ RETIRED = "retired"    # older than 2026-10-01, or a version this code predates
 # `$rlV=<n>;` opening the launcher, as deploy.launcher_command writes it: the
 # first thing after `-Command`, so a captured argument or a directory name
 # spelling it elsewhere in the line is not read as a stamp.
-_STAMP = re.compile(r"(?:^|\s)-Command\s+\$rlV=(\d+);")
+_COMMAND = re.compile(r"(?:^|\s)-Command\s+")
+_STAMP = re.compile(r"\$rlV=(\d+);")
 
 # The marks today's probes knew a loop by, for the tabs launched before the
 # stamp. Variables of the launcher's own, not the word "reloaded": the banner
@@ -275,7 +276,11 @@ def loop_version(pid: int) -> str:
 
 def version_of(command: str) -> str:
     """loop_version's reading, for a caller that already holds the line."""
-    stamp = _STAMP.search(command)
+    # The first `-Command` only: what follows it is the launcher, and a v1
+    # launcher for a directory whose name spells `-Command $rlV=2;` carries
+    # that text further on.
+    first = _COMMAND.search(command)
+    stamp = _STAMP.match(command, first.end()) if first else None
     if stamp:
         return V2 if stamp.group(1) == "2" else RETIRED
     if _LAUNCHER_MARK not in command:

@@ -27,8 +27,19 @@ from reloaded.deploy import RESTART_MARKER_TTL_SECONDS, launcher_command
 from reloaded.win32 import Proc
 
 CWD = r"C:\repos\shared"
-V2_LOOP = ["pwsh", "-NoExit", "-Command", launcher_command(CWD, 0, 0)]
-V1_LOOP = ["pwsh", "-NoExit", "-Command", frozen_v1_loop.launcher_command(CWD, 0, 0)]
+
+
+# Built when asked, not at import: a launcher names the restart directory,
+# which is created where it is named - before conftest points the state
+# directory away from the real one.
+def V2_LOOP():
+    return ["pwsh", "-NoExit", "-Command", launcher_command(CWD, 0, 0)]
+
+
+def V1_LOOP():
+    return ["pwsh", "-NoExit", "-Command", frozen_v1_loop.launcher_command(CWD, 0, 0)]
+
+
 OLD_LOOP = ["pwsh", "-NoExit", "-Command",
             "while ($true) { $rlStart=Get-Date; claude --continue }"]
 HAND = [r"C:\Program Files\PowerShell\7\pwsh.exe"]
@@ -39,7 +50,7 @@ def _table(monkeypatch, shell_cmdline=None, unreadable=False, name="pwsh.exe"):
     def cmdline():
         if unreadable:
             raise PermissionError("denied")
-        return list(shell_cmdline)
+        return list(shell_cmdline() if callable(shell_cmdline) else shell_cmdline)
 
     shell = types.SimpleNamespace(pid=10, cmdline=cmdline, create_time=lambda: 1.0)
 

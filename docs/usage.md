@@ -253,7 +253,10 @@ neither does a relaunch that dies at once. Read timeout and placement warnings
 even if a tab remains visible.
 
 Avoid overlapping restart commands for the same repository, or mixing a full
-restart with named restarts. They share markers without transaction isolation.
+restart with named restarts, or running `down` while a restart is under way.
+They share one request file per tab without transaction isolation: the last
+request written wins, so a `down` can be undone by a restart written after
+it, and a restart overtaken by a `down` reopens the tab it sees closing.
 Periodic capture can also observe a session's restart gap and temporarily drop
 it; the next capture can add it back.
 

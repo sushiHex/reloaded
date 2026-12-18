@@ -96,6 +96,19 @@ EXIT_WAIT_SECONDS = float(RESTART_MARKER_TTL_SECONDS)
 # returns, so this is generous.
 LOOP_GRACE_SECONDS = 2.0
 
+# The same for a v1 loop, which reads a request and only then deletes it: a
+# delete here that lands between the two leaves the loop running a request
+# this side then brings back as well, typing into the session it started.
+# A v1 loop has the request well inside this unless its PowerShell stalls,
+# so only a v1 tab left at its prompt pays the wait.
+V1_GRACE_SECONDS = 10.0
+
+
+def grace_for(loop: str) -> float:
+    """How long a tab running `loop` (discover.loop_version) gets to take
+    its request before the caller concludes nothing will."""
+    return V1_GRACE_SECONDS if loop == discover_mod.V1 else LOOP_GRACE_SECONDS
+
 _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
 
@@ -166,7 +179,7 @@ def relaunch(pid: int, cwd: str, kind: str, *, dry_run: bool = False,
     marker = shell_marker(shell.pid)
     write_atomic(marker, command.encode("utf-8"))
     try:
-        _spawn_helper(session, shell, kind, command, marker, cwd)
+        _spawn_helper(session, shell, kind, command, marker, cwd, loop)
     except Exception as exc:
         # Nothing has been touched, so nothing is lost. A marker left behind
         # would fire on the user's next deliberate quit instead.
@@ -323,7 +336,7 @@ class Unconfirmed(Exception):
 
 
 def _spawn_helper(session, shell, kind: str, command: str, marker,
-                  cwd: str) -> None:
+                  cwd: str, loop: str) -> None:
     """Start `bring_back` in a process that outlives the session.
 
     CREATE_BREAKAWAY_FROM_JOB, so that a job this process may be in cannot
@@ -360,7 +373,7 @@ def _spawn_helper(session, shell, kind: str, command: str, marker,
     Measured through a venv's redirector, which holds it for its child.
     """
     call = (session.pid, session.create_time(), shell.pid, shell.create_time(),
-            kind, command, str(marker), cwd)
+            kind, command, str(marker), cwd, loop)
     record = _open_record(session)
     lease = None if record is None else msvcrt.get_osfhandle(record.fileno())
     call += ("" if record is None else record.name,)
@@ -516,7 +529,7 @@ def _end(session, created: float) -> None:
 
 def bring_back(session_pid: int, session_created: float, shell_pid: int,
                shell_created: float, kind: str, command: str,
-               marker: str, cwd: str, record: str = "") -> None:
+               marker: str, cwd: str, loop: str, record: str = "") -> None:
     """The helper: have the session quit, then see it back into its tab.
 
     Runs detached, so it prints to the log rather than to anyone - and leaves
@@ -528,7 +541,7 @@ def bring_back(session_pid: int, session_created: float, shell_pid: int,
     try:
         status, said = _bring_back(session_pid, session_created, shell_pid,
                                    shell_created, kind, command,
-                                   pathlib.Path(marker), cwd)
+                                   pathlib.Path(marker), cwd, loop)
     except BaseException as exc:
         _settle(record, "failed", f"the helper stopped on an error: {exc!r}")
         raise
@@ -552,7 +565,7 @@ def _settle(record: str, status: str, said: str) -> None:
 
 
 def _bring_back(session_pid, session_created, shell_pid, shell_created, kind,
-                command, marker_path, cwd):
+                command, marker_path, cwd, loop):
     """bring_back's work. Returns (status, what to say): "ok", "failed", or
     "cancelled" for a restart called off with its session left running."""
 
@@ -590,7 +603,7 @@ def _bring_back(session_pid, session_created, shell_pid, shell_created, kind,
             return "failed", (f"pid {session_pid} did not end - nothing "
                               "written to its tab")
 
-    if taken_by_loop(marker_path, _note):
+    if taken_by_loop(marker_path, _note, grace_for(loop)):
         return "ok", f"pid {session_pid} ended; its tab's loop is bringing it back"
 
     # Nobody took it, so this is a plain shell sitting at its prompt.
@@ -606,13 +619,13 @@ def _bring_back(session_pid, session_created, shell_pid, shell_created, kind,
     return "ok", f"pid {session_pid} ended; started `{command}` in its tab"
 
 
-def taken_by_loop(marker, say=print) -> bool:
+def taken_by_loop(marker, say=print, grace: float = LOOP_GRACE_SECONDS) -> bool:
     """Whether the tab's loop took `marker`, the request armed for a session
     that has now ended - or nothing did, and the session has to be brought
     back into its shell.
 
     A loop takes it on the line after its agent returns, so it is given
-    LOOP_GRACE_SECONDS. Then the unlink decides, not the check before it: a
+    `grace` (grace_for). Then the unlink decides, not the check before it: a
     v2 loop takes a request by renaming it, and a rename and a delete of one
     name cannot both succeed - so either the loop has it, or it is removed
     here and no loop will run it. (A v1 loop reads and then deletes, and can
@@ -622,7 +635,7 @@ def taken_by_loop(marker, say=print) -> bool:
     One that will not delete is still there, so nothing took it. It expires
     on its own; the tab would not, so the session is brought back anyway.
     """
-    _wait_until(lambda: not marker.exists(), LOOP_GRACE_SECONDS)
+    _wait_until(lambda: not marker.exists(), grace)
     try:
         marker.unlink()
     except FileNotFoundError:

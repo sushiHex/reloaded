@@ -221,9 +221,13 @@ A named restart arms a marker as each target's turn begins, unless that
 session has already ended on its own. On agent exit, its shell consumes the
 marker and starts the command again in the same tab. The marker is
 `shell-<the shell's pid>.marker`, and holds one request: `restart` (the
-command the loop last ran), `stop` (close the tab), or a command to run in
-its place, such as `/relaunch`'s exact resume. Markers expire after 120
-seconds and are consumed once.
+tab's own command, the one it was launched with - so a tab a `/relaunch`
+moved to an exact resume returns to what its launch command resumes, as
+before this change), `stop` (close the tab), or a command to run in its
+place, such as `/relaunch`'s exact resume. Markers expire after 120 seconds
+and are consumed once. A request is armed only as its target's turn comes;
+one whose session ended before its turn gets none, and is then brought back
+into its shell if that is a hand-started one, rather than read as taken.
 
 Every launcher starts `$rlV=2;`, the version of the protocol its loop speaks,
 and `discover.loop_version` reads it off the shell's command line, along with
@@ -247,8 +251,11 @@ the generations before the stamp:
   running it stay open across the upgrade, so Python still serves it: requests
   go to its shell's marker, which it reads first, and `down` writes it the stop
   file. Its claim is a read then a delete, so a caller's delete can win between
-  the two; the caller then checks for an agent under the shell before writing
-  anything into it. Support for it can go once no tab launched before this
+  the two. The caller gives a v1 loop ten seconds rather than two to take a
+  request, which only a v1 tab left at its prompt pays, and checks for an
+  agent under the shell before writing anything into it; a loop stalled past
+  both between its read and its delete can still start the session while the
+  caller writes the launcher into it. Support for it can go once no tab launched before this
   change can still be open - nothing on the machine records that, so it is
   left to a later change rather than a date.
 - **retired** (before 2026-10-01; `$rlStart` without `$rlOwn=`) read only its
@@ -259,7 +266,11 @@ the generations before the stamp:
 - **hand**: anything else, including a shell whose command line cannot be
   read. A loop typed into such a shell by an earlier restart reads its marker
   like any v2 loop, which its command line does not show, so requests go there
-  too.
+  too. `down` cannot tell such a loop from a plain prompt, so it writes the
+  stop file and withdraws any request left in the marker: the loop is not
+  stopped, and waits at its prompt for the teardown to close the tab, but a
+  restart a timed-out `restart` left there cannot start the session again
+  under it.
 
 A named restart counts a session as back once a new pid has stayed at its
 directory for five seconds, and reports that pid. The first new pid can be a

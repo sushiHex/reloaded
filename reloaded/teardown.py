@@ -385,12 +385,15 @@ def _write_stop(pid: int, stops: list) -> None:
       over any restart left armed there.
     - V1: the `.stop` file (paths.shell_stop), which it reads before its
       markers.
-    - HAND: the `.stop` file alone. A shell an earlier restart upgraded runs
-      a loop its command line does not show, of any generation since
-      2026-10-01, and those before 2026-10-28 do not read `.stop` first, or
-      at all: `stop` in their marker would be run as a command. A v2 loop
-      there is not stopped, and its tab waits at its prompt for teardown to
-      close it, as every tab did before the stop existed.
+    - HAND: the `.stop` file, and any request left in its marker is
+      withdrawn. A shell an earlier restart upgraded runs a loop its command
+      line does not show, of any generation since 2026-10-01, and those
+      before 2026-10-28 do not read `.stop` first, or at all: `stop` in their
+      marker would be run as a command. A v2 loop there is not stopped, and
+      its tab waits at its prompt for teardown to close it, as every tab did
+      before the stop existed - but a restart a timed-out `restart` left
+      armed would start it again under the teardown, which then closes the
+      tab with that session in it. Withdrawn, no loop there takes one.
     - RETIRED: nothing; those loops read neither.
 
     One for a shell running no reloaded loop is read by nothing."""
@@ -405,6 +408,11 @@ def _write_stop(pid: int, stops: list) -> None:
         elif loop in (discover.V1, discover.HAND):
             stop = shell_stop(shell.pid)
             stop.write_text("stop", encoding="utf-8")
+            if loop == discover.HAND:
+                try:
+                    shell_marker(shell.pid).unlink(missing_ok=True)
+                except OSError:
+                    pass
         else:
             return
     except Exception:

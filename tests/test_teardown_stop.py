@@ -19,10 +19,19 @@ from reloaded.discover import Shell
 from reloaded.paths import shell_marker, shell_stop
 
 CWD = r"C:\repos\t"
-V2 = "pwsh -NoExit -Command " + launcher_command(CWD, 0, 0)
-V1 = "pwsh -NoExit -Command " + frozen_v1_loop.launcher_command(CWD, 0, 0)
 HAND = r"C:\Program Files\PowerShell\7\pwsh.exe"
 PRE_OCTOBER = "pwsh -NoExit -Command $rlStart=Get-Date; while ($true) { claude }"
+
+
+# Built when asked, not at import: a launcher names the restart directory,
+# which is created where it is named - before conftest points the state
+# directory away from the real one.
+def V2():
+    return "pwsh -NoExit -Command " + launcher_command(CWD, 0, 0)
+
+
+def V1():
+    return "pwsh -NoExit -Command " + frozen_v1_loop.launcher_command(CWD, 0, 0)
 
 
 def _plan(*pids):
@@ -38,6 +47,7 @@ def _stops(shell):
 
 def _world(monkeypatch, shells, command=V2):
     """Session pid -> its shell's pid, every shell running `command`."""
+    command = command() if callable(command) else command
     monkeypatch.setattr(teardown_mod.discover, "shell_of", lambda pid: (
         Shell(shells[pid], "pwsh.exe", 1.0, command) if pid in shells else None))
     seen = []
@@ -78,6 +88,19 @@ def test_the_stop_is_what_the_shell_s_loop_reads(monkeypatch, command, expected)
     teardown_mod.execute_down([_plan(20)], log=lambda *_: None)
 
     assert seen == [(20, {10: expected} if expected else {})]
+
+
+def test_a_hand_shell_s_pending_restart_is_withdrawn(monkeypatch):
+    """A loop an earlier restart typed into it reads its marker, which its
+    command line does not show. A restart a timed-out `restart` left armed
+    there would start the session again under the teardown, which then
+    closes the tab with that session in it."""
+    shell_marker(10).write_text("restart", encoding="utf-8")
+    seen = _world(monkeypatch, {20: 10}, HAND)
+
+    teardown_mod.execute_down([_plan(20)], log=lambda *_: None)
+
+    assert seen == [(20, {10: [(".stop", "stop")]})]
 
 
 def test_a_marker_rewritten_since_is_not_removed(monkeypatch):

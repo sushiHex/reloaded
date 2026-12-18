@@ -225,3 +225,40 @@ def test_a_session_that_cannot_be_brought_back_is_reported(world, capsys):
     assert rc == 1
     out = capsys.readouterr().out.lower()
     assert "start it by hand" in out and "shell is gone" in out
+
+
+def test_a_hand_session_that_ended_before_its_turn_is_still_brought_back(world,
+                                                                        monkeypatch):
+    """Teardown arms nothing for a session already gone, so no marker being
+    there says nothing about a loop having taken one. Read as taken, the
+    restart waited for a session nothing was bringing back."""
+    def execute_ended(plans, log=print, **kw):
+        for plan in plans:
+            for _title, cwd, *_ in plan.targets:
+                world["pids"].pop(norm(cwd))      # gone before its turn
+        return {"exited": [("t0", CWD_H)], "timed_out": [], "closed": [],
+                "left_open": [1]}
+
+    monkeypatch.setattr(main_mod.teardown_mod, "execute_down", execute_ended)
+
+    assert main_mod.cmd_restart(cli_args(repos=["by-hand"])) == 0
+    assert world["typed"] == [(1111, CWD_H)]
+
+
+@pytest.mark.parametrize("loop_line, grace", [
+    (V2, "LOOP_GRACE_SECONDS"),
+    ("pwsh -NoExit -Command $rlStart=Get-Date; $rlOwn='x' + $PID", "V1_GRACE_SECONDS")])
+def test_a_v1_loop_is_given_longer_to_take_its_request(world, monkeypatch,
+                                                       loop_line, grace):
+    """v1 reads a request and only then deletes it; a delete here landing
+    between the two would have this side bring back a session its loop
+    started as well."""
+    world["shells"][222] = Shell(2222, "pwsh.exe", 1.0, loop_line)
+    given = []
+    real = main_mod.relaunch_mod.taken_by_loop
+    monkeypatch.setattr(main_mod.relaunch_mod, "taken_by_loop",
+                        lambda m, say, g: given.append(g) or real(m, say, 0))
+
+    main_mod.cmd_restart(cli_args(repos=["by-reloaded"]))
+
+    assert given == [getattr(main_mod.relaunch_mod, grace)]
