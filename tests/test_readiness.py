@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import subprocess
 
+import pytest
+
 from reloaded.layout import LAYOUT_VERSION, Layout, Monitor, Tab, Window
 from reloaded.readiness import check_wt_version, wait_for_ready, wt_version
 import reloaded.readiness as readiness_mod
@@ -84,6 +86,10 @@ def test_claude_not_on_path_blocks_readiness_until_timeout(tmp_path, monkeypatch
 
 
 def _mock_appx_version(monkeypatch, stdout: str, returncode: int = 0):
+    """PowerShell's answer, with the package API answering nothing - so these
+    run the fallback, and never read this machine's Terminal."""
+    monkeypatch.setattr(readiness_mod, "_packaged_wt_versions", lambda: [])
+
     def fake_run(argv, **kwargs):
         # **kwargs rather than a fixed signature, so the fake does not pin the
         # real call's keyword set. The flag it does assert is load-bearing:
@@ -111,8 +117,45 @@ def test_wt_version_returns_none_on_powershell_failure(monkeypatch):
     def raises(*a, **k):
         raise OSError("powershell not found")
 
+    monkeypatch.setattr(readiness_mod, "_packaged_wt_versions", lambda: [])
     monkeypatch.setattr(readiness_mod.subprocess, "run", raises)
     assert wt_version() is None
+
+
+# ── the package API, ahead of PowerShell ─────────────────────────────────
+
+
+def test_the_package_api_answers_without_powershell(monkeypatch):
+    """Get-AppxPackage took 3-6 s here, and once hit its 10 s timeout in
+    `status`; the API answers the same question in milliseconds."""
+    monkeypatch.setattr(readiness_mod, "_packaged_wt_versions", lambda: [(1, 25, 3131, 0)])
+    monkeypatch.setattr(readiness_mod.subprocess, "run",
+                        lambda *a, **k: pytest.fail("PowerShell asked anyway"))
+
+    assert wt_version() == (1, 25, 3131, 0)
+
+
+def test_with_a_release_and_a_preview_the_newer_is_reported(monkeypatch):
+    monkeypatch.setattr(readiness_mod, "_packaged_wt_versions",
+                        lambda: [(1, 24, 11911, 0), (1, 26, 100, 0)])
+
+    assert wt_version() == (1, 26, 100, 0)
+
+
+def test_a_package_full_name_gives_its_version():
+    assert readiness_mod._package_version(
+        "Microsoft.WindowsTerminal_1.25.3131.0_x64__8wekyb3d8bbwe") == (1, 25, 3131, 0)
+    assert readiness_mod._package_version("no-version-here") is None
+    assert readiness_mod._package_version(None) is None
+
+
+def test_the_real_package_api_reads_without_failing():
+    """Against this machine, read-only: whether or not a Terminal package is
+    installed, the call returns versions rather than raising."""
+    found = readiness_mod._packaged_wt_versions()
+
+    assert isinstance(found, list)
+    assert all(isinstance(v, tuple) and v for v in found)
 
 
 def test_check_wt_version_passes_at_the_verified_baseline(monkeypatch):
