@@ -147,8 +147,7 @@ def test_an_uppercase_command_still_names_its_agent(monkeypatch):
     class _Fake:
         Process = staticmethod(lambda pid: _Proc())
 
-    import sys
-    monkeypatch.setitem(sys.modules, "psutil", _Fake)
+    monkeypatch.setattr(discover_mod, "_ps", lambda: _Fake)
 
     assert discover_mod.session_launch(7)[0] == "codex"
 

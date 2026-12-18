@@ -20,7 +20,6 @@ Claude session.
 """
 from __future__ import annotations
 
-import sys
 import types
 
 import reloaded.discover as discover_mod
@@ -62,7 +61,7 @@ def _stub(monkeypatch, procs, table=None):
 
 
 def _psutil(monkeypatch, cwd, started):
-    monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(
+    monkeypatch.setattr(discover_mod, "_ps", lambda: types.SimpleNamespace(
         Process=lambda pid: types.SimpleNamespace(
             cwd=lambda: cwd(pid), create_time=lambda: started(pid))))
 
@@ -191,14 +190,15 @@ def test_an_agent_past_the_search_depth_is_not_a_host(monkeypatch):
 
 def _with_argv(monkeypatch, argv):
     """psutil as `_stub` left it, and each process's command line."""
-    stubbed = sys.modules["psutil"].Process
+    stubbed = discover_mod._ps().Process
 
     def process(pid):
         proc = stubbed(pid)
         proc.cmdline = lambda: argv[pid]
         return proc
 
-    monkeypatch.setattr(sys.modules["psutil"], "Process", process)
+    monkeypatch.setattr(discover_mod, "_ps",
+                        lambda: types.SimpleNamespace(Process=process))
 
 
 def test_codexs_background_server_is_not_a_session(monkeypatch):
@@ -299,3 +299,48 @@ def test_live_sessions_still_returns_plain_pids(monkeypatch):
     _stub(monkeypatch, [_Proc(12, "codex.exe", REPOS + r"\kappa")])
 
     assert all(isinstance(v, int) for v in discover_mod.live_sessions().values())
+
+
+# ── one rule for whether a pid is still its process ─────────────────────
+
+
+class _NoSuch(Exception):
+    pass
+
+
+def _started(monkeypatch, outcome):
+    """psutil whose one process started at `outcome`, or raises it."""
+    def process(pid):
+        if isinstance(outcome, type):
+            raise outcome()
+        return types.SimpleNamespace(create_time=lambda: outcome)
+
+    monkeypatch.setattr(discover_mod, "_ps", lambda: types.SimpleNamespace(
+        Process=process, NoSuchProcess=_NoSuch))
+
+
+def test_a_start_read_within_a_second_is_the_same_process(monkeypatch):
+    """PowerShell records a shell's start to the millisecond (measured),
+    and psutil and the process table agree exactly."""
+    _started(monkeypatch, 100.0009)
+    assert discover_mod.same_process(7, 100.0)
+
+    assert discover_mod.same_process(7, 100.0, {7: Proc(1, "pwsh.exe", 100.0009)})
+
+
+def test_a_pid_handed_out_again_is_not_the_same_process(monkeypatch):
+    _started(monkeypatch, 105.0)
+    assert not discover_mod.same_process(7, 100.0)
+
+    assert not discover_mod.same_process(7, 100.0, {7: Proc(1, "pwsh.exe", 105.0)})
+    assert not discover_mod.same_process(7, 100.0, {})
+
+
+def test_only_a_process_that_is_not_there_is_gone(monkeypatch):
+    """Read as gone, a session that merely could not be inspected would have
+    its tab closed or a command typed into it."""
+    _started(monkeypatch, _NoSuch)
+    assert not discover_mod.same_process(7, 100.0)
+
+    _started(monkeypatch, PermissionError)
+    assert discover_mod.same_process(7, 100.0)

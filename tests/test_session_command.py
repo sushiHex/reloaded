@@ -9,8 +9,6 @@ is a correctness question, not a formatting one.
 """
 from __future__ import annotations
 
-import sys
-
 import pytest
 
 import reloaded.discover as discover_mod
@@ -42,7 +40,7 @@ def _stub(monkeypatch, proc):
                 raise LookupError(pid)
             return proc
 
-    monkeypatch.setitem(sys.modules, "psutil", _Fake)
+    monkeypatch.setattr(discover_mod, "_ps", lambda: _Fake)
 
 
 def test_the_running_command_is_read_back(monkeypatch):

@@ -667,16 +667,11 @@ def _wait_until_gone(pid: int, created: float, seconds: float) -> bool:
 def _alive(pid: int, created: float) -> bool:
     """Whether `pid` is still the process it was - pids are reused.
 
-    Only a missing process counts as gone. Any other failure to look reads as
-    alive, which at worst runs out the wait and types nothing.
+    discover.same_process: only a missing process counts as gone, and any
+    other failure to look reads as alive, which at worst runs out the wait
+    and types nothing.
     """
-    ps = discover_mod._ps()
-    try:
-        return abs(ps.Process(pid).create_time() - created) < 1
-    except ps.NoSuchProcess:
-        return False
-    except Exception:
-        return True
+    return discover_mod.same_process(pid, created)
 
 
 class _KEY_EVENT_RECORD(ctypes.Structure):

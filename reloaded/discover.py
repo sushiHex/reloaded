@@ -288,9 +288,43 @@ DESKTOP_HOSTS = ("chatgpt.exe",)
 # has its shell as the immediate parent.
 _HOST_SEARCH_DEPTH = 8
 
-# psutil's create_time() and the table's agree exactly (measured: 915 of 915
-# processes); the slack only absorbs rounding between the two conversions.
-_SAME_START_SECONDS = 0.001
+# How far two readings of a process's start time may differ and still be the
+# same process. Windows hands a pid out again once its process has gone, so a
+# pid alone can name a stranger; its start time cannot. psutil's create_time()
+# and win32.process_table agree exactly (measured: 881 of 881 processes), and
+# the start time PowerShell records for a parked tab's shell is truncated to
+# the millisecond (measured: 744 of 744 within 1 ms). A pid handed out again
+# belongs to a process started after the recorded one ended, so this confuses
+# the two only for one that lived under a second - no session or shell does.
+# The narrow side is the dangerous one: a live session read as a stranger is
+# a session read as gone, and teardown would close its tab.
+SAME_START_SECONDS = 1.0
+
+
+def same_start(a: float, b: float) -> bool:
+    """Whether two start times are one process's (SAME_START_SECONDS)."""
+    return abs(a - b) < SAME_START_SECONDS
+
+
+def same_process(pid: int, created: float, table: dict | None = None) -> bool:
+    """Whether `pid` is still the process that started at `created`.
+
+    Read from `table` (win32.process_table) when the caller holds one, and
+    asked of psutil otherwise. Only a process that is not there, or that
+    started at another time, is gone: any other failure to look reads as
+    still there, which at worst runs out a wait - read as gone, it would type
+    into a tab or close one whose session is still running.
+    """
+    if table is not None:
+        proc = table.get(pid)
+        return proc is not None and same_start(proc.created, created)
+    ps = _ps()
+    try:
+        return same_start(ps.Process(pid).create_time(), created)
+    except ps.NoSuchProcess:
+        return False
+    except Exception:
+        return True
 
 
 def ancestry(pid: int, table: dict) -> Iterator[int]:
@@ -353,7 +387,7 @@ def _agent_processes(table: dict) -> Iterator[tuple[int, str, str]]:
     nothing, as everywhere else here.
     """
     try:
-        import psutil
+        ps = _ps()
     except ImportError:
         return
     from . import agents as agents_mod
@@ -363,9 +397,12 @@ def _agent_processes(table: dict) -> Iterator[tuple[int, str, str]]:
         kind = by_process.get(table[pid].name.lower())
         if kind is None or _hosted_elsewhere(pid, table, by_process):
             continue
+        # Not same_process: one psutil object answers for both the start
+        # time and the cwd, and a failure here skips rather than keeps - the
+        # next sweep sees whatever this one could not read.
         try:
-            proc = psutil.Process(pid)
-            if abs(proc.create_time() - table[pid].created) > _SAME_START_SECONDS:
+            proc = ps.Process(pid)
+            if not same_start(proc.create_time(), table[pid].created):
                 continue
             cwd = proc.cwd()
         except Exception:
@@ -537,9 +574,7 @@ def session_launch(pid: int) -> tuple[str, str]:
     from . import agents as agents_mod
 
     try:
-        import psutil
-
-        proc = psutil.Process(pid)
+        proc = _ps().Process(pid)
     except Exception:
         return "", ""
 

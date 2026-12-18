@@ -24,13 +24,9 @@ from __future__ import annotations
 import json
 from typing import NamedTuple
 
+from .discover import same_process
 from .layout import session_key
 from .paths import parked_dir, parked_record
-
-# How far the shell's start time may differ between PowerShell's clock and
-# the kernel's process list and still be the same process. They agree to the
-# millisecond in practice; a reused pid is a different process started later.
-SAME_SHELL_SECONDS = 2.0
 
 
 class Record(NamedTuple):
@@ -69,9 +65,10 @@ def by_key(records: list[Record]) -> dict[tuple[str, str], Record]:
 
 def is_open(record: Record, table) -> bool:
     """Whether the shell that parked the tab is still running - that is, the
-    parked tab is open now. `table` is win32.process_table()."""
-    proc = table.get(record.shell_pid)
-    return proc is not None and abs(proc.created - record.shell_created) <= SAME_SHELL_SECONDS
+    parked tab is open now. `table` is win32.process_table(). PowerShell
+    records the start time to the millisecond, well inside
+    discover.SAME_START_SECONDS."""
+    return same_process(record.shell_pid, record.shell_created, table)
 
 
 def remove(cwd: str, kinds) -> list[str]:
