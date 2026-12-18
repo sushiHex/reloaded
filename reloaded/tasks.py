@@ -30,15 +30,23 @@ logon launcher is exactly how that bug was first found.
 from __future__ import annotations
 
 import ast
+import enum
 import os
 import pathlib
 import subprocess
+from typing import NamedTuple
 
-from . import paths, pwsh, readiness
+from . import paths, pwsh
 
 TASK_RECONCILE = "Reloaded-Reconcile"
 STARTUP_VBS_NAME = "reloaded-up.vbs"
-_LEGACY_CMD_NAME = "reloaded-up.cmd"  # pre-fix installs used this; removed on uninstall/reinstall
+
+# The interpreter both launchers start, and the one the preflight checks:
+# the py launcher's windowless twin, asked for its newest Python 3. One
+# spelling, so the preflight cannot check a different interpreter from the
+# one the launchers will run.
+LAUNCHER = "pyw.exe"
+LAUNCHER_ARGS = ("-3",)
 
 RECONCILE_INTERVAL_MINUTES = 5
 # Must stay below the interval: under MultipleInstances=IgnoreNew, a run that
@@ -68,40 +76,40 @@ def _vbs_quote(s: str) -> str:
 
 def _bootstrap_command(package_dir: str, layout: str, repos_root: str,
                        subcommand: list[str]) -> str:
-    """A self-contained Python one-liner: put the package on sys.path and run
-    a reloaded subcommand directly. Neither launcher needs a PYTHONPATH
+    """A self-contained Python one-liner (paths.bootstrap) that runs a
+    reloaded subcommand directly. Neither launcher needs a PYTHONPATH
     environment variable or a cmd.exe wrapper as a result -- both would
-    otherwise risk allocating a console. repr() handles the Python-literal
-    escaping for package_dir correctly regardless of its contents (backslashes,
-    an embedded quote, ...), rather than re-deriving that rule by hand.
+    otherwise risk allocating a console.
     """
     # Global options, so they precede the subcommand: after it argparse does
     # not treat them as options at all and exits 2 into a launcher with no
     # console. `repos_root` is required rather than defaulted - it went
     # missing here once already, and a parameter that can be omitted is how.
     argv = ["--layout", layout, "--repos-root", repos_root] + subcommand
-    return (
-        f"import sys; sys.path.insert(0, {package_dir!r}); "
-        f"from reloaded.__main__ import main; "
-        f"raise SystemExit(main({argv!r}))"
-    )
+    return paths.bootstrap(
+        package_dir,
+        f"from reloaded.__main__ import main; raise SystemExit(main({argv!r}))")
 
 
-def _launcher_argv(bootstrap: str) -> str:
-    """The full pyw.exe command line, quoted the way Windows' standard argv
-    parser (the C runtime convention, also what CommandLineToArgvW expects)
-    will read it back apart. Built with subprocess.list2cmdline rather than
-    hand-rolled quoting -- this package already shipped one real bug from
-    hand-rolled argument-splitting assumptions (wt's `;` handling); reusing a
-    correct, tested primitive here avoids re-deriving that class of mistake.
-    """
-    return subprocess.list2cmdline(["-3", "-c", bootstrap])
+def _launcher_argv(code: str) -> list[str]:
+    """The launcher's argv to run Python source `code`: the same for the logon
+    launcher, the reconcile task and the preflight."""
+    return [LAUNCHER, *LAUNCHER_ARGS, "-c", code]
+
+
+def _command_line(argv: list[str]) -> str:
+    """`argv` as a command line, quoted the way Windows' standard argv parser
+    (the C runtime convention, also what CommandLineToArgvW expects) will read
+    it back apart. Built with subprocess.list2cmdline rather than hand-rolled
+    quoting -- this package already shipped one real bug from hand-rolled
+    argument-splitting assumptions (wt's `;` handling)."""
+    return subprocess.list2cmdline(argv)
 
 
 def _build_vbs(package_dir: str, layout: str, repos_root: str) -> str:
     bootstrap = _bootstrap_command(
         package_dir, layout, repos_root, ["up", "--unattended"])
-    run_command = "pyw.exe " + _launcher_argv(bootstrap)
+    run_command = _command_line(_launcher_argv(bootstrap))
     return (
         'Set shell = CreateObject("WScript.Shell")\r\n'
         f'shell.Run {_vbs_quote(run_command)}, 0, False\r\n'
@@ -126,30 +134,76 @@ def _encode_vbs(vbs: str) -> bytes:
     return vbs.encode("utf-16")
 
 
-def _publish(path: pathlib.Path, data: bytes) -> None:
-    """Replace `path` with `data`, or leave it exactly as it was.
+# ── the scheduler seam ───────────────────────────────────────────────────
+#
+# Each scheduled-task script reports what it did as one `TASK:<WORD>` line on
+# stdout; everything Python knows about the outcome comes through _schedule.
 
-    Written to a temporary file and moved into place, because `open(path, "w")`
-    truncates before it can fail: a crash mid-write would leave a 0-byte
-    launcher that logon_launcher_installed() still reports as installed, having
-    destroyed a working one. The same guarantee is what lets a failed install
-    put the previous launcher back with this function.
+
+class Said(enum.Enum):
+    """What a scheduled-task script reported doing."""
+    KEPT = "KEPT"          # registration failed; the task is as it was
+    CHANGED = "CHANGED"    # registration failed, and putting it back did too
+    ABSENT = "ABSENT"      # there was no task to remove
+    REMOVED = "REMOVED"    # the task was removed
+
+
+_MARK = "TASK:"
+
+
+class TaskRun(NamedTuple):
+    """One scheduled-task script's outcome.
+
+    `code` is None when PowerShell never started, which changed nothing.
+    `said` is the last TASK: word the script printed, None for none, and
+    `why` the rest of that line. `error` is its stderr, or why it did not start.
     """
-    paths.write_atomic(path, data)
+    code: int | None
+    said: Said | None
+    why: str
+    error: str
 
 
-def _run_powershell(script: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-        # errors="replace": the output is read for status tokens and shown as
-        # a reason, so an undecodable byte must not raise after the script has
-        # already changed something.
-        capture_output=True, text=True, errors="replace",
-        # See readiness.NO_WINDOW: a console-subsystem child otherwise gets a
-        # visible console. Harmless from an interactive install; required if
-        # this is ever reached from a windowless parent.
-        creationflags=readiness.NO_WINDOW,
-    )
+def _schedule(script: str) -> TaskRun:
+    """Run a scheduled-task script and read back what it reported."""
+    try:
+        proc = pwsh.run(script)
+    except OSError as exc:
+        return TaskRun(None, None, "", str(exc))
+    said, why = None, ""
+    for line in (proc.stdout or "").splitlines():
+        if line.startswith(_MARK):
+            word, _, rest = line[len(_MARK):].partition(" ")
+            try:
+                said, why = Said(word), rest.strip()
+            except ValueError:
+                pass  # not a word this module wrote; it decides nothing
+    return TaskRun(proc.returncode, said, why, (proc.stderr or "").strip())
+
+
+def _lookup(name: str) -> str:
+    """PowerShell functions over the root-folder task `name` (a literal).
+
+    `Present` is True or False, and throws when it cannot tell: absent only
+    when the lookup says ObjectNotFound - an enum, so not localized
+    (measured: CmdletizationQuery_NotFound). Any other error - access denied,
+    the service not running - means the task could not be read, and read as
+    absent, a rollback would delete it and an uninstall would report success
+    over a task still scheduled. `Definition` is its exported XML, '' when
+    there is none.
+
+    Root folder only, by -TaskPath: a task of the same name in another folder
+    is not ours, and an unscoped lookup could find it or remove it.
+    """
+    return f"""
+function Present {{
+    try {{ $null = Get-ScheduledTask -TaskPath '\\' -TaskName {name}; $true }}
+    catch {{ if ($_.CategoryInfo.Category -ne 'ObjectNotFound') {{ throw }}; $false }}
+}}
+function Definition {{
+    if (Present) {{ Export-ScheduledTask -TaskPath '\\' -TaskName {name} }} else {{ '' }}
+}}
+"""
 
 
 def _register_reconcile_task(package_dir: str, layout: str,
@@ -165,26 +219,19 @@ def _register_reconcile_task(package_dir: str, layout: str,
     restore. Verified on Windows PowerShell 5.1, unelevated, against a
     throwaway task: an export registered back with -Xml exports identically.
 
-    Absent only when the lookup says ObjectNotFound - an enum, so not
-    localized (measured: CmdletizationQuery_NotFound). Any other error means
-    the task could not be read, and nothing is changed: treated as absent,
-    the rollback would delete it. Compared ordinally, because PowerShell's -eq
-    ignores case.
+    A task that cannot be read is left alone (see _lookup). Compared
+    ordinally, because PowerShell's -eq ignores case.
     """
-    bootstrap = _bootstrap_command(package_dir, layout, repos_root, ["capture"])
-    argv = _launcher_argv(bootstrap)
+    executable, *arguments = _launcher_argv(
+        _bootstrap_command(package_dir, layout, repos_root, ["capture"]))
     name = pwsh.literal(TASK_RECONCILE)
     script = f"""
 $ErrorActionPreference = 'Stop'
-function Definition {{
-    try {{ $null = Get-ScheduledTask -TaskPath '\\' -TaskName {name} }}
-    catch {{ if ($_.CategoryInfo.Category -ne 'ObjectNotFound') {{ throw }}; return '' }}
-    Export-ScheduledTask -TaskPath '\\' -TaskName {name}
-}}
+{_lookup(name)}
 function Same($a, $b) {{ [string]::Equals([string]$a, [string]$b, [StringComparison]::Ordinal) }}
 try {{ $before = Definition }} catch {{ 'TASK:KEPT'; throw }}
 try {{
-    $action = New-ScheduledTaskAction -Execute 'pyw.exe' -Argument {pwsh.literal(argv)}
+    $action = New-ScheduledTaskAction -Execute {pwsh.literal(executable)} -Argument {pwsh.literal(_command_line(arguments))}
     $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) `
         -RepetitionInterval (New-TimeSpan -Minutes {RECONCILE_INTERVAL_MINUTES}) `
         -RepetitionDuration (New-TimeSpan -Days {_REPETITION_DURATION_DAYS})
@@ -205,20 +252,13 @@ try {{
     throw $failure
 }}
 """
-    try:
-        proc = _run_powershell(script)
-    except OSError as exc:
-        # PowerShell never started, so it changed nothing.
-        return 1, str(exc), True
-    detail = (proc.stderr or "").strip() or f"exit {proc.returncode}"
-    kept = None
-    for line in (proc.stdout or "").splitlines():
-        if line.startswith("TASK:KEPT"):
-            kept = True
-        elif line.startswith("TASK:CHANGED"):
-            kept = False
-            detail += f" (putting it back failed too: {line[12:].strip()})"
-    return proc.returncode, detail, kept
+    run = _schedule(script)
+    if run.code is None:
+        return 1, run.error, True  # PowerShell never started: nothing changed
+    detail = run.error or f"exit {run.code}"
+    if run.said is Said.CHANGED:
+        detail += f" (putting it back failed too: {run.why})"
+    return run.code, detail, {Said.KEPT: True, Said.CHANGED: False}.get(run.said)
 
 
 _REQUIRED = ("psutil", "uiautomation")
@@ -227,7 +267,7 @@ _REQUIRED = ("psutil", "uiautomation")
 def _preflight(package_dir: str) -> str:
     """Why the interpreter both launchers start cannot run them, or "".
 
-    Run through the same bare `pyw.exe -3` they use, not `sys.executable`:
+    Run with the very argv they use (_launcher_argv), not `sys.executable`:
     that is a pipx venv or whatever ran this install, and the py launcher
     picks a system Python of its own. Imports that fail there fail at the
     next logon with no console, and the first symptom is a layout that
@@ -241,18 +281,20 @@ def _preflight(package_dir: str) -> str:
     code page, and success needs the closing record as well as exit 0: a
     launcher can exit 0 without running Python at all (PYLAUNCHER_DRYRUN).
     """
-    probe = ("import sys; print('interpreter', ascii(sys.executable), flush=True); "
-             f"sys.path.insert(0, {package_dir!r}); "
-             f"import {', '.join(_REQUIRED)}; from reloaded.__main__ import main; "
-             "print('imports ok')")
+    probe = paths.bootstrap(
+        package_dir,
+        "print('interpreter', ascii(sys.executable), flush=True); "
+        f"import {', '.join(_REQUIRED)}; from reloaded.__main__ import main; "
+        "print('imports ok')")
+    launcher = f"`{' '.join((LAUNCHER, *LAUNCHER_ARGS))}`"
     try:
-        proc = subprocess.run(["pyw.exe", "-3", "-c", probe], capture_output=True,
+        proc = subprocess.run(_launcher_argv(probe), capture_output=True,
                               text=True, errors="replace", timeout=60)
     except FileNotFoundError:
-        return ("pyw.exe was not found. Both launchers start Python through it: "
+        return (f"{LAUNCHER} was not found. Both launchers start Python through it: "
                 "install the Python launcher (python.org's installer includes it).")
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return f"could not run `pyw.exe -3` to check the interpreter it starts: {exc}"
+        return f"could not run {launcher} to check the interpreter it starts: {exc}"
     lines = (proc.stdout or "").splitlines()
     if proc.returncode == 0 and "imports ok" in lines:
         return ""
@@ -260,8 +302,8 @@ def _preflight(package_dir: str) -> str:
     errors = (proc.stderr or "").strip().splitlines()
     reason = errors[-1] if errors else f"exit {proc.returncode}"
     if exe is None:
-        return f"`pyw.exe -3` did not start a Python: {reason}"
-    message = (f"{exe}, which `pyw.exe -3` starts for both launchers, cannot "
+        return f"{launcher} did not start a Python: {reason}"
+    message = (f"{exe}, which {launcher} starts for both launchers, cannot "
                f"run reloaded: {reason}")
     # Only a missing dependency of ours has a known fix. Anything else - a
     # broken checkout, a DLL that will not load - is shown as it is.
@@ -296,25 +338,28 @@ def logon_launcher_installed() -> bool:
 
 
 def _remove_reconcile_task() -> tuple[bool, str]:
-    """Returns (ok, message). Distinguishes "never existed" from "removal
-    failed" by checking Get-ScheduledTask's structured result rather than
-    matching schtasks.exe's localized error text — the previous version
-    misclassified a real failure as "not found" on any non-English Windows.
+    """Returns (ok, message).
+
+    "Never existed" is told from "could not look" by the same lookup
+    registration uses (_lookup): an unscoped `Get-ScheduledTask
+    -ErrorAction SilentlyContinue` read an access error as no task, and
+    `uninstall-tasks` reported success over a task still scheduled. Never
+    schtasks.exe's text, which is localized.
     """
+    name = pwsh.literal(TASK_RECONCILE)
     script = f"""
 $ErrorActionPreference = 'Stop'
-$t = Get-ScheduledTask -TaskName {pwsh.literal(TASK_RECONCILE)} -ErrorAction SilentlyContinue
-if ($null -eq $t) {{ Write-Output 'ABSENT'; exit 0 }}
-Unregister-ScheduledTask -TaskName {pwsh.literal(TASK_RECONCILE)} -Confirm:$false
-Write-Output 'REMOVED'
+{_lookup(name)}
+if (-not (Present)) {{ 'TASK:ABSENT'; exit 0 }}
+Unregister-ScheduledTask -TaskPath '\\' -TaskName {name} -Confirm:$false
+'TASK:REMOVED'
 """
-    proc = _run_powershell(script)
-    stdout = (proc.stdout or "").strip()
-    if proc.returncode == 0 and stdout == "ABSENT":
+    run = _schedule(script)
+    if run.code == 0 and run.said is Said.ABSENT:
         return True, f"No scheduled task named {TASK_RECONCILE}"
-    if proc.returncode == 0 and stdout == "REMOVED":
+    if run.code == 0 and run.said is Said.REMOVED:
         return True, f"Removed {TASK_RECONCILE}"
-    detail = (proc.stderr or stdout or f"exit {proc.returncode}").strip()
+    detail = run.error or (f"exit {run.code}" if run.code else "it reported no outcome")
     return False, f"[warn] could not remove {TASK_RECONCILE}: {detail}"
 
 
@@ -363,7 +408,10 @@ def install(package_dir: str, layout: str, repos_root: str) -> int:
         except FileNotFoundError:
             before = None
         path.parent.mkdir(parents=True, exist_ok=True)
-        _publish(path, _encode_vbs(_build_vbs(package_dir, layout, repos_root)))
+        # Atomic: open(path, "w") truncates before it can fail, and a crash
+        # mid-write would leave a 0-byte launcher that
+        # logon_launcher_installed() still reports as installed.
+        paths.write_atomic(path, _encode_vbs(_build_vbs(package_dir, layout, repos_root)))
     except (OSError, ValueError) as exc:
         # ValueError as well as OSError: a lone surrogate in package_dir raises
         # UnicodeEncodeError, which is a ValueError, and would otherwise escape
@@ -387,14 +435,6 @@ def install(package_dir: str, layout: str, repos_root: str) -> int:
         return rc
 
     print(f"Logon deploy   -> {path}")
-    # Only once both are in place: a failed install must not take this away.
-    legacy = startup_dir() / _LEGACY_CMD_NAME
-    if legacy.exists():
-        try:
-            legacy.unlink()
-            print(f"Removed legacy launcher -> {legacy}")
-        except OSError as exc:
-            print(f"[warn] could not remove legacy launcher {legacy}: {exc}")
     print(
         f"Reconcile task -> {TASK_RECONCILE}, every {RECONCILE_INTERVAL_MINUTES} min, "
         f"runs even on battery, force-killed after {RECONCILE_EXECUTION_TIME_LIMIT_MINUTES} min if hung"
@@ -407,14 +447,14 @@ def _put_back(path: pathlib.Path, before: bytes | None, layout: str,
     """Restore the logon launcher to `before` (None: absent), saying what happened.
 
     A launcher this attempt created is removed; one it replaced is restored,
-    never removed. If that fails, _publish has left the new one intact, so what
-    it now runs is known and is what gets said.
+    never removed. If that fails, paths.write_atomic has left the new one
+    intact, so what it now runs is known and is what gets said.
     """
     try:
         if before is None:
             path.unlink(missing_ok=True)
             return f"Removed the logon launcher this install wrote: {path}"
-        _publish(path, before)
+        paths.write_atomic(path, before)
         return f"Put the previous logon launcher back: {path}"
     except OSError as exc:
         what = ("could not remove the logon launcher this install wrote"
@@ -424,22 +464,20 @@ def _put_back(path: pathlib.Path, before: bytes | None, layout: str,
 
 
 def uninstall() -> int:
+    """Remove both launchers. 1 when either could not be removed."""
     rc = 0
-
-    for name, path in (("logon deploy", startup_vbs_path()), ("legacy launcher", startup_dir() / _LEGACY_CMD_NAME)):
-        if path.exists():
-            try:
-                path.unlink()
-                print(f"Removed {path}")
-            except OSError as exc:
-                print(f"could not remove {path}: {exc}")
-                rc = 1
-        elif name == "logon deploy":
-            print(f"No logon deploy at {path}")
+    path = startup_vbs_path()
+    try:
+        path.unlink()
+        print(f"Removed {path}")
+    except FileNotFoundError:
+        print(f"No logon deploy at {path}")
+    except OSError as exc:
+        # Asked rather than checked with exists() first, which answers False
+        # for a file it cannot stat: "no logon deploy" over one still there.
+        print(f"could not remove {path}: {exc}")
+        rc = 1
 
     ok, message = _remove_reconcile_task()
     print(message)
-    if not ok:
-        rc = 1
-
-    return rc
+    return rc if ok else 1
