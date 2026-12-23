@@ -550,7 +550,7 @@ def nothing_to_resume(kind, cwd: str) -> str:
         return ""
     return (f"$LASTEXITCODE -eq 1 -and "
             # The first file answers it: stop listing there, however many.
-            f"-not (Get-ChildItem -LiteralPath '{pwsh.escape(folder)}' -Filter *.jsonl "
+            f"-not (Get-ChildItem -LiteralPath {pwsh.literal(folder)} -Filter *.jsonl "
             f"-ErrorAction SilentlyContinue | Select-Object -First 1)")
 
 

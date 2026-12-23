@@ -55,14 +55,15 @@ def park_write(cwd: str, kind: str) -> str:
     failure says so and leaves the tab unparked: a tab that reads as parked
     with no record is one a restore would start, taking the conversation
     back."""
-    path = pwsh.escape(str(parked_record(cwd, kind)))
+    path = str(parked_record(cwd, kind))
+    record, tmp = pwsh.literal(path), pwsh.literal(path + ".tmp")
     return ("try { $rlCmd=$rlInv; if ($rlAgent) { $rlCmd=$rlAgent }; "
-            f"$rlRec=[ordered]@{{cwd='{pwsh.escape(cwd)}'; agent='{pwsh.escape(kind)}'; "
+            f"$rlRec=[ordered]@{{cwd={pwsh.literal(cwd)}; agent={pwsh.literal(kind)}; "
             "command=$rlCmd; shell_pid=$PID; "
             "shell_created=[DateTimeOffset]::new((Get-Process -Id $PID).StartTime)"
             ".ToUnixTimeMilliseconds()}; "
-            f"[IO.File]::WriteAllText('{path}.tmp', ($rlRec | ConvertTo-Json -Compress)); "
-            f"Move-Item -LiteralPath '{path}.tmp' -Destination '{path}' -Force -ErrorAction Stop; "
+            f"[IO.File]::WriteAllText({tmp}, ($rlRec | ConvertTo-Json -Compress)); "
+            f"Move-Item -LiteralPath {tmp} -Destination {record} -Force -ErrorAction Stop; "
             "$rlParked=$true } catch { "
             "Write-Host \"[reloaded] could not park this tab: $_\" -ForegroundColor Red }")
 
@@ -71,9 +72,9 @@ def park_remove(cwd: str, kind: str) -> str:
     """Statements that remove the tab's record and clear `$rlParked` - only
     once it is gone: one left behind would keep the tab parked for every
     restore, while its session runs."""
-    path = pwsh.escape(str(parked_record(cwd, kind)))
-    return (f"try {{ [IO.File]::Delete('{path}') }} catch {{}}; "
-            f"if ([IO.File]::Exists('{path}')) {{ "
+    record = pwsh.literal(str(parked_record(cwd, kind)))
+    return (f"try {{ [IO.File]::Delete({record}) }} catch {{}}; "
+            f"if ([IO.File]::Exists({record})) {{ "
             "Write-Host '[reloaded] could not unpark this tab: its record would not delete.' "
             "-ForegroundColor Red } else { $rlParked=$false }")
 
@@ -114,7 +115,7 @@ def updated_test(binary: str) -> str:
     too, and the tab says so; Ctrl+C or a second quit leaves it.
     """
     return ("$rlUp=$false; if ((-not $rlRan) -or ($rlRan -ceq $rlAgent)) { "
-            f"$rlBin=Get-Command '{pwsh.escape(binary)}' -CommandType Application "
+            f"$rlBin=Get-Command {pwsh.literal(binary)} -CommandType Application "
             "-ErrorAction SilentlyContinue | Select-Object -First 1; "
             "if ($rlBin) { try { $rlT=[IO.File]::GetLastWriteTimeUtc($rlBin.Source); "
             "$rlC=[IO.File]::GetCreationTimeUtc($rlBin.Source); "
@@ -179,8 +180,8 @@ def ended_prompt(name: str, binary: str, cwd: str, kind: str) -> str:
               "elsewhere, such as Codex's remote control. Enter takes it back here.")
     again = f"[reloaded] {binary} was updated; starting {name} again."
     ask = (":rlAsk while ($true) { "
-           f"if ($rlParked) {{ Write-Host '{pwsh.escape(parked)}' -ForegroundColor Cyan }} "
-           f"else {{ Write-Host '{pwsh.escape(say)}' -ForegroundColor DarkGray }}; "
+           f"if ($rlParked) {{ Write-Host {pwsh.literal(parked)} -ForegroundColor Cyan }} "
+           f"else {{ Write-Host {pwsh.literal(say)} -ForegroundColor DarkGray }}; "
            "$rlAns=Read-Host; "
            "if ($null -eq $rlAns) { break rlTab } "
            f"elseif ($rlParked) {{ if ($rlAns -eq '') {{ {park_remove(cwd, kind)}; "
@@ -190,7 +191,7 @@ def ended_prompt(name: str, binary: str, cwd: str, kind: str) -> str:
            "break rlAsk } }")
     return (f"if ($rlParked -or -not $rlStart) {{ $rlUp=$false }} "
             f"else {{ {updated_test(binary)} }}; "
-            f"if ($rlUp) {{ Write-Host '{pwsh.escape(again)}' -ForegroundColor DarkGray; "
+            f"if ($rlUp) {{ Write-Host {pwsh.literal(again)} -ForegroundColor DarkGray; "
             f"$rlNext=$rlRan }} else {{ {ask} }}")
 
 
@@ -344,9 +345,9 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
 
     if size_bytes >= SIZE_WARN_BYTES:
         warn = f"[reloaded] {name} - transcript {human_size(size_bytes)}, consider /compact"
-        parts.append(f"Write-Host '{pwsh.escape(warn)}' -ForegroundColor Yellow")
+        parts.append(f"Write-Host {pwsh.literal(warn)} -ForegroundColor Yellow")
     else:
-        parts.append(f"Write-Host '{pwsh.escape('[reloaded] ' + name)}' -ForegroundColor DarkGray")
+        parts.append(f"Write-Host {pwsh.literal('[reloaded] ' + name)} -ForegroundColor DarkGray")
 
     if delay > 0:
         parts.append(f"Start-Sleep {delay}")
@@ -355,7 +356,7 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
     # this one is it now.
     head, tail = map(pwsh.literal, shell_marker_parts())
     parts.append(f"$rlOwn={head} + $PID + {tail}; $rlNext=$null; "
-                 f"$rlInv='{pwsh.escape(agent_command)}'; $rlRan=$null; $rlAgent=$null; "
+                 f"$rlInv={pwsh.literal(agent_command)}; $rlRan=$null; $rlAgent=$null; "
                  "$rlParked=$false")
     if parked:
         parts.append(park_write(cwd, agent))

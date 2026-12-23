@@ -19,21 +19,16 @@ SINGLE_QUOTES = "'‘’‚‛"
 NO_WINDOW = subprocess.CREATE_NO_WINDOW
 
 
-def escape(s: str) -> str:
-    """`s` made safe inside a PowerShell single-quoted string.
+def literal(s: str) -> str:
+    """`s` as a complete PowerShell single-quoted string.
 
-    A single-quoted string is literal all the way through - no variable
-    expansion, no subexpressions, no escapes - so the quote characters are the
-    only thing to handle, each doubled.
+    One is literal all the way through - no variable expansion, no
+    subexpressions, no escapes - so the quote characters are the only thing to
+    handle, each doubled.
     """
     for quote in SINGLE_QUOTES:
         s = s.replace(quote, quote * 2)
-    return s
-
-
-def literal(s: str) -> str:
-    """`s` as a complete PowerShell single-quoted string."""
-    return "'" + escape(s) + "'"
+    return f"'{s}'"
 
 
 @functools.lru_cache(maxsize=1)

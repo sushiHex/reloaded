@@ -167,26 +167,17 @@ def owning_session() -> tuple | None:
 
 def _agents_above() -> Iterator[tuple[int, str, object]]:
     """(pid, kind, psutil process) for each agent among this process's nearest
-    ancestors, nearest first, from one process table. The process
-    is None when psutil cannot read it, or the pid now names a process that
-    started at another time. Nothing when the table cannot be read."""
+    ancestors, nearest first, from one process table; the process is None
+    where `opened` has none. Nothing when the table cannot be read."""
     try:
         table = win32.process_table()
-        ps = _ps()
     except Exception:
         return
     for ancestor in itertools.islice(ancestry(os.getpid(), table),
                                      _ANCESTORS_LOOKED_AT):
         kind = agents_mod.BY_PROCESS.get(table[ancestor].name.lower())
-        if kind is None:
-            continue
-        try:
-            proc = ps.Process(ancestor)
-            if not same_start(proc.create_time(), table[ancestor].created):
-                proc = None
-        except Exception:
-            proc = None
-        yield ancestor, kind, proc
+        if kind is not None:
+            yield ancestor, kind, opened(ancestor, table[ancestor].created)
 
 
 def held_threads(pid: int, kind: str) -> list[str]:
@@ -278,13 +269,11 @@ def shell_of(pid: int) -> Shell | None:
     not in the table, or that pid now names a process started since."""
     try:
         table = win32.process_table()
-        parent = next(ancestry(pid, table), None)
-        if parent is None:
-            return None
-        proc = _ps().Process(parent)
-        if not same_start(proc.create_time(), table[parent].created):
-            return None
     except Exception:
+        return None
+    parent = next(ancestry(pid, table), None)
+    proc = None if parent is None else opened(parent, table[parent].created)
+    if proc is None:
         return None
     try:
         command = " ".join(proc.cmdline())
@@ -347,6 +336,17 @@ def same_process(pid: int, created: float, table: dict | None = None) -> bool:
         return True
 
 
+def opened(pid: int, created: float):
+    """psutil's process for `pid`, if it is the one that started at
+    `created`. None otherwise, or where that cannot be read: a pid is handed
+    out again, so one looked up is not yet the process it was recorded for."""
+    try:
+        proc = _ps().Process(pid)
+        return proc if same_start(proc.create_time(), created) else None
+    except Exception:
+        return None
+
+
 def ancestry(pid: int, table: dict) -> Iterator[int]:
     """The pids above `pid`, nearest first, read from one `win32.process_table`.
 
@@ -406,22 +406,17 @@ def _agent_processes(table: dict) -> Iterator[tuple[int, str, str]]:
     starts later, and is the next sweep's to see. Without psutil there is
     nothing, as everywhere else here.
     """
-    try:
-        ps = _ps()
-    except ImportError:
-        return
     by_process = agents_mod.BY_PROCESS
     for pid in sorted(table):
         kind = by_process.get(table[pid].name.lower())
         if kind is None or _hosted_elsewhere(pid, table, by_process):
             continue
-        # Not same_process: one psutil object answers for both the start
-        # time and the cwd, and a failure here skips rather than keeps - the
+        # A failure to look skips rather than keeps, unlike same_process: the
         # next sweep sees whatever this one could not read.
+        proc = opened(pid, table[pid].created)
+        if proc is None:
+            continue
         try:
-            proc = ps.Process(pid)
-            if not same_start(proc.create_time(), table[pid].created):
-                continue
             cwd = proc.cwd()
         except Exception:
             continue

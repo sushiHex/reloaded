@@ -33,8 +33,8 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from reloaded import agents, discover, layout, tabs, win32  # noqa: E402
-from reloaded.paths import layout_path, norm, tab_title  # noqa: E402
+from reloaded import agents, discover, layout, relaunch, tabs, win32  # noqa: E402
+from reloaded.paths import layout_path, norm, tab_title, write_atomic  # noqa: E402
 
 HOME = pathlib.Path.home()
 ROOT = HOME / "reloaded-smoke"
@@ -211,15 +211,8 @@ def end() -> None:
     """Stop every smoke agent with its process tree. Its tab stays, at the
     loop's prompt (deploy.ended_prompt), as any tab does when its session
     ends."""
-    import psutil
-
     for s in _sessions():
-        root = psutil.Process(s.pid)
-        for p in root.children(recursive=True) + [root]:
-            try:
-                p.terminate()
-            except psutil.NoSuchProcess:
-                pass
+        relaunch._end(s.pid, s.started)
         print(f"stopped {s.kind} {s.cwd} (pid {s.pid})")
 
 
@@ -248,7 +241,7 @@ def teardown() -> None:
         if _real_tabs(live) != _real_tabs(BACKUP):
             sys.exit("default.json changed outside the smoke tabs; left as it is, "
                      f"with the backup at {BACKUP}")
-        shutil.copy2(BACKUP, live)
+        write_atomic(live, BACKUP.read_bytes())
         print("default.json restored", _digest(live))
     else:
         print("no backup: default.json was restored by an earlier teardown")

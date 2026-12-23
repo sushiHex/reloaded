@@ -4,9 +4,9 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import time
 
 from . import agents
+from .paths import discard_older
 
 SIZE_WARN_BYTES = 100 * 1024 * 1024  # 100 MB
 
@@ -104,27 +104,15 @@ def prune_torn_backups(root, max_age_days: float = TORN_BACKUP_MAX_AGE_DAYS) -> 
     not investigated at all). Transcript filenames are per-session UUIDs, so
     each crashed session leaves a permanent file with nothing to ever clean
     it up; on a machine that crashes periodically these accumulate forever.
-    Returns the paths actually removed. A single file that can't be removed
-    (permissions, in-use) is skipped rather than aborting the rest.
+    Returns the paths actually removed.
     """
     root = pathlib.Path(root)
-    removed: list[str] = []
-    if not root.is_dir():
-        return removed
-
-    cutoff = time.time() - max_age_days * 86400
     # Not rglob: a backup sits beside the transcript repaired, which is
     # directly in its project's folder (discover.transcript_index), and a
     # recursive walk also visits every subagent transcript and tool result -
-    # 0.9s of a five-minute capture, measured over 31k files, to find none.
-    for p in [*root.glob("*.torn"), *root.glob("*/*.torn")]:
-        try:
-            if p.stat().st_mtime < cutoff:
-                p.unlink()
-                removed.append(str(p))
-        except OSError:
-            continue
-    return removed
+    # 0.9s, measured over 31k files, to find none.
+    return [str(p) for p in discard_older(
+        [*root.glob("*.torn"), *root.glob("*/*.torn")], max_age_days * 86400)]
 
 
 def repair_all(paths) -> list[tuple[str, bool | OSError]]:

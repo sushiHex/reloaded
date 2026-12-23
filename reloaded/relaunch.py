@@ -45,7 +45,6 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as w
-import datetime
 import msvcrt
 import os
 import pathlib
@@ -60,7 +59,8 @@ from . import paths as paths_mod
 from . import pwsh
 from . import win32 as win32_mod
 from .deploy import RESTART_MARKER_TTL_SECONDS
-from .paths import log_path, shell_marker, stamped, write_atomic
+from .paths import (discard, log_path, log_time, shell_marker, stamped,
+                    write_atomic)
 
 # The shells a resume command can be written into. The command is quoted for
 # PowerShell (agents.format_command), so nothing else would parse it.
@@ -223,7 +223,7 @@ def report_earlier(cwd: str, say=print) -> None:
         line = _earlier(path.name, *(lines + ["", ""])[:2])
         if line:
             say(line)
-        _try_unlink(claimed)
+        discard(claimed)
 
 
 def _earlier(name: str, status: str, said: str) -> str:
@@ -231,8 +231,7 @@ def _earlier(name: str, status: str, said: str) -> str:
     if status in ("ok", "reported"):
         return ""
     try:
-        at = datetime.datetime.fromtimestamp(int(name.split(".")[1]) / 1000)
-        when = at.strftime("%Y-%m-%d %H:%M:%S")
+        when = log_time(int(name.split(".")[1]) / 1000)
     except (IndexError, ValueError, OverflowError, OSError):
         when = "an unknown time"
     if status == "cancelled":
@@ -243,13 +242,6 @@ def _earlier(name: str, status: str, said: str) -> str:
     return (f"[relaunch] The /relaunch here at {when} never reported back: its "
             f"helper stopped without saying how it went. Anything it did "
             f"write is in {log_path()}.")
-
-
-def _try_unlink(path) -> None:
-    try:
-        path.unlink()
-    except OSError:
-        pass
 
 
 def _resume_command(session, kind: str) -> str:
@@ -395,7 +387,7 @@ def _open_record(cwd: str):
         os.set_handle_inheritable(msvcrt.get_osfhandle(record.fileno()), True)
     except OSError:
         record.close()
-        _try_unlink(path)
+        discard(path)
         return None
     return record
 
@@ -453,8 +445,8 @@ def _detached(argv: list, lease: int | None):
             account.close()
 
 
-def _end(session, created: float) -> None:
-    """The fallback: end the session and everything it started, except this
+def _end(pid: int, created: float) -> None:
+    """The fallback: end session `pid` and everything it started, except this
     process's own line and whatever hangs off it.
 
     Its children too, because a session ended by pid does not get to shut down
@@ -475,30 +467,25 @@ def _end(session, created: float) -> None:
 
     `created` is when the session started, as the caller knew it before its
     wait. Nothing is ended - the session included - unless both the table and
-    `session` still name that process: the pid was looked up again after a
-    wait of up to a minute, and may be a stranger's by now.
+    psutil still name that process: the wait was up to a minute, and its pid
+    may be a stranger's by now.
     """
     table = win32_mod.process_table()
-    ours = set()
-    for pid in (os.getpid(), *discover_mod.ancestry(os.getpid(), table)):
-        if pid == session.pid:
-            break
-        ours.add(pid)
-    ps = discover_mod._ps()
-    try:
-        here = (discover_mod.same_process(session.pid, created, table)
-                and discover_mod.same_start(session.create_time(), created))
-    except Exception:
-        here = False
-    if not here:
+    session = discover_mod.opened(pid, created)
+    if session is None or not discover_mod.same_process(pid, created, table):
         return
-    for pid in table:
-        line = {pid, *discover_mod.ancestry(pid, table)}
-        if pid == session.pid or session.pid not in line or line & ours:
+    ours = set()
+    for mine in (os.getpid(), *discover_mod.ancestry(os.getpid(), table)):
+        if mine == pid:
+            break
+        ours.add(mine)
+    for other in table:
+        line = {other, *discover_mod.ancestry(other, table)}
+        if other == pid or pid not in line or line & ours:
             continue
+        child = discover_mod.opened(other, table[other].created)
         try:
-            child = ps.Process(pid)
-            if discover_mod.same_start(child.create_time(), table[pid].created):
+            if child is not None:
                 child.terminate()
         except Exception:
             pass
@@ -578,7 +565,7 @@ def _bring_back(session_pid, session_created, shell_pid, shell_created, kind,
         # Fresh, so that the loop still takes it however long the wait was.
         write_atomic(marker_path, command.encode("utf-8"))
         try:
-            _end(discover_mod._ps().Process(session_pid), session_created)
+            _end(session_pid, session_created)
         except Exception as exc:
             _note(f"could not end pid {session_pid}: {exc}")
         if not _wait_until_gone(session_pid, session_created, EXIT_WAIT_SECONDS):

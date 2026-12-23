@@ -26,9 +26,12 @@ from . import teardown as teardown_mod
 from . import transcript as transcript_mod
 from . import win32 as win32_mod
 from .paths import (
+    discard,
+    discard_older,
     layout_path,
     log_path,
     norm,
+    package_dir,
     resolve_repo,
     restart_marker_dir,
     shell_marker,
@@ -836,29 +839,15 @@ def _wait_for_session(cwd: str, *, not_pid: int | None = None) -> int | None:
 
 
 def _sweep_stale_markers() -> None:
-    """Drop restart markers left by an attempt that never reached its tab.
+    """Drop restart markers left by an attempt that never reached its tab, and
+    what a loop or a write that died left of one beside it (`.taken`, `.tmp`).
 
-    Markers are deliberately never deleted by the writer: the shell that reads
-    one does so moments after its session exits, and deleting eagerly would be
-    a race we lose. deploy's TTL already makes an old marker inert, so this is
-    housekeeping, not correctness.
+    Housekeeping: a tab already ignores a marker past its TTL. One a restart
+    running alongside this has armed again since it was listed is fresh, and
+    is left (paths.discard_older).
     """
-    cutoff = time.time() - deploy_mod.RESTART_MARKER_TTL_SECONDS
-    try:
-        # Markers, and what a loop or a write that died left of one beside it
-        # (`.taken`, `.tmp`).
-        markers = list(restart_marker_dir().glob("*.marker*"))
-    except OSError:
-        return
-    for m in markers:
-        # Judged as it is deleted, not when listed: a restart running alongside
-        # this one can re-arm a listed path in between, and deleting that fresh
-        # marker leaves the session it was meant to bring back at its prompt.
-        try:
-            if m.stat().st_mtime < cutoff:
-                m.unlink()
-        except OSError:
-            pass
+    discard_older(list(restart_marker_dir().glob("*.marker*")),
+                  deploy_mod.RESTART_MARKER_TTL_SECONDS)
 
 
 def cmd_restart_one(args, repos: list[str]) -> int:
@@ -1273,10 +1262,7 @@ def _reopen_in_a_new_tab(s: _Restarting) -> bool:
     # Best effort. It is the closed shell's own, named by a pid the new tab's
     # shell does not have, so nothing there inherits it; and a later shell
     # given that pid would find it past its TTL, or swept.
-    try:
-        s.marker.unlink(missing_ok=True)
-    except OSError:
-        pass
+    discard(s.marker)
     _launch_single_tab(s)
     if _wait_for_session(s.cwd) is None:
         print(f"    [warn] {s.cwd} did not come back — start it by hand")
@@ -1466,14 +1452,13 @@ def cmd_down(args) -> int:
 
 
 def cmd_install_tasks(args) -> int:
-    package_dir = str(pathlib.Path(__file__).resolve().parents[1])
     # Resolved here, not passed through. A relative root is legal everywhere
     # else because `resolve_repo` reads it against the caller's directory, but
     # a scheduled task starts somewhere else entirely - `..\repos` baked into
     # the launcher means a different directory at every logon, and
     # `resolve_tab` then joins tab titles to a place that does not exist.
     repos_root = str(pathlib.Path(args.repos_root).expanduser().resolve())
-    return tasks_mod.install(package_dir, args.layout, repos_root)
+    return tasks_mod.install(package_dir(), args.layout, repos_root)
 
 
 def cmd_uninstall_tasks(args) -> int:
