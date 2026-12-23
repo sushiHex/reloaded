@@ -21,6 +21,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 from . import pwsh, win32
 from .layout import Layout
+from .paths import update_log
 
 # --pos=x,y and -w -1 verified present at this version; older releases are
 # unverified, not necessarily broken — this is a "probably fine below this"
@@ -94,8 +95,14 @@ _DEFAULT_PATHEXT = (".COM", ".EXE", ".BAT", ".CMD", ".PS1")
 
 def _on_path(binary: str) -> bool:
     """Whether `binary` is resolvable, by this process or by one started now."""
-    if shutil.which(binary) is not None:
-        return True
+    return _find(binary) is not None
+
+
+def _find(binary: str) -> str | None:
+    """Where `binary` is, for this process or for one started now."""
+    found = shutil.which(binary)
+    if found is not None:
+        return found
     # Union, not either-or: this process's PATHEXT is as stale as its PATH, so
     # a shorter one than the machine now has would hide a binary the launched
     # tab will resolve without trouble.
@@ -105,9 +112,10 @@ def _on_path(binary: str) -> bool:
             exts.append(e.strip().upper())
     for directory in _persisted_path_dirs():
         for ext in exts:
-            if os.path.isfile(os.path.join(directory, binary + ext)):
-                return True
-    return False
+            path = os.path.join(directory, binary + ext)
+            if os.path.isfile(path):
+                return path
+    return None
 
 
 def required_binaries(lo: Layout) -> list[str]:
@@ -161,6 +169,57 @@ def wait_for_ready(lo: Layout, timeout: float = 120.0, poll: float = 2.0) -> tup
         if time.time() >= deadline:
             return False, reason
         time.sleep(poll)
+
+
+# How long a restore waits for one agent's update. A current Codex answers in
+# seconds; a new release is a download.
+UPDATE_WAIT_SECONDS = 120.0
+
+
+def update_agents(lo: Layout, running, say) -> None:
+    """Update each agent `lo` has tabs for that has an updater
+    (agents.Agent.update_args), before any of those tabs open.
+
+    `running` is discover.running, called only if there is something to
+    update. A kind with a session in it is left alone: its update can restart
+    a server that session is using. A parked tab starts no session, so it is
+    no reason to update.
+
+    Never raises and never stops the restore: tabs on the old version beat no
+    tabs. An update still going after UPDATE_WAIT_SECONDS is left to finish
+    rather than killed partway through an install, so its output goes to a
+    file - a pipe would have this process wait for the installer's children.
+    """
+    from . import agents as agents_mod
+
+    for kind in sorted({t.agent for w in lo.windows for t in w.tabs if not t.parked}):
+        agent = agents_mod.for_kind(kind)
+        if not agent.update_args:
+            continue
+        name = f"{agent.binary} {' '.join(agent.update_args)}"
+        try:
+            if any(k == agent.kind for _cwd, k in running()):
+                continue
+            path = _find(agent.binary)
+            if path is None:
+                continue  # wait_for_ready has already said so
+            log = update_log(agent.kind)
+            started = time.monotonic()
+            with open(log, "wb") as out:
+                proc = subprocess.Popen(
+                    [path, *agent.update_args], stdin=subprocess.DEVNULL,
+                    stdout=out, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+            code = proc.wait(timeout=UPDATE_WAIT_SECONDS)
+        except subprocess.TimeoutExpired:
+            say(f"[warn] `{name}` is still running after "
+                f"{UPDATE_WAIT_SECONDS:.0f}s; opening the tabs without waiting for it")
+        except Exception as exc:
+            say(f"[warn] could not run `{name}`: {exc}")
+        else:
+            took = time.monotonic() - started
+            say(f"`{name}` finished in {took:.0f}s" if code == 0 else
+                f"[warn] `{name}` failed (exit {code}); the tabs open on the "
+                f"installed version. Its output is in {log}")
 
 
 # The package families Windows Terminal ships as. One installed some other

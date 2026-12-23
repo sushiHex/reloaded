@@ -780,7 +780,11 @@ def mark_restoring(plan: list[PlanEntry]) -> None:
     finished starting, so there is no moment at which this process could
     honestly remove it.
     """
-    window = restore_window(plan)
+    hold_captures(restore_window(plan))
+
+
+def hold_captures(window: float) -> None:
+    """Have captures skip for `window` seconds from now (restoring_for)."""
     # Never shorten a restore already in flight. The marker is one file for the
     # machine, so a three-session restore of one layout would otherwise replace
     # a thirteen-session restore's deadline with its own - and the reconcile

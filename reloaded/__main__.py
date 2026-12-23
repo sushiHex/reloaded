@@ -726,6 +726,13 @@ def cmd_up(args) -> int:
         if not wt_ok:
             _log(f"[warn] {wt_detail} — window placement may not work correctly")
 
+        if not args.dry_run:
+            # Until `execute` marks the restore itself: a reconcile in this
+            # wait would save a desktop whose tabs are not open yet.
+            deploy_mod.hold_captures(readiness_mod.UPDATE_WAIT_SECONDS
+                                     + deploy_mod.RESTORE_GRACE_SECONDS)
+            readiness_mod.update_agents(lo, discover_mod.running, _log)
+
     return _deploy_layout(lo, args)
 
 

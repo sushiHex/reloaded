@@ -97,7 +97,7 @@ class Agent:
     # Terminal 1.24: `wt --title` keeps it, UIA returns it, and the tab strip
     # draws nothing for it. See `tab_label` and `title_kind`.
     title_mark: str = ""
-    # Subcommands that run a background server rather than a session. Such a
+    # Subcommands that run in the background rather than as a session. Such a
     # process has this kind's image name and a directory of its own, and is
     # nobody's tab: discovery skips one whose subcommand is listed.
     services: tuple = ()
@@ -120,6 +120,10 @@ class Agent:
     # directory's latest found none (`nothing_to_resume`). Only for a kind
     # whose `resume_latest` fails there instead of starting one itself.
     fresh_fallback: bool = False
+    # Arguments that have this kind's binary update itself and exit, run once
+    # before a logon restore (readiness.update_agents). Empty for a kind that
+    # keeps itself current without asking, as Claude Code does.
+    update_args: tuple = ()
 
 
 def _codex_home() -> str:
@@ -261,7 +265,11 @@ CODEX = Agent(
     # unix:// ... --managed-daemon` and `codex.exe app-server daemon
     # pid-update-loop`. Counted as sessions, they were two Codex tabs no
     # capture could find (measured 2026-10-15).
-    services=("app-server",),
+    #
+    # `update` is the one a logon restore runs itself (`update_args`): still
+    # going when the tabs are planned, it would read as the session of a saved
+    # tab in its directory, and that tab would not be opened.
+    services=("app-server", "update"),
     # Attached to that daemon, a tab is not where its session runs (measured,
     # 0.162.1): its tool calls and MCP servers are the daemon's children, so
     # `restart --self` cannot find its tab; its process holds none of its
@@ -271,6 +279,13 @@ CODEX = Agent(
     # work. `--remote` is refused alongside it (tui startup_orchestration.rs).
     own_server_flag="--no-daemon",
     shared_server_options=("--remote",),
+    # At startup Codex stops at an "Update available" menu when a newer
+    # version is out, in every tab of a restore (0.178.0, 2026-12-22).
+    # `check_for_update_on_startup = false` in config.toml removes the menu;
+    # this keeps Codex current without it. The standalone installer it runs
+    # downloads nothing when current, and otherwise puts the release in a
+    # directory of its own and retargets a junction (install.ps1).
+    update_args=("update",),
 )
 
 AGENTS = {a.kind: a for a in (CLAUDE, CODEX)}
