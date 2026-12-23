@@ -173,18 +173,17 @@ def test_the_dry_run_does_not_warn_about_a_reloaded_tab(world, capsys):
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
-def test_a_loop_from_before_october_is_refused_whole(world, capsys, dry_run):
-    """Retired (#104): it reads its directory's marker, which every tab
-    there shares. Refused before anything quits, the batch's other tab too,
-    and the preview says the same."""
+def test_a_loop_of_another_version_is_refused_whole(world, capsys, dry_run):
+    """It may read a request differently. Refused before anything quits, the
+    batch's other tab too, and the preview says the same."""
     world["shells"][222] = Shell(2222, "pwsh.exe", 1.0,
-                                 "pwsh -Command $rlStart=Get-Date; while ($true) { claude }")
+                                 "pwsh -Command $rlV=99; while ($true) { claude }")
 
     rc = main_mod.cmd_restart(cli_args(repos=["by-hand", "by-reloaded"], dry_run=dry_run))
 
     out = capsys.readouterr().out
     assert rc == 1
-    assert "before 2026-10-01" in out and "reopen" in out
+    assert "another version" in out and "reopen" in out
     assert world["pids"] == {norm(CWD_H): 111, norm(CWD_R): 222}, "something was exited"
 
 
@@ -239,22 +238,3 @@ def test_a_hand_session_that_ended_before_its_turn_is_still_brought_back(world,
 
     assert main_mod.cmd_restart(cli_args(repos=["by-hand"])) == 0
     assert world["typed"] == [(1111, CWD_H)]
-
-
-@pytest.mark.parametrize("loop_line, grace", [
-    (V2, "LOOP_GRACE_SECONDS"),
-    ("pwsh -NoExit -Command $rlStart=Get-Date; $rlOwn='x' + $PID", "V1_GRACE_SECONDS")])
-def test_a_v1_loop_is_given_longer_to_take_its_request(world, monkeypatch,
-                                                       loop_line, grace):
-    """v1 reads a request and only then deletes it; a delete here landing
-    between the two would have this side bring back a session its loop
-    started as well."""
-    world["shells"][222] = Shell(2222, "pwsh.exe", 1.0, loop_line)
-    given = []
-    real = main_mod.relaunch_mod.taken_by_loop
-    monkeypatch.setattr(main_mod.relaunch_mod, "taken_by_loop",
-                        lambda m, say, g: given.append(g) or real(m, say, 0))
-
-    main_mod.cmd_restart(cli_args(repos=["by-reloaded"]))
-
-    assert given == [getattr(main_mod.relaunch_mod, grace)]

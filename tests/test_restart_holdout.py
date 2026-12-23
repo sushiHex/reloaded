@@ -13,13 +13,13 @@ import reloaded.__main__ as main_mod
 import reloaded.deploy as deploy_mod
 
 CWD = r"C:\repos\app"
-SHELL = main_mod.discover_mod.Shell(4242, "pwsh.exe", 1.0, "")
+SHELL = main_mod.discover_mod.Shell(4242, "pwsh.exe", 1.0, "pwsh -Command $rlV=2; claude")
 
 
-def _holdout(loop=main_mod.discover_mod.V2):
+def _holdout(shell=SHELL):
     return main_mod._Restarting(
-        hwnd=1, item=object(), cwd=CWD, pid=111, loop=loop,
-        agent="claude", command="", size_bytes=0, shell=SHELL)
+        hwnd=1, item=object(), cwd=CWD, pid=111,
+        agent="claude", command="", size_bytes=0, shell=shell)
 
 
 def test_a_holdout_is_told_what_is_really_left(capsys):
@@ -55,6 +55,6 @@ def test_a_hand_started_holdout_is_promised_nothing(capsys):
     """Armed, but nothing says a loop reads it, so there is no window to quote."""
     main_mod.shell_marker(SHELL.pid).write_text("restart", encoding="utf-8")
 
-    main_mod._report_never_exited(_holdout(main_mod.discover_mod.HAND))
+    main_mod._report_never_exited(_holdout(SHELL._replace(command="pwsh")))
 
     assert "armed" not in capsys.readouterr().out

@@ -13,7 +13,7 @@ import reloaded.agents as agents
 import reloaded.deploy as deploy_mod
 import reloaded.pwsh as pwsh
 from reloaded.deploy import launcher_command
-from reloaded.paths import shell_file_parts
+from reloaded.paths import shell_marker_parts
 
 CWD = r"C:\repos\beta"
 
@@ -84,7 +84,7 @@ def test_the_ended_prompt_applies_to_every_kind():
 def test_a_codex_tab_reads_its_shell_s_marker_too():
     """Keyed on the shell, not on the kind or the directory: a Claude and a
     Codex tab in one repo are two shells, two markers."""
-    head, _tail = shell_file_parts("marker")
+    head, _tail = shell_marker_parts()
 
     assert f"$rlOwn={pwsh.literal(head)} + $PID" in launcher_command(CWD, 0, 0, agent="codex")
     assert f"$rlOwn={pwsh.literal(head)} + $PID" in launcher_command(CWD, 0, 0, agent="claude")

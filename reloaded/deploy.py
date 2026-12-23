@@ -11,9 +11,9 @@ from . import agents as agents_mod
 from . import pwsh
 from . import tabs as tabs_mod
 from . import win32
-from .discover import TranscriptInfo
+from .discover import LOOP_VERSION, TranscriptInfo
 from .layout import Layout, Monitor, Tab, clamp_rect, session_key, window_id
-from .paths import (norm, parked_record, restore_marker, shell_file_parts,
+from .paths import (norm, parked_record, restore_marker, shell_marker_parts,
                     tab_title)
 from .transcript import SIZE_WARN_BYTES, human_size
 
@@ -32,14 +32,6 @@ GEOMETRY_SETTLE_SECONDS = 0.3
 # the run loop (restart_loop), and again by an agent's new-conversation
 # fallback, which starts a second process inside one pass.
 SESSION_STARTED_AT = "$rlStart=Get-Date"
-
-# The loop's generation, stamped first in its command line as `$rlV=<n>;`
-# (discover.loop_version). Raise it whenever what Python writes to a running
-# loop, or how the loop reads it, changes: tabs keep the loop they were
-# launched with until they are replaced, so Python has to know which one it
-# is talking to.
-LOOP_VERSION = 2
-
 
 # How recently the agent's program must have been installed, when its session
 # ends, for the tab to read the session as one that updated itself and quit.
@@ -106,10 +98,8 @@ def updated_test(binary: str) -> str:
     guesses: nothing in `$rlRan` is the tab's own invocation, and a command
     equal to `$rlAgent` is the exact resume a marker handed it. A command
     typed at the prompt is neither, even one that starts the agent, so it is
-    not replayed because the agent updated. (The loop before LOOP_VERSION 2
-    matched `binary` against the start of the command instead, which counted
-    a typed `claude ...` and missed a full-path invocation.) Case-sensitive,
-    so a typed command that only resembles the marker's is not it.
+    not replayed because the agent updated. Case-sensitive, so a typed command
+    that only resembles the marker's is not it.
 
     .NET reads the file's times: `Get-Item` cost 30-60 ms on every exit
     (measured, #104). `$rlBin.Source` is absolute, which .NET needs - it does
@@ -210,14 +200,6 @@ def ended_prompt(name: str, binary: str, cwd: str, kind: str) -> str:
 RESTART_MARKER_TTL_SECONDS = 120
 
 
-def _pid_named(suffix: str) -> str:
-    """This shell's own `suffix` file (paths.shell_file_parts), as PowerShell
-    that builds its name from `$PID` - so the loop reads the very file Python
-    writes."""
-    head, tail = shell_file_parts(suffix)
-    return f"{pwsh.literal(head)} + $PID + {pwsh.literal(tail)}"
-
-
 def restart_loop(invocation: str) -> str:
     """The run loop: run the session, then take this shell's restart request,
     if there is one, and run again - so `restart <repo>` and `restart --self`
@@ -251,9 +233,7 @@ def restart_loop(invocation: str) -> str:
 
     The request is the shell's own marker (paths.shell_marker, named by its
     `$PID`), and only that: no other tab reads it, so none can take a request
-    meant for this one. The loop before LOOP_VERSION 2 also read its
-    directory's marker, which is how a sibling tab took another session's
-    resume command.
+    meant for this one.
 
     Taken by renaming it (`[IO.File]::Move`) before reading it. Python decides
     the same race by deleting it (relaunch.taken_by_loop): a rename and a
@@ -337,7 +317,7 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
     fails on screen, where `--last` would open some other conversation and a
     fresh start an empty one.
 
-    It opens with `$rlV=<LOOP_VERSION>;`, first, where discover.loop_version
+    It opens with `$rlV=<LOOP_VERSION>;`, first, where discover.Shell.loop
     reads it off the shell's command line - not a substring anywhere, which a
     captured argument or a directory name could spell.
 
@@ -370,7 +350,8 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
 
     # A parked tab records itself again: the shell that parked it is gone, and
     # this one is it now.
-    parts.append(f"$rlOwn={_pid_named('marker')}; $rlNext=$null; "
+    head, tail = map(pwsh.literal, shell_marker_parts())
+    parts.append(f"$rlOwn={head} + $PID + {tail}; $rlNext=$null; "
                  f"$rlInv='{pwsh.escape(agent_command)}'; $rlRan=$null; $rlAgent=$null; "
                  "$rlParked=$false")
     if parked:

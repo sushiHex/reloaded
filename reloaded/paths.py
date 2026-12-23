@@ -163,36 +163,24 @@ def relaunch_attempts(cwd: str) -> list[pathlib.Path]:
                   key=lambda p: p.name.split(".")[1])
 
 
-def shell_file_parts(suffix: str) -> tuple[str, str]:
-    """A shell's own file under restart/, as the text either side of its pid.
+def shell_marker_parts() -> tuple[str, str]:
+    """A shell's marker, as the text either side of its pid.
 
-    The one spelling of these names: Python fills the pid in (shell_marker,
-    shell_stop), and the tab's loop puts its `$PID` there
-    (deploy.restart_loop), so both always name the same file."""
-    return str(restart_marker_dir() / "shell-"), f".{suffix}"
+    The one spelling of the name: Python fills the pid in (shell_marker), and
+    the tab's loop puts its `$PID` there (deploy.launcher_command), so both
+    always name the same file."""
+    return str(restart_marker_dir() / "shell-"), ".marker"
 
 
 def shell_marker(pid: int) -> pathlib.Path:
-    """The request addressed to one tab's shell, by its pid: `restart`, a
-    command to run, or (for a v2 loop) `stop` (deploy.restart_loop).
+    """The request addressed to one tab's shell, by its pid: `restart`, `stop`
+    or a command to run (deploy.restart_loop).
 
-    The only restart request there is. A directory's marker, which loops
-    before 2026-10-01 read alone and v1 loops after their own, was watched by
-    every tab in that directory, so in one holding a Claude and a Codex tab,
-    whichever exited first took the request - and with it the other
-    session's resume command. Nothing writes one any more. A shell's own
-    marker has one reader.
+    The only restart request there is, and it has one reader. One per
+    directory, as it once was, went to whichever tab there exited first - and
+    with it the other session's resume command.
     """
-    head, tail = shell_file_parts("marker")
-    return pathlib.Path(f"{head}{pid}{tail}")
-
-
-def shell_stop(pid: int) -> pathlib.Path:
-    """`down`'s word to one v1 tab's shell that its session is being ended
-    for good: the tab closes when the session goes, instead of waiting for an
-    Enter (deploy.ended_prompt). A v2 loop reads `stop` in its marker
-    instead (teardown._write_stop says which gets which)."""
-    head, tail = shell_file_parts("stop")
+    head, tail = shell_marker_parts()
     return pathlib.Path(f"{head}{pid}{tail}")
 
 

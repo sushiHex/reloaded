@@ -63,9 +63,8 @@ def test_an_unknown_kind_is_judged_as_claude():
 
 def _session(**kw):
     fields = dict(hwnd=1, item=object(), cwd=r"C:\repos\app", pid=111,
-                  loop=main_mod.discover_mod.V2, agent="codex",
-                  command="codex", size_bytes=0,
-                  shell=main_mod.discover_mod.Shell(10, "pwsh.exe", 1.0, ""))
+                  agent="codex", command="codex", size_bytes=0,
+                  shell=main_mod.discover_mod.Shell(10, "pwsh.exe", 1.0, "pwsh -Command $rlV=2; codex"))
     fields.update(kw)
     return main_mod._Restarting(**fields)
 
