@@ -548,10 +548,10 @@ def nothing_to_resume(kind, cwd: str) -> str:
     every pass, since a restart can come before the first conversation exists
     or after.
 
-    Not bounded by the startup grace. In a directory not yet trusted, Claude
-    asks first and looks for a conversation only once answered - measured,
-    exit 1 at 35s - which is how a brand-new repo first opens. A session that
-    was worked in has a conversation to show for it.
+    Not bounded by how long the session ran. In a directory not yet trusted,
+    Claude asks first and looks for a conversation only once answered -
+    measured, exit 1 at 35s - which is how a brand-new repo first opens. A
+    session that was worked in has a conversation to show for it.
     """
     folder = conversations_dir(kind, cwd)
     if not folder:

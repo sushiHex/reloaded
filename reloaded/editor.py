@@ -174,7 +174,7 @@ def _recapture(s: _Session, args: list[str]) -> None:
         print(tabs_mod.install_hint())
         return
     if not fresh.windows:
-        print("no Claude tabs found — keeping the current layout")
+        print("no agent sessions found — keeping the current layout")
         return
     s.lo = fresh
     s.dirty = True

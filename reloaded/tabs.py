@@ -20,7 +20,7 @@ from .discover import strip_glyph
 MENU_SETTLE_SECONDS = 1.2
 
 # list_tab_items runs on a 5-minute scheduler forever via the reconcile task
-# (through capture.py's tab_titles) and is also on down/restart's interactive
+# (capture.capture_live) and is also on down/restart's interactive
 # path - either way, one wedged window must be skipped, not hang the caller
 # for however long the underlying COM call takes to give up (which can be
 # minutes, or effectively indefinite for a truly unresponsive process).

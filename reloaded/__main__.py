@@ -700,9 +700,8 @@ def cmd_up(args) -> int:
         if not ready:
             _log("proceeding anyway — windows will be clamped onto available monitors")
 
-        # One-shot, not part of the retry loop above (an old WT will not
-        # become new by waiting) — only worth the ~3s PowerShell round trip
-        # for the unattended path, where nobody is watching it happen live.
+        # Only for the unattended path, where nobody is watching a window
+        # land in the wrong place.
         wt_ok, wt_detail = readiness_mod.check_wt_version()
         if not wt_ok:
             _log(f"[warn] {wt_detail} — window placement may not work correctly")
@@ -1161,8 +1160,8 @@ def _report_never_exited(s: _Restarting) -> bool:
         print(f"        its restart is still armed: it will restart if it "
               f"exits in the next {left:.0f}s")
     else:
-        print("        its restart is no longer armed — quitting it now "
-              "closes the tab, as an ordinary quit does")
+        print("        its restart is no longer armed — if it quits now, its "
+              "tab waits for Enter")
     return False
 
 
@@ -1570,11 +1569,9 @@ def _print_status(s: _Status) -> None:
     for cwd in sorted(live):
         print(f"    {cwd}")
 
-    # Here rather than in `capture`: this needs a process sweep of its own, and
-    # the reconcile runs capture every five minutes forever. `status` is the
-    # command someone runs to find out what is going on, which is also the
-    # moment this is worth knowing - the loss it describes happens at the next
-    # restore, not now.
+    # Here rather than in `capture`, which the reconcile runs every five
+    # minutes forever: `status` is what someone runs to find out what is going
+    # on.
     for cwd, kinds in sorted(s.census.crowded().items()):
         print(f"\n[note] {len(kinds)} agent sessions share {cwd} "
               f"({', '.join(kinds)}).")
@@ -1762,7 +1759,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     unpark = sub.add_parser(
         "unpark",
-        help="forget that a repo's tab is parked (type `park` at an ended tab's "
+        help="forget that a repo's tab is parked (press P at an ended tab's "
              "prompt to park it), without starting it")
     unpark.add_argument("repo", help="repo name under --repos-root, or an absolute path")
 

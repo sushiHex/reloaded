@@ -22,9 +22,9 @@ def resolve_tab(
 ) -> tuple[str, bool] | None:
     """Resolve a tab title to a repo cwd.
 
-    Returns (cwd, low_confidence), or None when the tab is not a live Claude
-    session. Requiring a live session is what enforces "Claude tabs only" —
-    plain shells and dashboards resolve to nothing and are dropped. A title's
+    Returns (cwd, low_confidence), or None when the tab is not a live agent
+    session. Requiring one is what leaves everything else out: plain shells
+    and dashboards resolve to nothing and are dropped. A title's
     kind mark (agents.title_kind) is not part of the name it resolves by - but
     a recorded title is tried as it stands first, since a custom title could
     end in the same character, and one that is nothing but a mark names

@@ -16,9 +16,9 @@ from . import pwsh, win32
 from .layout import Layout
 from .paths import update_log
 
-# --pos=x,y and -w -1 verified present at this version; older releases are
-# unverified, not necessarily broken — this is a "probably fine below this"
-# warning, not a hard requirement enforced anywhere.
+# --pos=x,y verified present at this version; older releases are unverified,
+# not necessarily broken — this is a "probably fine below this" warning, not a
+# hard requirement enforced anywhere.
 MIN_WT_VERSION = (1, 24, 0, 0)
 
 
@@ -297,8 +297,8 @@ def check_wt_version() -> tuple[bool, str]:
     """One-shot version check — not part of wait_for_ready's retry loop,
     since an old Windows Terminal will not become new by waiting.
 
-    The window-restore mechanism (`--pos=x,y`, `-w -1`) was verified only
-    against 1.24.11911.0. On an older release these flags may be
+    The window-restore mechanism (`--pos=x,y`) was verified only against
+    1.24.11911.0. On an older release it, or a window named with `-w`, may be
     unrecognized, and the failure mode is untested: wt could error and open
     nothing, or silently route tabs into an existing window instead of a new
     one. This is a warning, not a block — refusing to run without a

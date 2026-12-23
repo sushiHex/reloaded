@@ -95,8 +95,8 @@ reads; it captures, launches and writes nothing.
 | `would_launch` | How many tabs `up` would launch: those in state `launch`. |
 
 Live paths are normalized (lowercase); saved paths are as the layout records
-them. Without a layout, only `schema`, `layout`, `live` and `shared` are present
-and `layout.exists` is `false`.
+them. Without a layout, only `schema`, `layout`, `live`, `shared`,
+`shared_server` and `parked` are present, and `layout.exists` is `false`.
 
 The exit code is the text command's: `1` when no layout is saved, otherwise `0`,
 including when readiness, the Terminal version, or drift would print a warning.
