@@ -15,9 +15,9 @@ A tab does not close itself when its session ends: one this package launched
 waits for an Enter to start it again (deploy.ended_prompt), and one started by
 hand sits at its shell's prompt. So close_dead_tabs invokes the Close button of
 each tab whose session it saw exit, which is what keeps a window with one
-holdout from stranding the tabs that did exit. Tabs launched before that
-change still close themselves once their session has run 10s, so a window may
-be gone before the close below runs; see is_wt_window.
+holdout from stranding the tabs that did exit. A tab's loop is told to close it
+itself (_write_stop), so a window may be gone before the close below runs; see
+is_wt_window.
 
 Both the tab and the window close are governed by close_emptied, which
 `restart` turns off: it is about to put a session back into the very tab and
@@ -31,7 +31,7 @@ from typing import NamedTuple
 
 from . import agents, discover, tabs, win32
 from .capture import resolve_tab
-from .paths import norm, shell_marker, shell_stop, write_atomic
+from .paths import norm, shell_marker, write_atomic
 
 EXIT_TIMEOUT_SECONDS = 20.0
 EXIT_POLL_SECONDS = 0.5
@@ -355,19 +355,21 @@ def execute_down(
     # turn comes - targets wait up to EXIT_TIMEOUT_SECONDS each, and one
     # written at the start would be stale by the eighth. Removed at the end: a
     # holdout that quits later is the user's, and gets the prompt.
-    stops = [] if close_emptied else None
+    stops = []
     try:
         for plan in plans:
             gone = []
             for t in plan.targets:
-                ended = _exit_one(plan.hwnd, t, log, before_exit, stops)
+                if close_emptied:
+                    stops.append(_write_stop(t.pid))
+                ended = _exit_one(plan.hwnd, t, log, before_exit)
                 (exited if ended else timed_out).append((t.title, t.cwd))
                 if ended:
                     gone.append(t)
             emptied = _close_if_emptied(plan, gone, close_emptied, log)
             (closed if emptied else left_open).append(plan.hwnd)
     finally:
-        for stop in stops or ():
+        for stop in filter(None, stops):
             _remove_stop(stop)
     return {
         "exited": exited,
@@ -377,67 +379,41 @@ def execute_down(
     }
 
 
-def _write_stop(pid: int, stops: list) -> None:
-    """`down`'s stop for the shell of session `pid`, in the form the loop it
-    runs reads (discover.loop_version), kept in `stops` for removal.
+def _write_stop(pid: int):
+    """Tell the loop in session `pid`'s tab to close it when the session goes
+    (deploy.restart_loop): `stop` in its shell's own marker, over any restart
+    left armed there. The marker written, or None.
 
-    - V2: the word `stop` in the shell's own marker (paths.shell_marker),
-      over any restart left armed there.
-    - V1: the `.stop` file (paths.shell_stop), which it reads before its
-      markers.
-    - HAND: the `.stop` file, and any request left in its marker is
-      withdrawn. A shell an earlier restart upgraded runs a loop its command
-      line does not show, of any generation since 2026-10-01, and those
-      before 2026-10-28 do not read `.stop` first, or at all: `stop` in their
-      marker would be run as a command. A v2 loop there is not stopped, and
-      its tab waits at its prompt for teardown to close it, as every tab did
-      before the stop existed - but a restart a timed-out `restart` left
-      armed would start it again under the teardown, which then closes the
-      tab with that session in it. Withdrawn, no loop there takes one.
-    - RETIRED: nothing; those loops read neither.
-
-    One for a shell running no reloaded loop is read by nothing."""
+    A hand-started shell gets one too: an earlier restart may have left the
+    loop in it without its command line showing it, and in one that runs none
+    nothing reads it. Not a loop of another version, which may take it for
+    something else - a command to run, say."""
     try:
         shell = discover.shell_of(pid)
-        if shell is None:
-            return
-        loop = discover.version_of(shell.command)
-        if loop == discover.V2:
-            stop = shell_marker(shell.pid)
-            write_atomic(stop, b"stop")
-        elif loop in (discover.V1, discover.HAND):
-            stop = shell_stop(shell.pid)
-            stop.write_text("stop", encoding="utf-8")
-            if loop == discover.HAND:
-                try:
-                    shell_marker(shell.pid).unlink(missing_ok=True)
-                except OSError:
-                    pass
-        else:
-            return
+        if shell is None or shell.loop == discover.RETIRED:
+            return None
+        marker = shell_marker(shell.pid)
+        write_atomic(marker, b"stop")
+        return marker
     except Exception:
-        return
-    stops.append(stop)
+        return None
 
 
 def _remove_stop(stop) -> None:
     """Remove a stop `_write_stop` left, at the end of the teardown: a
-    holdout that quits later is the user's. A marker only while it still
-    says `stop` - one rewritten since is someone's restart."""
+    holdout that quits later is the user's. Only while it still says `stop` -
+    one rewritten since is someone's restart."""
     try:
-        if stop.suffix == ".marker" and stop.read_text(encoding="utf-8").strip() != "stop":
-            return
-        stop.unlink(missing_ok=True)
+        if stop.read_text(encoding="utf-8").strip() == "stop":
+            stop.unlink()
     except OSError:
         pass
 
 
-def _exit_one(hwnd: int, t: Target, log, before_exit, stops) -> bool:
+def _exit_one(hwnd: int, t: Target, log, before_exit) -> bool:
     """Ask one target's session to quit and wait for it to end: whether it
     did. Nothing is escalated, ever - a target that outlasts the wait is
     reported, not killed."""
-    if stops is not None:
-        _write_stop(t.pid, stops)
     arm = None if before_exit is None else (lambda: before_exit(t.cwd))
     label = t.agent.quit_label
     sent = _send_exit(hwnd, t, before_send=arm)
@@ -515,7 +491,7 @@ def _close_if_emptied(plan: WindowPlan, gone: list[Target], close_emptied: bool,
     if not close_emptied:
         return False
 
-    # A tab this package launched closes itself once its session ends. One
+    # A tab running the loop closes itself, told to by _write_stop. One
     # started by hand does not - its shell is a plain interactive prompt - so
     # `down` used to leave a dead tab where a session had been. Closed through
     # the tab's own button rather than by typing at it, so it cannot reach a
@@ -547,9 +523,9 @@ def _close_if_emptied(plan: WindowPlan, gone: list[Target], close_emptied: bool,
         log(f"    closed window 0x{plan.hwnd:X}")
         return True
     if not win32.is_wt_window(plan.hwnd):
-        # Its tabs closed - by close_dead_tabs, or by themselves in a tab
-        # launched before deploy.ended_prompt - and the last one took the
-        # window with it, so there was nothing left for WM_CLOSE to reach.
+        # Its tabs closed - by close_dead_tabs, or by themselves at the stop -
+        # and the last one took the window with it, so there was nothing left
+        # for WM_CLOSE to reach.
         # Racing us to the same outcome is success, not a failure to report.
         log(f"    window 0x{plan.hwnd:X} closed itself")
         return True

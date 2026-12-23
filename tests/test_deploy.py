@@ -19,7 +19,7 @@ from reloaded.deploy import (
 from conftest import MONITORS, make_layout as _layout, make_window as _window
 
 from reloaded.layout import LAYOUT_VERSION, Layout, Monitor, Tab, Window
-from reloaded.paths import norm, shell_file_parts, shell_marker
+from reloaded.paths import norm, shell_marker, shell_marker_parts
 from reloaded.pwsh import literal
 
 CHILD_SESSION_CLEAR = "$env:CLAUDE_CODE_CHILD_SESSION=$null"
@@ -31,14 +31,14 @@ def test_the_loop_names_its_shell_s_marker_as_paths_does():
     its name from its `$PID`. Spelled twice, a rename on one side would leave
     every request unread, and nothing would fail."""
     loop = launcher_command(r"C:\repos\app", 0, 0)
-    head, tail = shell_file_parts("marker")
+    head, tail = shell_marker_parts()
 
     assert f"$rlOwn={literal(head)} + $PID + {literal(tail)};" in loop
     assert head + "1234" + tail == str(shell_marker(1234))
 
 
 def test_the_loop_stamps_its_version_first():
-    """Where discover.loop_version reads it: first, so nothing a captured
+    """Where discover.Shell.loop reads it: first, so nothing a captured
     command or a directory name spells can pass for it."""
     assert launcher_command(r"C:\repos\app", 4, 0).startswith(f"$rlV={LOOP_VERSION}; ")
     assert launcher_command(r"C:\repos\app", 0, 0, parked=True).startswith(

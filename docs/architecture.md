@@ -25,7 +25,7 @@ draws nothing for it, so both of a directory's tabs still read as its name, but
 UIA returns it, and that is the only thing that tells the two apart: nothing in
 a tab's UIA properties, its hidden console window or Terminal's own state links
 an unselected tab to its shell (#77, measured on Terminal 1.24). A title without
-a mark - a tab opened before marks existed, or by hand - could hold either kind.
+a mark - a tab opened by hand - could hold either kind.
 
 Capture saves one tab per live session, not per directory, so a repository
 running Claude Code in one tab and Codex in another keeps both. Their tabs carry
@@ -80,11 +80,9 @@ ends exactly that process.
 Both write the request into the marker of the session's shell, named by the
 shell's pid, so a second loop in the same directory cannot take it - whatever
 the tab runs. A loop reads that marker, and a hand-started shell is brought
-back by the caller itself when nothing took it. No caller writes a
-directory's marker any more. A tab whose loop dates from before 2026-10-01,
-when shells had no markers of their own, read only its directory's, which a
-sibling there takes first; it is refused before anything quits, with the
-advice to reopen it (#104, see Restart markers).
+back by the caller itself when nothing took it. A tab whose loop is of
+another version than this Reloaded writes is refused before anything quits,
+with the advice to reopen it (see Restart markers).
 
 ## Capture and placement
 
@@ -174,8 +172,7 @@ overwriting any restart left armed there, and removes it when the teardown
 ends unless something else has been written since. The loop takes it like any
 request and closes the tab, as tabs used to, so neither an Enter nor a marker
 left by a timed-out `restart` can start a session again under the teardown
-closing it. A v1 loop (below) reads a separate stop file instead
-(`paths.shell_stop`), and gets that.
+closing it.
 
 A Claude command Reloaded launches always resumes something
 (`agents.resuming`): a bare `--resume`, which opens a picker, becomes
@@ -222,18 +219,18 @@ session has already ended on its own. On agent exit, its shell consumes the
 marker and starts the command again in the same tab. The marker is
 `shell-<the shell's pid>.marker`, and holds one request: `restart` (the
 tab's own command, the one it was launched with - so a tab a `/relaunch`
-moved to an exact resume returns to what its launch command resumes, as
-before this change), `stop` (close the tab), or a command to run in its
+moved to an exact resume returns to what its launch command resumes), `stop`
+(close the tab), or a command to run in its
 place, such as `/relaunch`'s exact resume. Markers expire after 120 seconds
 and are consumed once. A request is armed only as its target's turn comes;
 one whose session ended before its turn gets none, and is then brought back
 into its shell if that is a hand-started one, rather than read as taken.
 
-Every launcher starts `$rlV=2;`, the version of the protocol its loop speaks,
-and `discover.loop_version` reads it off the shell's command line, along with
-the generations before the stamp:
+Every launcher starts `$rlV=<n>;`, the version of the protocol its loop speaks
+(`discover.LOOP_VERSION`), and `discover.Shell.loop` reads it off the shell's
+command line:
 
-- **v2** (this one) reads only its shell's marker. It claims a request by
+- **current** reads only its shell's marker. It claims a request by
   renaming it to `.taken` before reading it, so a caller's delete and the
   loop's claim cannot both win: either the loop runs the request or the caller
   brings the session back itself, never both. A marker it cannot claim, an
@@ -246,31 +243,15 @@ the generations before the stamp:
   ends the tab with its code, `$LASTEXITCODE`, `Set-Location` and `$env:`
   still carry over. Variables and functions a typed command defines no longer
   outlive it.
-- **v1** (2026-10-01 to this change; `$rlOwn=` without the stamp) reads its
-  shell's stop file, then its shell's marker, then its directory's. Tabs
-  running it stay open across the upgrade, so Python still serves it: requests
-  go to its shell's marker, which it reads first, and `down` writes it the stop
-  file. Its claim is a read then a delete, so a caller's delete can win between
-  the two. The caller gives a v1 loop ten seconds rather than two to take a
-  request, which only a v1 tab left at its prompt pays, and checks for an
-  agent under the shell before writing anything into it; a loop stalled past
-  both between its read and its delete can still start the session while the
-  caller writes the launcher into it. Support for it can go once no tab launched before this
-  change can still be open - nothing on the machine records that, so it is
-  left to a later change rather than a date.
-- **retired** (before 2026-10-01; `$rlStart` without `$rlOwn=`) read only its
-  directory's marker, which every tab there shares, and could replay its
-  launch command where a request named a conversation. `restart <repo>`,
-  `/relaunch` and their dry runs refuse it before anything quits and say to
-  reopen the tab. A full `restart` replaces its tab anyway.
+- **retired**: a loop of any other version. Tabs keep the loop they were
+  launched with, so after a change to the protocol some still run another. It
+  may read a request differently, so `restart <repo>`, `/relaunch` and their
+  dry runs refuse it before anything quits and say to reopen the tab, and
+  `down` writes it no stop. A full `restart` replaces its tab anyway.
 - **hand**: anything else, including a shell whose command line cannot be
   read. A loop typed into such a shell by an earlier restart reads its marker
-  like any v2 loop, which its command line does not show, so requests go there
-  too. `down` cannot tell such a loop from a plain prompt, so it writes the
-  stop file and withdraws any request left in the marker: the loop is not
-  stopped, and waits at its prompt for the teardown to close the tab, but a
-  restart a timed-out `restart` left there cannot start the session again
-  under it.
+  like any other, which its command line does not show, so requests go there
+  too, `down`'s stop included. In a plain prompt nothing reads them.
 
 A named restart counts a session as back once a new pid has stayed at its
 directory for five seconds, and reports that pid. The first new pid can be a

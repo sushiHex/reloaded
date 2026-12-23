@@ -17,7 +17,6 @@ import types
 
 import pytest
 
-import frozen_v1_loop
 from fakes import FakeProcesses
 import reloaded.agents as agents_mod
 import reloaded.discover as discover_mod
@@ -34,14 +33,8 @@ def LOOP():
     return ["pwsh", "-NoExit", "-Command", launcher_command(CWD, 0, 0)]
 
 
-def V1_LOOP():
-    return ["pwsh", "-NoExit", "-Command", frozen_v1_loop.launcher_command(CWD, 0, 0)]
-
-
-# A loop from before shells had markers of their own, reading its
-# directory's: retired (#104).
-OLD_LOOP = ["pwsh", "-NoExit", "-Command",
-            "$rlNext=$null; while ($true) { $rlStart=Get-Date; claude }"]
+OTHER_LOOP = ["pwsh", "-NoExit", "-Command",
+              "$rlV=99; while ($true) { $rlStart=Get-Date; claude }"]
 HAND_SHELL = [r"C:\Program Files\PowerShell\7\pwsh.exe"]
 
 
@@ -73,7 +66,7 @@ def desk(monkeypatch, tmp_path, fake_processes):
     spawned = []
     monkeypatch.setattr(
         relaunch_mod, "_spawn_helper",
-        lambda s, sh, kind, command, m, cwd, loop: spawned.append(command))
+        lambda s, sh, kind, command, m, cwd: spawned.append(command))
     waited = []
     monkeypatch.setattr(relaunch_mod, "_wait_until_gone",
                         lambda pid, created, seconds: waited.append(pid) or True)
@@ -105,12 +98,12 @@ def test_it_arms_the_marker_and_hands_off_without_ending_anything(desk):
     assert not desk.session.ended
 
 
-@pytest.mark.parametrize("cmdline", [LOOP, V1_LOOP, HAND_SHELL])
+@pytest.mark.parametrize("cmdline", [LOOP, HAND_SHELL])
 def test_every_tab_is_addressed_by_its_shell(desk, cmdline):
     """The directory's marker is shared by every tab in it: in one holding a
     Claude and a Codex tab, the other exiting first took this session's
-    resume command. A v1 loop reads its own first, a v2 loop nothing else,
-    and for a plain shell only the helper looks."""
+    resume command. A loop reads its own and nothing else, and for a plain
+    shell only the helper looks."""
     desk.shell.argv = cmdline() if callable(cmdline) else cmdline
 
     assert _run(desk) == 0
@@ -118,23 +111,22 @@ def test_every_tab_is_addressed_by_its_shell(desk, cmdline):
     assert desk.marker.exists()
 
 
-def test_a_loop_from_before_october_is_refused(desk):
-    """Retired (#104): it reads its directory's marker, which a sibling there
-    can take, and may replay its launch command instead of this
-    conversation. Nothing is ended, armed or started."""
-    desk.shell.argv = OLD_LOOP
+def test_a_loop_of_another_version_is_refused(desk):
+    """It may read a request differently. Nothing is ended, armed or
+    started."""
+    desk.shell.argv = OTHER_LOOP
     said = []
 
     assert relaunch_mod.relaunch(desk.session.pid, CWD, "claude",
                                  say=said.append) == 1
-    assert any("before 2026-10-01" in s for s in said)
+    assert any("another version" in s for s in said)
     assert any("reloaded open app" in s for s in said)
     assert not desk.spawned and not desk.marker.exists()
     assert not desk.session.ended
 
 
 def test_the_dry_run_refuses_a_retired_loop_too(desk):
-    desk.shell.argv = OLD_LOOP
+    desk.shell.argv = OTHER_LOOP
 
     assert _run(desk, dry_run=True) == 1
 
@@ -162,7 +154,7 @@ def test_a_shell_whose_pid_was_handed_out_again_is_not_read(desk):
 
 
 def test_a_shell_that_cannot_be_read_is_a_hand_started_one(desk):
-    """As discover.loop_version reads it: the helper waits for a loop to take
+    """As discover.Shell.loop reads it: the helper waits for a loop to take
     the request, and brings it back itself only when none does."""
     def unreadable():
         raise PermissionError
@@ -315,7 +307,7 @@ def _spawn(tmp_path):
     machine = FakeProcesses()
     relaunch_mod._spawn_helper(machine.add(20, created=100.0),
                                machine.add(10, "pwsh.exe", created=100.0),
-                               "claude", "claude", tmp_path / "m", CWD, "v2")
+                               "claude", "claude", tmp_path / "m", CWD)
 
 
 def test_the_helper_is_started_through_an_intermediate(popen, tmp_path):
@@ -583,9 +575,9 @@ def helper(monkeypatch, tmp_path, fake_clock, fake_processes):
     quits on its quit keys, the way a real one does."""
     state = {"session_alive": True, "shell_alive": True, "typed": [],
              "keys": [], "ended": [], "clock": fake_clock, "loop_takes_marker": False,
-             "quits_on_keys": True, "dies_when_ended": True, "loop": "hand"}
+             "quits_on_keys": True, "dies_when_ended": True}
     marker = tmp_path / "m.marker"
-    marker.write_text("restart", encoding="utf-8")
+    marker.write_text("claude --resume id", encoding="utf-8")
 
     def _alive(pid, created):
         return state["session_alive"] if pid == 20 else state["shell_alive"]
@@ -606,6 +598,7 @@ def helper(monkeypatch, tmp_path, fake_clock, fake_processes):
         state["ended"].append(proc.pid)
         if marker.exists():
             state["marker_when_ended"] = marker.read_text(encoding="utf-8")
+            state["marker_written"] = marker.stat().st_mtime
         if state["dies_when_ended"]:
             state["session_alive"] = False
 
@@ -626,7 +619,7 @@ def helper(monkeypatch, tmp_path, fake_clock, fake_processes):
 
 def _bring_back(helper):
     relaunch_mod.bring_back(20, 1.0, 10, 1.0, "claude", "claude --resume id",
-                            str(helper["marker"]), CWD, helper["loop"])
+                            str(helper["marker"]), CWD)
 
 
 def _line():
@@ -747,10 +740,16 @@ def test_a_helper_that_never_gets_outside_calls_it_off(helper, monkeypatch):
     assert not helper["marker"].exists(), "left to fire on a later quit"
 
 
-def test_a_restart_called_off_leaves_the_session_alone(helper):
-    """`relaunch` removes the marker when it gives up on a slow helper. One
-    that starts anyway must not quit a session nothing will bring back."""
-    helper["marker"].unlink()
+@pytest.mark.parametrize("call_off", [
+    # `relaunch` removes the marker when it gives up on a slow helper.
+    lambda marker: marker.unlink(),
+    # `down` writes its stop over it, and may leave the session running.
+    lambda marker: marker.write_text("stop", encoding="utf-8"),
+], ids=["removed", "stopped"])
+def test_a_restart_called_off_leaves_the_session_alone(helper, call_off):
+    """One that starts anyway must not quit a session nothing will bring
+    back."""
+    call_off(helper["marker"])
 
     _bring_back(helper)
 
@@ -764,12 +763,13 @@ def test_a_session_that_does_not_quit_is_ended(helper):
     pid, on a marker written fresh so that however long the wait was, the
     loop still takes it."""
     helper["quits_on_keys"] = False
-    helper["marker"].write_text("stale", encoding="utf-8")
+    os.utime(helper["marker"], (1, 1))
 
     _bring_back(helper)
 
     assert helper["ended"] == [20]
     assert helper["marker_when_ended"] == "claude --resume id"
+    assert helper["marker_written"] > 1
     assert helper["typed"] == [(10, _line())]
 
 
@@ -824,19 +824,10 @@ def test_a_marker_taken_at_the_last_moment_is_the_loops(helper, monkeypatch):
     """The unlink decides, not the check before it. A loop that takes the
     marker in between has relaunched the agent, and a command written now
     would land in that agent's prompt."""
-    class _TakenLate:
-        def __init__(self, _path):
-            pass
+    def _taken(self, missing_ok=False):
+        raise FileNotFoundError
 
-        def exists(self):
-            return True
-
-        def unlink(self, missing_ok=False):
-            if not missing_ok:
-                raise FileNotFoundError
-
-    monkeypatch.setattr(relaunch_mod, "pathlib",
-                        types.SimpleNamespace(Path=_TakenLate))
+    monkeypatch.setattr(relaunch_mod.pathlib.Path, "unlink", _taken)
 
     _bring_back(helper)
 
@@ -846,18 +837,10 @@ def test_a_marker_taken_at_the_last_moment_is_the_loops(helper, monkeypatch):
 def test_a_marker_that_will_not_delete_still_brings_it_back(helper, monkeypatch):
     """Still there means nothing took it, and the session is already gone.
     A locked marker expires on its own; an empty tab would not."""
-    class _Locked:
-        def __init__(self, _path):
-            pass
+    def _locked(self, missing_ok=False):
+        raise PermissionError("in use")
 
-        def exists(self):
-            return True
-
-        def unlink(self, missing_ok=False):
-            raise PermissionError("in use")
-
-    monkeypatch.setattr(relaunch_mod, "pathlib",
-                        types.SimpleNamespace(Path=_Locked))
+    monkeypatch.setattr(relaunch_mod.pathlib.Path, "unlink", _locked)
 
     _bring_back(helper)
 
@@ -890,27 +873,9 @@ def test_nothing_is_written_to_a_shell_that_is_gone(helper):
     assert helper["typed"] == []
 
 
-@pytest.mark.parametrize("loop, grace", [("v1", "V1_GRACE_SECONDS"),
-                                         ("v2", "LOOP_GRACE_SECONDS"),
-                                         ("hand", "LOOP_GRACE_SECONDS")])
-def test_a_v1_loop_is_given_longer_to_take_the_marker(helper, monkeypatch, loop, grace):
-    """It reads the marker and only then deletes it; the helper's delete
-    landing between the two would bring back a session its loop started."""
-    given = []
-    real = relaunch_mod.taken_by_loop
-    monkeypatch.setattr(relaunch_mod, "taken_by_loop",
-                        lambda marker, say, g: given.append(g) or real(marker, say, g))
-    helper["loop"] = loop
-
-    _bring_back(helper)
-
-    assert given == [getattr(relaunch_mod, grace)]
-
-
 def test_nothing_is_written_to_a_shell_its_loop_relaunched_in(helper, monkeypatch):
-    """A v1 loop reads the marker and only then deletes it, and can be between
-    the two when the helper's delete wins. The agent it started is under the
-    shell by then; the line would land in that session's prompt."""
+    """A marker that would not delete is still there to be taken, and the user
+    can start an agent at that prompt. The line would land in its session."""
     monkeypatch.setattr(relaunch_mod.win32_mod, "process_table", lambda: {
         **_outside(), 21: relaunch_mod.win32_mod.Proc(10, "claude.exe", 5.0)})
 

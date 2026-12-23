@@ -686,8 +686,8 @@ def tab_label(kind, cwd: str) -> str:
 
 def title_kind(title: str) -> tuple[str, str | None]:
     """A tab title without its mark, and the kind the mark names - None for
-    a title with none, which is a tab opened before marks existed, or by
-    hand, and could hold either kind."""
+    a title with none, which is a tab opened by hand, and could hold either
+    kind."""
     for agent in AGENTS.values():
         if agent.title_mark and title.endswith(agent.title_mark):
             return title[:-len(agent.title_mark)], agent.kind

@@ -9,7 +9,6 @@ import itertools
 import json
 import os
 import pathlib
-import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
@@ -92,26 +91,18 @@ def strip_glyph(title: str) -> str:
     return s[i:].strip()
 
 
-# What a session's tab runs, read off its shell's command line
-# (loop_version). Every request Python writes to a tab branches on this.
+# What a session's tab runs (Shell.loop). Every request Python writes to a tab
+# branches on this.
 HAND = "hand"          # a plain shell, or one that cannot be read
-V1 = "v1"              # the loop from 2026-10-01 until the version stamp
-V2 = "v2"              # deploy.LOOP_VERSION 2
-RETIRED = "retired"    # older than 2026-10-01, or a version this code predates
+CURRENT = "current"    # the loop this code writes: LOOP_VERSION
+RETIRED = "retired"    # a loop of another version, which it does not drive
 
-# `$rlV=<n>;` opening the launcher, as deploy.launcher_command writes it: the
-# first thing after `-Command`, so a captured argument or a directory name
-# spelling it elsewhere in the line is not read as a stamp.
-_COMMAND = re.compile(r"(?:^|\s)-Command\s+")
-_STAMP = re.compile(r"\$rlV=(\d+);")
-
-# The marks today's probes knew a loop by, for the tabs launched before the
-# stamp. Variables of the launcher's own, not the word "reloaded": the banner
-# prints that for every repo, and a repo named `reloaded` puts it in a
-# hand-opened shell's title. `$rlOwn=` arrived on 2026-10-01 (f28e60c) with
-# the shell's own marker, which is how every loop since is addressed.
-_LAUNCHER_MARK = "$rlStart"
-_OWN_MARKER = "$rlOwn="
+# The loop's generation, stamped first in its command line as `$rlV=<n>;`
+# (deploy.launcher_command). Raise it whenever what Python writes to a running
+# loop, or how the loop reads it, changes: tabs keep the loop they were
+# launched with until they are replaced, so Python has to know which one it
+# is talking to.
+LOOP_VERSION = 2
 
 _psutil = None
 
@@ -252,45 +243,6 @@ def server_above(depth: int = 12) -> str | None:
     return None
 
 
-def loop_version(pid: int) -> str:
-    """Which loop the tab of the session at `pid` runs: HAND, V1, V2 or
-    RETIRED, from its shell's command line, read once.
-
-    Tabs keep the loop they were launched with until they are replaced, so
-    Python talks to several generations at once and has to know which. A
-    restart request goes to the shell's own marker for every one of them; a
-    stop goes into that marker for V2 and into the `.stop` file for V1
-    (teardown); a RETIRED loop reads neither, and is refused.
-
-    Anything unreadable counts as HAND, the recoverable guess: a request left
-    for a loop that is not there is followed by bringing the session back
-    into the shell (relaunch.bring_back_into_shell), while typing into a
-    shell whose loop already relaunched would land in the new session.
-
-    A hand-started shell that an earlier restart upgraded to the loop
-    (deploy.relaunch_script) runs one its command line does not show, and
-    reads as HAND. Its loop reads its shell's own marker like any other, so a
-    restart request still reaches it; only `down`'s stop has to be one every
-    generation reads safely (teardown._write_stop).
-    """
-    shell = shell_of(pid)
-    return version_of(shell.command if shell else "")
-
-
-def version_of(command: str) -> str:
-    """loop_version's reading, for a caller that already holds the line."""
-    # The first `-Command` only: what follows it is the launcher, and a v1
-    # launcher for a directory whose name spells `-Command $rlV=2;` carries
-    # that text further on.
-    first = _COMMAND.search(command)
-    stamp = _STAMP.match(command, first.end()) if first else None
-    if stamp:
-        return V2 if stamp.group(1) == "2" else RETIRED
-    if _LAUNCHER_MARK not in command:
-        return HAND
-    return V1 if _OWN_MARKER in command else RETIRED
-
-
 class Shell(NamedTuple):
     """The process a session runs under - its tab's shell - as one process
     table and one psutil read saw it. `command` is "" when unreadable."""
@@ -298,6 +250,29 @@ class Shell(NamedTuple):
     name: str
     created: float
     command: str
+
+    @property
+    def loop(self) -> str:
+        """Which loop it runs: HAND, CURRENT or RETIRED, by the stamp that
+        opens what follows the first `-Command` - so a captured argument or a
+        directory name spelling one further on is not read as it. A stamp
+        other than this code's is a loop that may read a request differently,
+        and is refused.
+
+        Unreadable counts as HAND, the recoverable guess: a request left for
+        a loop that is not there is followed by bringing the session back into
+        the shell (relaunch.bring_back_into_shell), while typing into a shell
+        whose loop already relaunched would land in the new session.
+
+        HAND too is a hand-started shell an earlier restart upgraded
+        (deploy.relaunch_script), whose command line does not show its loop.
+        That loop reads its shell's marker like any other, so every request
+        reaches it all the same.
+        """
+        launcher = self.command.partition(" -Command ")[2].lstrip()
+        if not launcher.startswith("$rlV="):
+            return HAND
+        return CURRENT if launcher.startswith(f"$rlV={LOOP_VERSION};") else RETIRED
 
 
 def shell_of(pid: int) -> Shell | None:

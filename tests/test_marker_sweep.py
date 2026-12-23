@@ -64,16 +64,13 @@ def test_a_marker_just_inside_the_ttl_survives(markers):
     assert edge.exists()
 
 
-@pytest.mark.parametrize("name", [
-    lambda pid: paths_mod.shell_marker(pid).name + ".taken",
-    lambda pid: paths_mod.shell_stop(pid).name,
-], ids=["taken", "stop"])
-def test_what_a_loop_or_teardown_could_not_delete_goes_too(markers, name):
-    """A v2 loop's taken request it could not delete, and a v1 stop file a
-    teardown that died left behind: both judged by the same TTL."""
+@pytest.mark.parametrize("beside", [".taken", ".4242.tmp"], ids=["taken", "half-written"])
+def test_what_a_loop_or_a_writer_left_beside_a_marker_goes_too(markers, beside):
+    """A taken request a loop could not delete, and the temporary file of a
+    writer that died (paths.write_atomic): judged by the same TTL."""
     _d, write = markers
-    old = write(name(1), RESTART_MARKER_TTL_SECONDS + 60)
-    fresh = write(name(2), 0)
+    old = write(paths_mod.shell_marker(1).name + beside, RESTART_MARKER_TTL_SECONDS + 60)
+    fresh = write(paths_mod.shell_marker(2).name + beside, 0)
 
     main_mod._sweep_stale_markers()
 

@@ -144,8 +144,7 @@ command typed at its prompt. A Codex tab whose launch did not name its thread
 (`codex resume --last`) takes back the directory's latest conversation. A
 record belongs to one tab: of two saved tabs of one kind in one directory,
 the one saved parked. A tab parked and closed before any capture saved it is
-not in the layout, so a restore cannot reopen it. Tabs launched before parking
-existed have no `P`, until Reloaded next launches them.
+not in the layout, so a restore cannot reopen it.
 
 ## Launch commands and resumption
 
@@ -219,9 +218,9 @@ A Reloaded-launched tab restarts through its shell loop, retaining its slot.
 A hand-started session is exited and its waiting shell receives a launcher
 script; from then on the tab runs Reloaded's loop, which keeps it open when
 the session ends. A hand tab under anything but PowerShell is refused before
-anything is exited. So is a tab whose loop dates from before 2026-10-01 (it
-reads a restart request meant for any tab in its directory): quit it, close
-the tab, and reopen it with `reloaded open <repo>`.
+anything is exited. So is a tab whose loop is from another version of
+Reloaded, which may read a restart request differently: quit it, close the
+tab, and reopen it with `reloaded open <repo>`.
 If the original tab disappears, a replacement may open in Terminal's most-recent
 window, so fallback placement is best-effort.
 
@@ -300,11 +299,9 @@ refused before anything is ended.
 A Codex tab on the shared background server is refused: its commands run in
 the server, so nothing ties them to a tab.
 
-A Reloaded tab whose loop dates from before 2026-10-01 is refused, before
-anything is ended: its loop reads a request meant for any tab in its
-directory and may replay its launch command instead of the resume command.
-Quit it, close the tab, and reopen it with `reloaded open <repo>`; the new tab
-restarts in place.
+A Reloaded tab whose loop is from another version of Reloaded is refused,
+before anything is ended. Quit it, close the tab, and reopen it with
+`reloaded open <repo>`; the new tab restarts in place.
 
 The helper records what it did in `~/.reloaded/reloaded.log`. If a restart's
 helper could not do its part, or stopped without saying, the next `--self` in

@@ -144,5 +144,5 @@ def test_everything_is_read_before_anything_is_asked_to_quit(sources):
     s = _snapshot(sources)
 
     assert s.pid == 111 and s.hwnd == 7
-    assert (s.loop, s.shell.pid) == (main_mod.discover_mod.V2, 10)
+    assert (s.shell.loop, s.shell.pid) == (main_mod.discover_mod.CURRENT, 10)
     assert s.key == norm(CWD)

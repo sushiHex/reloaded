@@ -21,7 +21,6 @@ import time
 
 import pytest
 
-import frozen_v1_loop
 import reloaded.deploy as deploy_mod
 import reloaded.parked as parked_mod
 import reloaded.paths as paths_mod
@@ -73,20 +72,20 @@ def _refuse_a_shadowed_claude(stub) -> str:
             f"exit {_SHADOWED_EXIT} }}; ")
 
 
-def _own_file(suffix: str = "marker") -> str:
-    """The PowerShell expression naming the running shell's own `suffix`
-    file under restart/ - built from paths.shell_file_parts, the one
-    spelling the loop and Python share."""
-    head, tail = paths_mod.shell_file_parts(suffix)
+def _own_marker() -> str:
+    """The PowerShell expression naming the running shell's own marker -
+    built from paths.shell_marker_parts, the one spelling the loop and
+    Python share."""
+    head, tail = paths_mod.shell_marker_parts()
     return f"({pwsh_mod.literal(str(head))} + $PID + {pwsh_mod.literal(str(tail))})"
 
 
-def _own_marker_prelude(pending: pathlib.Path, suffix: str = "marker") -> str:
+def _own_marker_prelude(pending: pathlib.Path) -> str:
     """PowerShell, run in the tab's shell ahead of its launcher, that moves
-    `pending` to that shell's own `suffix` file. Its pid is not known before
-    the shell starts; a move keeps the file's write time, so its age too."""
+    `pending` to that shell's own marker. Its pid is not known before the
+    shell starts; a move keeps the file's write time, so its age too."""
     return (f"if (Test-Path -LiteralPath {pwsh_mod.literal(str(pending))}) {{ Move-Item -LiteralPath "
-            f"{pwsh_mod.literal(str(pending))} -Destination {_own_file(suffix)} }}; ")
+            f"{pwsh_mod.literal(str(pending))} -Destination {_own_marker()} }}; ")
 
 
 @pytest.fixture
@@ -114,7 +113,7 @@ def run_launcher(monkeypatch, tmp_path, shell_exe):
     def _run(*, marker_body: str | None = None, marker_age_seconds: float = 0.0,
              through_wt_escaping: bool = False, load_profile: bool = False,
              answers: str = "", after: str = "", parked: bool = False,
-             launcher=launcher_command, before: str = ""):
+             before: str = ""):
         if tally.exists():
             tally.unlink()
         if marker_body is not None:
@@ -128,9 +127,9 @@ def run_launcher(monkeypatch, tmp_path, shell_exe):
             # directly - it goes through _wt_escape first - so a test that
             # skips that boundary proves PowerShell parsing and nothing about
             # what PowerShell actually receives.
-            cmd = new_tab_args(CWD, launcher(CWD, 0, 0))[-1].replace("\\;", ";")
+            cmd = new_tab_args(CWD, launcher_command(CWD, 0, 0))[-1].replace("\\;", ";")
         else:
-            cmd = launcher(CWD, 0, 0, parked=parked)
+            cmd = launcher_command(CWD, 0, 0, parked=parked)
         probe = _refuse_a_shadowed_claude(stub) if load_profile else ""
         cmd = probe + _own_marker_prelude(pending) + before + cmd
         argv = [shell_exe] + ([] if load_profile else ["-NoProfile"]) + ["-Command", cmd + after]
@@ -146,7 +145,7 @@ def run_launcher(monkeypatch, tmp_path, shell_exe):
                 f"the PowerShell profile resolves `claude` to {seen!r} rather "
                 "than this test's stub - running it would launch the real agent")
         runs = len(tally.read_text(encoding="ascii").split()) if tally.exists() else 0
-        head, tail = paths_mod.shell_file_parts("marker")
+        head, tail = paths_mod.shell_marker_parts()
         left = bool(list(tmp_path.glob(f"{pathlib.Path(head).name}*{tail}*")))
         return runs, left, proc
 
@@ -390,7 +389,7 @@ def test_a_typed_command_is_restarted_by_a_marker(run_launcher, tmp_path, monkey
         f"Add-Content -LiteralPath {pwsh_mod.literal(str(tally))} 'typed'\n"
         f"if (-not (Test-Path '{tmp_path}\\filed')) {{\n"
         f"  New-Item '{tmp_path}\\filed' | Out-Null\n"
-        f"  Set-Content -LiteralPath {_own_file()} 'restart'\n"
+        f"  Set-Content -LiteralPath {_own_marker()} 'restart'\n"
         f"}}\n", encoding="utf-8")
 
     _runs, _m, proc = run_launcher(answers="typed\n")
@@ -409,7 +408,7 @@ def test_down_s_stop_overwrites_a_restart_left_armed(run_launcher, tmp_path):
     (tmp_path / "claude.cmd").unlink()
     (tmp_path / "claude.ps1").write_text(
         f"Add-Content -LiteralPath {pwsh_mod.literal(str(tally))} 'run'\n"
-        f"Set-Content -LiteralPath {_own_file()} 'stop'\n",
+        f"Set-Content -LiteralPath {_own_marker()} 'stop'\n",
         encoding="utf-8")
 
     runs, left, proc = run_launcher(marker_body="restart", answers="\n", after="; 'AFTER'")
@@ -417,17 +416,6 @@ def test_down_s_stop_overwrites_a_restart_left_armed(run_launcher, tmp_path):
     assert runs == 1, proc.stderr
     assert "AFTER" not in proc.stdout, "the tab waited instead of closing"
     assert not left, "a stop is read once"
-
-
-def test_a_stop_file_is_not_read_by_a_v2_loop(run_launcher, tmp_path):
-    """`.stop` is the loop before the version stamp's (frozen_v1_loop); v2
-    has one channel. Python never writes one for a v2 shell."""
-    (tmp_path / "pending.stop").write_text("stop", encoding="utf-8")
-
-    _runs, _m, proc = run_launcher(before=_own_marker_prelude(
-        tmp_path / "pending.stop", "stop"), after="; 'AFTER'")
-
-    assert "AFTER" in proc.stdout, proc.stderr
 
 
 def test_a_state_path_spelling_the_loop_still_parses(run_launcher, tmp_path, monkeypatch):
@@ -513,20 +501,6 @@ def test_a_marker_holding_a_command_runs_that_command_once(run_launcher, tmp_pat
     assert not marker_left
 
 
-def test_a_directory_s_marker_is_not_read(run_launcher, tmp_path):
-    """A directory's marker is watched by every older loop there, so in one
-    holding a Claude and a Codex tab, whichever exited first took the
-    other's resume command. A v2 loop reads its shell's own and nothing
-    else, so a request left for an older sibling cannot reach it."""
-    directory = tmp_path / f"{paths_mod._digest(CWD)}.marker"
-    directory.write_text("restart", encoding="utf-8")
-
-    runs, _m, proc = run_launcher()
-
-    assert runs == 1, proc.stderr
-    assert directory.exists(), "another loop's request, left alone"
-
-
 def test_a_request_taken_earlier_and_left_over_does_not_block_the_next(run_launcher,
                                                                       tmp_path):
     """A taken request that could not be deleted is in the way of the
@@ -535,7 +509,7 @@ def test_a_request_taken_earlier_and_left_over_does_not_block_the_next(run_launc
     leftover.write_text("old", encoding="utf-8")
 
     runs, left, proc = run_launcher(marker_body="restart", before=(
-        f"Move-Item -LiteralPath {pwsh_mod.literal(str(leftover))} -Destination ({_own_file()} + '.taken'); "))
+        f"Move-Item -LiteralPath {pwsh_mod.literal(str(leftover))} -Destination ({_own_marker()} + '.taken'); "))
 
     assert runs == 2, proc.stderr
     assert not left
@@ -547,7 +521,7 @@ def test_a_typed_command_cannot_overwrite_the_loop_s_variables(run_launcher, tmp
     scope of its own either way."""
     tally = tmp_path / "runs.txt"
     typed = (f"$rlOwn='{tmp_path}\\elsewhere'; Set-Content -LiteralPath "
-             f"{_own_file()} 'restart'")
+             f"{_own_marker()} 'restart'")
 
     runs, _m, proc = run_launcher(answers=typed + "\n")
 
@@ -584,46 +558,6 @@ def test_a_restart_after_an_exact_resume_that_updated_starts_again(run_launcher,
     lines = tally.read_text(encoding="ascii").splitlines()
     assert lines[1:] == ["--resume abc-123", "--resume abc-123"], (lines, proc.stderr)
     assert proc.stdout.count("claude was updated") == 1
-
-
-# ── the loop tabs run until they are replaced (v1) ───────────────────────
-#
-# Tabs launched before the version stamp keep that loop until the next `up`,
-# logon restore or `restart` replaces them. Python addresses them exactly as
-# it does v2 for a restart - the shell's own marker - and through the `.stop`
-# file for `down`. These run those requests against the frozen text.
-
-
-def test_v1_takes_a_restart_in_its_shell_s_own_marker(run_launcher):
-    runs, left, proc = run_launcher(marker_body="restart",
-                                    launcher=frozen_v1_loop.launcher_command)
-    assert runs == 2, proc.stderr
-    assert not left
-
-
-def test_v1_runs_an_exact_resume_from_its_shell_s_own_marker(run_launcher, tmp_path):
-    tally = tmp_path / "runs.txt"
-    (tmp_path / "resume-exact.cmd").write_text(f"@echo exact>>{tally}\r\n",
-                                               encoding="ascii")
-
-    run_launcher(marker_body="resume-exact --resume 0673eda5",
-                 launcher=frozen_v1_loop.launcher_command)
-
-    assert tally.read_text(encoding="ascii").split() == ["run", "exact"]
-
-
-def test_v1_closes_on_a_stop_file_before_a_restart(run_launcher, tmp_path):
-    """What teardown writes for a v1 shell. Read before the marker, so a
-    `restart` left armed does not bring the session back under `down`."""
-    stop = tmp_path / "pending.stop"
-    stop.write_text("stop", encoding="utf-8")
-
-    runs, _m, proc = run_launcher(
-        marker_body="restart", launcher=frozen_v1_loop.launcher_command,
-        before=_own_marker_prelude(stop, "stop"), answers="\n", after="; 'AFTER'")
-
-    assert runs == 1, proc.stderr
-    assert "AFTER" not in proc.stdout
 
 
 @pytest.mark.parametrize("shell_exe", ["powershell"], indirect=True)
@@ -712,7 +646,7 @@ def test_a_marker_that_cannot_be_taken_does_not_spin_forever(run_launcher, tmp_p
     take is no request at all.
     """
     runs, _left, proc = run_launcher(before=(
-        f"$d = {_own_file()}; New-Item -ItemType Directory $d "
+        f"$d = {_own_marker()}; New-Item -ItemType Directory $d "
         "| Out-Null; Set-Content -LiteralPath ($d + '\\occupied.txt') 'x'; "))
 
     assert runs == 1, f"relaunched {runs} times on an undeletable marker"
@@ -722,7 +656,7 @@ def test_a_locked_marker_is_no_request(run_launcher, tmp_path):
     """Held open without sharing delete, it cannot be renamed: nothing runs
     from it, and the loop does not spin."""
     runs, _left, proc = run_launcher(marker_body="restart", before=(
-        f"$rlLock=[IO.File]::Open({_own_file()}, "
+        f"$rlLock=[IO.File]::Open({_own_marker()}, "
         "'Open', 'Read', 'Read'); "), after="; $rlLock.Close()")
 
     assert runs == 1, proc.stderr

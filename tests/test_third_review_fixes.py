@@ -90,8 +90,7 @@ def test_an_uppercase_command_still_names_its_agent(fake_processes):
 
 def test_a_marker_that_will_not_delete_does_not_stop_the_reopen(monkeypatch):
     """It is the closed shell's own: the new tab's shell has another pid and
-    never reads it. (A directory's marker, every tab's there, was a reason
-    to refuse; nothing writes one now.)"""
+    never reads it."""
     launched = []
     monkeypatch.setattr(main_mod, "_launch_single_tab", launched.append)
     monkeypatch.setattr(main_mod, "_wait_for_session", lambda cwd, **kw: 222)
@@ -103,8 +102,7 @@ def test_a_marker_that_will_not_delete_does_not_stop_the_reopen(monkeypatch):
     monkeypatch.setattr(main_mod, "shell_marker", lambda pid: _Marker())
 
     s = main_mod._Restarting(hwnd=1, item=OpaqueTab(), cwd=CWD, pid=111,
-                             loop=main_mod.discover_mod.V2, agent="claude",
-                             command="", size_bytes=0,
+                             agent="claude", command="", size_bytes=0,
                              shell=main_mod.discover_mod.Shell(10, "pwsh.exe", 1.0, ""))
 
     assert main_mod._reopen_in_a_new_tab(s) is True

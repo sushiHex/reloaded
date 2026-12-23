@@ -777,10 +777,6 @@ class _Restarting:
     # What was running there.
     cwd: str
     pid: int
-    # WHAT ITS TAB RUNS: which loop, or none (discover.loop_version). A
-    # different question from `agent`, and conflating the two sends a Codex
-    # tab `/exit`.
-    loop: str
     # WHICH CLI it is. Decides how it is asked to quit, and what comes back.
     agent: str
     # The exact command line it was running. Empty means the kind's default,
@@ -789,8 +785,10 @@ class _Restarting:
     command: str
     size_bytes: int
     # The shell it runs in (discover.shell_of), which its restart request is
-    # addressed to and a hand-started one is brought back into. None when it
-    # could not be read, which refuses the restart before anything quits.
+    # addressed to and a hand-started one is brought back into. Its `loop` is
+    # what the tab runs, a different question from `agent`: conflating the two
+    # sends a Codex tab `/exit`. None when it could not be read, which refuses
+    # the restart before anything quits.
     shell: discover_mod.Shell | None = None
 
     @property
@@ -872,17 +870,15 @@ def _sweep_stale_markers() -> None:
     """
     cutoff = time.time() - deploy_mod.RESTART_MARKER_TTL_SECONDS
     try:
-        # Markers, a v2 loop's taken requests it could not delete, and v1's
-        # stop files left by a teardown that died before removing them. The
-        # loops judge all three by the same TTL.
-        markers = [m for pattern in ("*.marker", "*.marker.taken", "*.stop")
-                   for m in restart_marker_dir().glob(pattern)]
+        # Markers, and what a loop or a write that died left of one beside it
+        # (`.taken`, `.tmp`).
+        markers = list(restart_marker_dir().glob("*.marker*"))
     except OSError:
         return
     for m in markers:
         # Judged as it is deleted, not when listed: a restart running alongside
         # this one can re-arm a listed path in between, and deleting that fresh
-        # marker closes the tab it was meant to bring back.
+        # marker leaves the session it was meant to bring back at its prompt.
         try:
             if m.stat().st_mtime < cutoff:
                 m.unlink()
@@ -924,7 +920,7 @@ def cmd_restart_one(args, repos: list[str]) -> int:
 
     tabs_before = {plan.hwnd: plan.total_tabs for plan in plans}
     sessions = _snapshot_restarts(plans, args)
-    refusal = _cannot_bring_back([(s.cwd, s.shell, s.loop) for s in sessions])
+    refusal = _cannot_bring_back([(s.cwd, s.shell) for s in sessions])
     if refusal:
         print(refusal)
         return 1
@@ -934,10 +930,10 @@ def cmd_restart_one(args, repos: list[str]) -> int:
 
     def arm(cwd):
         # Every tab gets the same request in the same place, its shell's own
-        # marker: v1 and v2 loops take it, and a hand-started shell - plain,
-        # or upgraded by an earlier restart without its command line showing
-        # it - is told apart afterwards by whether anything did
-        # (relaunch.taken_by_loop). Written whole: a loop that read a
+        # marker: a loop takes it, and a shell running none is told apart
+        # afterwards by nothing having done so (relaunch.taken_by_loop) - not
+        # by its command line, which does not show the loop an earlier restart
+        # put in a hand-started one. Written whole: a loop that read a
         # half-written one would take it for no request.
         s = by_key.get(norm(cwd))
         if s is not None:
@@ -964,11 +960,10 @@ def cmd_restart_one(args, repos: list[str]) -> int:
             # it, and a marker gone says nothing: a loop is at its prompt,
             # a hand shell at its own.
             came_back = (_relaunch_by_typing(s, tabs_before)
-                         if s.loop == discover_mod.HAND
+                         if s.shell.loop == discover_mod.HAND
                          else _await_relaunch(s, tabs_before))
         elif relaunch_mod.taken_by_loop(s.marker,
-                                        lambda line: print(f"    [warn] {line}"),
-                                        relaunch_mod.grace_for(s.loop)):
+                                        lambda line: print(f"    [warn] {line}")):
             came_back = _await_relaunch(s, tabs_before)
         else:
             came_back = _relaunch_by_typing(s, tabs_before)
@@ -978,7 +973,7 @@ def cmd_restart_one(args, repos: list[str]) -> int:
 
 def _cannot_bring_back(sessions) -> str:
     """Why this batch cannot start, or "" if every session can be brought
-    back: `sessions` as (cwd, shell, loop version) while they still run.
+    back: `sessions` as (cwd, shell) while they still run.
 
     Refused whole, before anything quits, for `_no_tab_to_type_into`'s
     reason. A tab whose loop is RETIRED is told to be reopened (#104); a
@@ -986,13 +981,13 @@ def _cannot_bring_back(sessions) -> str:
     no loop, has nowhere its launcher could be written once it has quit.
     """
     lines = []
-    for cwd, shell, loop in sessions:
-        if loop == discover_mod.RETIRED:
-            lines += relaunch_mod.retired(cwd)
-        elif shell is None:
+    for cwd, shell in sessions:
+        if shell is None:
             lines.append(f"Cannot read the shell {cwd} runs in, so there is "
                          "nothing to bring it back into. Nothing was restarted.")
-        elif (loop == discover_mod.HAND
+        elif shell.loop == discover_mod.RETIRED:
+            lines += relaunch_mod.retired(cwd)
+        elif (shell.loop == discover_mod.HAND
               and shell.name.lower() not in relaunch_mod.SHELLS):
             lines.append(f"{cwd} runs directly under {shell.name}, not a "
                          "PowerShell prompt, so there is nothing to bring it "
@@ -1108,15 +1103,13 @@ def _preview_restart(plans) -> int:
     previewing - or the refusal the real run would give, and 1."""
     targets = list(teardown_mod.targets(plans))
     shells = [discover_mod.shell_of(t.pid) for t in targets]
-    loops = [discover_mod.version_of(sh.command if sh else "") for sh in shells]
-    refusal = _cannot_bring_back(
-        [(t.cwd, sh, loop) for t, sh, loop in zip(targets, shells, loops)])
+    refusal = _cannot_bring_back([(t.cwd, sh) for t, sh in zip(targets, shells)])
     if refusal:
         print(refusal)
         return 1
-    for t, loop in zip(targets, loops):
+    for t, shell in zip(targets, shells):
         print(f"Would restart {t.cwd} (pid {t.pid}) in place, leaving its window open.")
-        if loop == discover_mod.HAND:
+        if shell.loop == discover_mod.HAND:
             # Restarting a hand-launched session rewrites what its tab runs,
             # permanently. A preview that reads the same for both kinds hides
             # that until after the fact.
@@ -1159,18 +1152,15 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
                 # capture would otherwise hand claude's flags to a Codex tab,
                 # and launcher_command trusts the command over the agent.
                 command = saved_command
-            # Its shell and what that runs, from one read of its command line.
-            shell = discover_mod.shell_of(t.pid)
             sessions.append(_Restarting(
                 hwnd=plan.hwnd,
                 item=t.item,
                 cwd=t.cwd,
                 pid=t.pid,
-                loop=discover_mod.version_of(shell.command if shell else ""),
                 agent=agent,
                 command=command,
                 size_bytes=sizes.get(key, 0),
-                shell=shell,
+                shell=discover_mod.shell_of(t.pid),
             ))
     return sessions
 
@@ -1224,7 +1214,7 @@ def _report_never_exited(s: _Restarting) -> bool:
     # Only a tab whose loop shows in its command line is known to read the
     # marker. Saying so of a hand-started one promises a delayed restart
     # nothing may perform - seen for real against a plain shell.
-    if s.loop == discover_mod.HAND:
+    if s.shell.loop == discover_mod.HAND:
         return False
     # Read, not assumed: the marker has been ageing through the whole wait, so
     # quoting the TTL as a constant would describe a window that is partly gone.
@@ -1293,11 +1283,10 @@ def _await_relaunch(s: _Restarting, tabs_before: dict[int, int]) -> bool:
         print(f"    restarted in place -> {s.cwd} (pid {pid})")
         return True
 
-    # Nothing live at that cwd. Either the tab closed (no restart loop, in a
-    # session started before this existed) or the relaunch failed fast enough
-    # that the startup guard kept the tab open to show the error. Those need
-    # opposite responses, so ask the window rather than inferring from the
-    # absent pid: a second tab beside an error message is the worst of both.
+    # Nothing live at that cwd. Either the tab closed, or the relaunch ended
+    # and its loop is at its prompt, below the error. Those need opposite
+    # responses, so ask the window rather than inferring from the absent pid:
+    # a second tab beside an error message is the worst of both.
     if _live_tab_count(s.hwnd) >= tabs_before.get(s.hwnd, 0):
         print(f"    [warn] {s.cwd} did not come back, but still has its tab — "
               "read the error in that window rather than opening another")
@@ -1314,9 +1303,7 @@ def _reopen_in_a_new_tab(s: _Restarting) -> bool:
     print(f"    {s.cwd} did not relaunch in place — its tab closed; reopening it")
     # Best effort. It is the closed shell's own, named by a pid the new tab's
     # shell does not have, so nothing there inherits it; and a later shell
-    # given that pid would find it past its TTL, or swept. (A directory's
-    # marker, which every tab there read, is what once made a failed delete
-    # here a reason not to reopen.)
+    # given that pid would find it past its TTL, or swept.
     try:
         s.marker.unlink(missing_ok=True)
     except OSError:
