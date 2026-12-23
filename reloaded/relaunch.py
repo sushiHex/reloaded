@@ -97,14 +97,27 @@ LOOP_GRACE_SECONDS = 2.0
 _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
 
-def retired(cwd: str) -> list:
-    """What to say about a tab whose loop is discover.RETIRED, line by line."""
-    return [f"{cwd}'s tab runs a loop from another version of reloaded, which "
-            "may read a request differently.",
-            "    Quit it, close the tab and reopen it "
-            f"(`reloaded open {paths_mod.tab_title(cwd)}`); the new tab restarts "
-            "in place.",
-            "    Nothing was restarted."]
+def cannot_bring_back(cwd: str, shell) -> list:
+    """Why the session at `cwd` could not be brought back into `shell`
+    (discover.shell_of) once it has quit, line by line; [] when it could. For
+    a restart to ask before anything quits: ended under, say, cmd.exe, the
+    session would leave it at a prompt that cannot parse what is written."""
+    if shell is None:
+        why = [f"Cannot read the shell {cwd} runs in, so there is nothing to "
+               "bring it back into."]
+    elif shell.loop == discover_mod.RETIRED:
+        why = [f"{cwd}'s tab runs a loop from another version of reloaded, which "
+               "may read a request differently.",
+               "    Quit it, close the tab and reopen it "
+               f"(`reloaded open {paths_mod.tab_title(cwd)}`); the new tab restarts "
+               "in place."]
+    elif shell.loop == discover_mod.HAND and shell.name.lower() not in SHELLS:
+        why = [f"{cwd} runs directly under {shell.name}, not a PowerShell prompt, "
+               "so there is nothing to bring it back into.",
+               "    Quit it and start it again yourself."]
+    else:
+        return []
+    return why + ["    Nothing was restarted."]
 
 
 def relaunch(pid: int, cwd: str, kind: str, *, dry_run: bool = False,
@@ -112,29 +125,18 @@ def relaunch(pid: int, cwd: str, kind: str, *, dry_run: bool = False,
     """Have session `pid` quit and its tab bring it back. 0 on hand-off."""
     if not dry_run:
         report_earlier(cwd, say)
-    found = discover_mod.shell_of(pid)
+    shell = discover_mod.shell_of(pid)
+    refusal = cannot_bring_back(cwd, shell)
+    for line in refusal:
+        say(line)
+    if refusal:
+        return 1
+
     try:
-        if found is None:
-            raise LookupError("not in the process table")
         session = discover_mod._ps().Process(pid)
     except Exception as exc:
-        say(f"Cannot read session {pid} or the shell it runs in: {exc}")
+        say(f"Cannot read session {pid}: {exc}")
         return 1
-
-    if found.loop == discover_mod.RETIRED:
-        for line in retired(cwd):
-            say(line)
-        return 1
-    # Checked before anything is ended: a loop tab needs no shell of ours, but
-    # a plain one has to be something the launcher can be written into.
-    # Ending a session under, say, cmd.exe would leave it at a prompt that
-    # cannot parse what the helper writes.
-    if found.loop == discover_mod.HAND and found.name.lower() not in SHELLS:
-        say(f"{cwd} runs directly under {found.name}, not a PowerShell "
-            "prompt, so there is nothing to bring it back into.")
-        say("    Quit it and start it again yourself.")
-        return 1
-
     try:
         command = _resume_command(session, kind)
     except Unconfirmed as exc:
@@ -156,10 +158,10 @@ def relaunch(pid: int, cwd: str, kind: str, *, dry_run: bool = False,
     # tab was launched with (deploy.restart_loop), so a looping tab comes back
     # to this conversation too. Written whole: a loop that took a half-written
     # one would run part of a command.
-    marker = shell_marker(found.pid)
+    marker = shell_marker(shell.pid)
     write_atomic(marker, command.encode("utf-8"))
     try:
-        _spawn_helper(session, found, kind, command, marker, cwd)
+        _spawn_helper(session, shell, kind, command, marker, cwd)
     except Exception as exc:
         # Nothing has been touched, so nothing is lost. A marker left behind
         # would fire on the user's next deliberate quit instead.

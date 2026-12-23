@@ -206,11 +206,22 @@ def _save_layout(lo, path, layout: str, writer: str) -> None:
     _report_layout_change(before, lo, layout, writer)
 
 
-def _save_capture(lo, path, args, writer: str = "capture") -> None:
-    """A capture's save, which also ends any refusal the log is tracking."""
+def _save_capture(lo, path, args, writer: str = "capture") -> bool:
+    """Save and report a capture, and end any refusal the log is tracking.
+    False when a restore began while it was being taken.
+
+    Asked again, here: the entrance check was seconds ago, and the scans since
+    are exactly where a logon restore starts - an `up` that began inside them
+    wrote its marker after that check passed, and this snapshot was taken
+    while its sessions were still coming up.
+    """
+    if _restore_in_flight(args):
+        return False
     _save_layout(lo, path, args.layout, writer)
     refusal_mod.saved(args.layout, _record,
                       forced=bool(getattr(args, "force", False)))
+    _print_capture_summary(lo, path)
+    return True
 
 
 def _capture_layout(args):
@@ -292,16 +303,7 @@ def cmd_capture(args) -> int:
     ):
         return 1
 
-    # Again, here. The entrance check was seconds ago, and the scans between
-    # then and now are exactly where a logon restore starts - an `up` that
-    # began inside them wrote its marker after that check passed, and this
-    # snapshot was taken while its sessions were still coming up.
-    if _restore_in_flight(args):
-        return 1
-
-    _save_capture(lo, path, args)
-    _print_capture_summary(lo, path)
-    return 0
+    return 0 if _save_capture(lo, path, args) else 1
 
 
 def _unresolved_sessions(fresh, running) -> list[str]:
@@ -881,9 +883,12 @@ def cmd_restart_one(args, repos: list[str]) -> int:
         return 1
 
     sessions = _snapshot_restarts(plans, args)
-    refusal = _cannot_bring_back(sessions)
+    # Refused whole, before anything quits, for `_no_tab_to_type_into`'s
+    # reason.
+    refusal = [line for s in sessions
+               for line in relaunch_mod.cannot_bring_back(s.cwd, s.shell)]
     if refusal:
-        print(refusal)
+        print("\n".join(refusal))
         return 1
 
     if args.dry_run:
@@ -933,31 +938,6 @@ def cmd_restart_one(args, repos: list[str]) -> int:
             came_back = _relaunch_by_typing(s)
         failed = failed or not came_back
     return 1 if failed else 0
-
-
-def _cannot_bring_back(sessions) -> str:
-    """Why this batch cannot start, or "" if every session can be brought
-    back.
-
-    Refused whole, before anything quits, for `_no_tab_to_type_into`'s
-    reason. A tab whose loop is RETIRED is told to be reopened (#104); a
-    session whose shell cannot be read, or that runs outside PowerShell with
-    no loop, has nowhere its launcher could be written once it has quit.
-    """
-    lines = []
-    for s in sessions:
-        cwd, shell = s.cwd, s.shell
-        if shell is None:
-            lines.append(f"Cannot read the shell {cwd} runs in, so there is "
-                         "nothing to bring it back into. Nothing was restarted.")
-        elif shell.loop == discover_mod.RETIRED:
-            lines += relaunch_mod.retired(cwd)
-        elif (shell.loop == discover_mod.HAND
-              and shell.name.lower() not in relaunch_mod.SHELLS):
-            lines.append(f"{cwd} runs directly under {shell.name}, not a "
-                         "PowerShell prompt, so there is nothing to bring it "
-                         "back into. Restart it by hand. Nothing was restarted.")
-    return "\n".join(lines)
 
 
 def _nothing_running_there(cwds, live) -> str:
@@ -1386,15 +1366,8 @@ def cmd_restart(args) -> int:
     if refused:
         return 1
 
-    # Again, here. The entrance check was seconds ago, and the scans between
-    # then and now are exactly where a logon restore starts - an `up` that
-    # began inside them wrote its marker after that check passed, and this
-    # snapshot was taken while its sessions were still coming up.
-    if _restore_in_flight(args):
+    if not _save_capture(lo, path, args, writer="restart"):
         return 1
-
-    _save_capture(lo, path, args, writer="restart")
-    _print_capture_summary(lo, path)
 
     try:
         plans = teardown_mod.plan_down(args.repos_root, census=census, title_map=title_map)
