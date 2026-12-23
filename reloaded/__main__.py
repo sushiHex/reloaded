@@ -66,8 +66,8 @@ def _print_window_tree(lo) -> None:
 
 
 def _print_capture_summary(lo, path) -> None:
-    total = sum(len(w.tabs) for w in lo.windows)
-    print(f"Captured {len(lo.windows)} window(s), {total} session(s) -> {path}")
+    print(f"Captured {len(lo.windows)} window(s), {len(list(lo.tabs()))} session(s) "
+          f"-> {path}")
     _print_window_tree(lo)
 
 
@@ -360,9 +360,8 @@ def _capture_shrinkage(fresh, path, census) -> str:
     # back since is a session again.
     key_of = layout_mod.session_key
     held = parked_mod.by_key(parked_mod.load_all())
-    captured = Counter(key_of(t) for w in fresh.windows for t in w.tabs if not t.parked)
-    saved = [t for w in previous.windows for t in w.tabs
-             if not (t.parked and key_of(t) in held)]
+    captured = Counter(key_of(t) for t in fresh.tabs() if not t.parked)
+    saved = [t for t in previous.tabs() if not (t.parked and key_of(t) in held)]
     dropped = Counter(map(key_of, saved)) - captured
 
     def still_running(running) -> list:
@@ -515,8 +514,7 @@ def _deploy_layout(lo, args) -> int:
                                   _transcript_sizes(index))
 
     if not plan:
-        total = sum(len(w.tabs) for w in lo.windows)
-        say(f"All {total} session(s) already running — nothing to do.")
+        say(f"All {len(list(lo.tabs()))} session(s) already running — nothing to do.")
         return 0
 
     for entry in plan:
@@ -1351,7 +1349,7 @@ def cmd_restart(args) -> int:
             print(f"    still running but unreadable: {name}")
         return 1
 
-    total = sum(len(w.tabs) for w in lo.windows)
+    total = len(list(lo.tabs()))
 
     # Before the save, and before anything is exited.
     #
@@ -1692,9 +1690,8 @@ def _recorded_launches(args) -> dict[str, tuple[str, str]]:
     # quietly reverse which of them this reads - a behaviour change smuggled
     # inside a refactor is worse than the duplicate itself.
     out: dict[str, tuple[str, str]] = {}
-    for w in lo.windows:
-        for t in w.tabs:
-            out.setdefault(norm(t.cwd), (t.agent, t.command))
+    for t in lo.tabs():
+        out.setdefault(norm(t.cwd), (t.agent, t.command))
     return out
 
 

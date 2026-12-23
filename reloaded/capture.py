@@ -234,7 +234,7 @@ def merge_pinned(fresh: Layout, previous: Layout | None) -> Layout:
     # By session - directory and kind - not by directory: a directory can hold
     # a Claude and a Codex tab, and a pinned Codex tab is not present because
     # its Claude neighbour is.
-    here = {session_key(t): t for w in fresh.windows for t in w.tabs}
+    here = {session_key(t): t for t in fresh.tabs()}
     for position, old_window in enumerate(previous.windows):
         for tab in old_window.tabs:
             if not tab.pinned:
@@ -341,7 +341,7 @@ def carry_parked(fresh: Layout, previous: Layout | None, parked_keys: set) -> La
     if previous is None or not parked_keys:
         return fresh
 
-    present = {session_key(t) for w in fresh.windows for t in w.tabs}
+    present = {session_key(t) for t in fresh.tabs()}
     for old_window in previous.windows:
         target = None
         for slot, tab in enumerate(old_window.tabs):
@@ -352,9 +352,7 @@ def carry_parked(fresh: Layout, previous: Layout | None, parked_keys: set) -> La
                 others = [t for t in old_window.tabs if session_key(t) not in parked_keys]
                 target = matching_window(others, fresh.windows) if others else None
                 if target is None:
-                    target = Window(monitor=old_window.monitor, rect=list(old_window.rect),
-                                    state=old_window.state, dpi=old_window.dpi,
-                                    inset=list(old_window.inset), tabs=[])
+                    target = replace(old_window, tabs=[])
                     fresh.windows.append(target)
             target.tabs.insert(min(slot, len(target.tabs)), replace(tab, parked=True))
             present.add(key)

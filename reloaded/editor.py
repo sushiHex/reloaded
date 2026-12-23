@@ -6,9 +6,9 @@ dragging windows cannot express.
 """
 from __future__ import annotations
 
-import os
-
 import math
+import os
+from dataclasses import replace
 
 from . import agents as agents_mod
 from . import capture as capture_mod
@@ -181,16 +181,8 @@ def _recapture(s: _Session, args: list[str]) -> None:
 
 
 def _new_window(s: _Session, args: list[str]) -> None:
-    template = s.lo.windows[-1] if s.lo.windows else None
-    s.lo.windows.append(
-        Window(
-            monitor=template.monitor if template else "",
-            rect=list(template.rect) if template else [100, 100, 1168, 624],
-            state="normal",
-            dpi=template.dpi if template else 96,
-            tabs=[],
-        )
-    )
+    template = s.lo.windows[-1] if s.lo.windows else Window(rect=[100, 100, 1168, 624])
+    s.lo.windows.append(replace(template, state="normal", tabs=[]))
     s.dirty = True
 
 

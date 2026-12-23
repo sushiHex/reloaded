@@ -37,12 +37,7 @@ def _missing_repos(lo: Layout) -> list[str]:
     Reported for visibility only; deploy.py skips a tab whose directory is
     still missing when it actually launches.
     """
-    missing = []
-    for w in lo.windows:
-        for t in w.tabs:
-            if not os.path.isdir(t.cwd):
-                missing.append(t.cwd)
-    return sorted(set(missing))
+    return sorted({t.cwd for t in lo.tabs() if not os.path.isdir(t.cwd)})
 
 
 def _persisted_path_dirs() -> list[str]:
@@ -118,10 +113,7 @@ def required_binaries(lo: Layout) -> list[str]:
     whole timeout for a binary it never uses, then report that as the reason
     it was not ready - which sends people looking in the wrong place.
     """
-    return sorted({
-        agents_mod.for_kind(t.agent).binary
-        for w in lo.windows for t in w.tabs
-    })
+    return sorted({agents_mod.for_kind(t.agent).binary for t in lo.tabs()})
 
 
 def wait_for_ready(lo: Layout, timeout: float = 120.0, poll: float = 2.0) -> tuple[bool, str]:
