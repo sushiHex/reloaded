@@ -31,7 +31,7 @@ No formatter or linter is configured. CI (`.github/workflows/ci.yml`) is `window
 
 An autouse fixture blocks everything that can touch the real desktop. This is not defensive ceremony: a rename of `send_exit_keystrokes` left several tests stubbing a dead name, the real sender ran, and six live Claude Code sessions died in 31 seconds.
 
-The guard sits on what cannot be renamed away — the `uiautomation` module itself (replaced with a poisoned stand-in), `win32.set_foreground`, the four `user32` calls that *change* a window (`PostMessageW`, `SetWindowPlacement`, `ShowWindow`, `SetForegroundWindow`), and `subprocess.Popen` for `wt`/`claude`/`codex`/`wscript`/`pyw`. `is_foreground` is pinned to `True` so the suite does not depend on what the developer is looking at.
+The guard sits on what cannot be renamed away — the `uiautomation` module itself (replaced with a poisoned stand-in), `win32.set_foreground`, the four `user32` calls that *change* a window (`PostMessageW`, `SetWindowPlacement`, `ShowWindow`, `SetForegroundWindow`), and `subprocess.Popen` for `wt`/`claude`/`codex`/`wscript`/`pyw`, or for a command line naming an agent's program by its path, which is how a shell is told to start one. `is_foreground` is pinned to `True` so the suite does not depend on what the developer is looking at.
 
 A test that needs one of these substitutes its own fake (monkeypatch inside a test wins over the fixture). Never weaken the fixture to make a test pass, and never stub by name where the guard is at the module or syscall boundary. `tests/test_the_blast_door.py` falls into the guard on purpose to prove it still holds, and is marked `trips_the_blast_door` for it.
 

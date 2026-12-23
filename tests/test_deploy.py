@@ -13,7 +13,6 @@ from reloaded.deploy import (
     launch_window,
     launcher_command,
     plan_deploy,
-    shell_executable,
     wt_argv_single_tab,
     wt_argvs,
 )
@@ -60,7 +59,7 @@ def _pin_shell_to_pwsh(monkeypatch):
     """shell_executable() depends on whether pwsh is actually installed on
     the machine running the tests — pin it so test output doesn't vary by
     environment. The fallback logic itself is tested separately, unpinned."""
-    monkeypatch.setattr(deploy_mod, "shell_executable", lambda: "pwsh")
+    monkeypatch.setattr(deploy_mod.pwsh, "shell_executable", lambda: "pwsh")
 
 
 def test_launcher_sets_the_resume_suppressor_before_launching():
@@ -383,26 +382,8 @@ def test_launch_window_returns_none_instead_of_raising_when_popen_fails(monkeypa
     assert launch_window(["wt"], tabs, timeout=1) is None
 
 
-def test_shell_executable_prefers_pwsh_when_installed(monkeypatch):
-    shell_executable.cache_clear()
-    monkeypatch.setattr(deploy_mod.shutil, "which", lambda name: r"C:\pwsh.exe" if name == "pwsh" else None)
-    assert shell_executable() == "pwsh"
-    shell_executable.cache_clear()
-
-
-def test_shell_executable_falls_back_to_windows_powershell_without_pwsh(monkeypatch):
-    """The regression this guards: pwsh is a separate install most machines
-    don't have. Assuming it exists silently kills every launched tab -- the
-    shell fails to start, but wt itself opened fine, so `up` still reports
-    success."""
-    shell_executable.cache_clear()
-    monkeypatch.setattr(deploy_mod.shutil, "which", lambda name: None)
-    assert shell_executable() == "powershell"
-    shell_executable.cache_clear()
-
-
 def test_new_tab_args_uses_whatever_shell_executable_resolves_to(monkeypatch):
-    monkeypatch.setattr(deploy_mod, "shell_executable", lambda: "powershell")
+    monkeypatch.setattr(deploy_mod.pwsh, "shell_executable", lambda: "powershell")
     args = deploy_mod.new_tab_args(r"C:\repos\demo-app", "Write-Host hi")
     assert "powershell" in args
     assert "pwsh" not in args

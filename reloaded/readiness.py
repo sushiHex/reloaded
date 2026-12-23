@@ -11,14 +11,6 @@ import shutil
 import subprocess
 import time
 
-# powershell is a console-subsystem program, so Windows gives it a console
-# unless told not to - and on Win11 that console is a visible Windows Terminal
-# window titled with the exe path. This call is reached from `up --unattended`,
-# which is exactly the logon-launcher path that runs under pythonw precisely so
-# nothing flashes on screen. Without the flag every logon pops a stray window.
-# getattr: the constant is Windows-only, and 0 is "no extra flags" elsewhere.
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
 from . import pwsh, win32
 from .layout import Layout
 from .paths import update_log
@@ -189,6 +181,16 @@ def update_agents(lo: Layout, running, say) -> None:
     tabs. An update still going after UPDATE_WAIT_SECONDS is left to finish
     rather than killed partway through an install, so its output goes to a
     file - a pipe would have this process wait for the installer's children.
+
+    Started through the shell a tab runs. Started from here directly, `codex
+    update` failed at the first real sign-in: Codex runs its installer in
+    Windows PowerShell with the user's profile, and one that touches
+    PSReadLine loads the 2.0.0 shipped with Windows, whose own
+    RuntimeInformation type hides .NET's from the installer's architecture
+    check. PowerShell 7 puts its newer modules first on PSModulePath, which
+    the installer inherits; without it, that profile still breaks the update,
+    as it does typed in a tab. `-Command` exits 1 for a program that failed
+    or could not be started, whatever its own code was.
     """
     from . import agents as agents_mod
 
@@ -203,12 +205,15 @@ def update_agents(lo: Layout, running, say) -> None:
             path = _find(agent.binary)
             if path is None:
                 continue  # wait_for_ready has already said so
+            command = "& " + " ".join(map(pwsh.literal, (path, *agent.update_args)))
             log = update_log(agent.kind)
             started = time.monotonic()
             with open(log, "wb") as out:
                 proc = subprocess.Popen(
-                    [path, *agent.update_args], stdin=subprocess.DEVNULL,
-                    stdout=out, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+                    [pwsh.shell_executable(), "-NoProfile", "-NonInteractive",
+                     "-Command", command],
+                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                    creationflags=pwsh.NO_WINDOW)
             code = proc.wait(timeout=UPDATE_WAIT_SECONDS)
         except subprocess.TimeoutExpired:
             say(f"[warn] `{name}` is still running after "
@@ -218,8 +223,8 @@ def update_agents(lo: Layout, running, say) -> None:
         else:
             took = time.monotonic() - started
             say(f"`{name}` finished in {took:.0f}s" if code == 0 else
-                f"[warn] `{name}` failed (exit {code}); the tabs open on the "
-                f"installed version. Its output is in {log}")
+                f"[warn] `{name}` failed; the tabs open on the installed "
+                f"version. Its output is in {log}")
 
 
 # The package families Windows Terminal ships as. One installed some other

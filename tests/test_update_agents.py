@@ -6,6 +6,9 @@ is that it runs once, first, and can never keep the tabs from opening.
 """
 from __future__ import annotations
 
+import dataclasses
+import os
+import shutil
 import subprocess
 import sys
 import types
@@ -13,8 +16,9 @@ from collections import Counter
 
 import pytest
 
-from conftest import cli_args, make_layout, make_window
+from conftest import POWERSHELLS, cli_args, make_layout, make_window
 import reloaded.__main__ as main_mod
+import reloaded.agents as agents_mod
 import reloaded.deploy as deploy_mod
 import reloaded.discover as discover_mod
 import reloaded.paths as paths_mod
@@ -46,9 +50,33 @@ def updater(monkeypatch):
                 raise fake.result
             return fake.result
 
-    monkeypatch.setattr(readiness_mod.shutil, "which", lambda name: CODEX)
-    monkeypatch.setattr(readiness_mod.subprocess, "Popen", Proc)
+    monkeypatch.setattr(shutil, "which", lambda name: CODEX)
+    monkeypatch.setattr(subprocess, "Popen", Proc)
     return fake
+
+
+@pytest.fixture
+def real_updater(monkeypatch, tmp_path):
+    """Codex's updater as a real process that runs `source` instead, started
+    as the real one is. Returns every process it was started through."""
+    procs = []
+    real_popen, real_which = subprocess.Popen, shutil.which
+
+    def spawn(*a, **k):
+        procs.append(real_popen(*a, **k))
+        return procs[-1]
+
+    def install(source, *args):
+        script = tmp_path / "update.py"
+        script.write_text(source, encoding="utf-8")
+        monkeypatch.setitem(agents_mod.AGENTS, "codex", dataclasses.replace(
+            agents_mod.CODEX, update_args=("-I", str(script), *map(str, args))))
+        monkeypatch.setattr(shutil, "which", lambda name, *a, **k: (
+            sys.executable if name == "codex" else real_which(name, *a, **k)))
+        monkeypatch.setattr(subprocess, "Popen", spawn)
+        return procs
+
+    return install
 
 
 def _update(lo, running=()):
@@ -57,11 +85,15 @@ def _update(lo, running=()):
     return said
 
 
+def _printed():
+    return paths_mod.update_log("codex").read_text(encoding="utf-8")
+
+
 def test_codex_updates_once_however_many_tabs_it_has(updater):
     said = _update(_layout("codex", "claude", "codex"))
 
     (argv, kwargs), = updater.calls
-    assert argv == [CODEX, "update"]
+    assert argv[-2:] == ["-Command", rf"& '{CODEX}' 'update'"]
     assert kwargs["creationflags"] == 0x08000000, "a window at every logon"
     assert kwargs["stdin"] == subprocess.DEVNULL, "a question would wait forever"
     assert len(said) == 1 and "[warn]" not in said[0]
@@ -107,69 +139,63 @@ def test_a_running_codex_is_not_updated_under_its_session(updater):
     assert len(updater.calls) == 1
 
 
-@pytest.mark.parametrize("result, expected", [
-    (1, "failed (exit 1)"),
-    (subprocess.TimeoutExpired("codex", 120), "still running"),
-])
-def test_an_update_that_does_not_succeed_is_only_reported(updater, result, expected):
-    updater.result = result
-    said, = _update(_layout("codex"))
-    assert said.startswith("[warn]") and expected in said
-
-
 def test_an_updater_that_cannot_start_is_only_reported(monkeypatch, updater):
     def refuse(*a, **k):
         raise OSError("blocked")
 
-    monkeypatch.setattr(readiness_mod.subprocess, "Popen", refuse)
+    monkeypatch.setattr(subprocess, "Popen", refuse)
     said, = _update(_layout("codex"))
     assert said.startswith("[warn]") and "blocked" in said
 
 
-def test_a_slow_update_is_left_running_and_not_waited_for(monkeypatch):
-    """With a real process: killed, it would leave half an install; captured
-    through a pipe, it would hold the restore until it was done."""
-    import reloaded.agents as agents_mod
+def test_a_failed_update_is_only_reported_and_its_output_kept(real_updater):
+    real_updater("import sys; print('no network'); sys.exit(3)")
+    said, = _update(_layout("codex"))
 
-    procs = []
-    real = subprocess.Popen
+    assert said.startswith("[warn]") and "failed" in said
+    assert str(paths_mod.update_log("codex")) in said
+    assert "no network" in _printed()
 
-    def spawn(*a, **k):
-        procs.append(real(*a, **k))
-        return procs[-1]
 
-    slow = agents_mod.Agent(**{
-        **agents_mod.CODEX.__dict__,
-        "update_args": ("-I", "-c", "import time; print('begun', flush=True); time.sleep(60)")})
-    monkeypatch.setitem(agents_mod.AGENTS, "codex", slow)
-    monkeypatch.setattr(readiness_mod.shutil, "which", lambda name: sys.executable)
-    monkeypatch.setattr(readiness_mod.subprocess, "Popen", spawn)
+def test_a_slow_update_is_left_running_and_not_waited_for(monkeypatch, tmp_path, real_updater):
+    """Killed, it would leave half an install; captured through a pipe, it
+    would hold the restore until it was done - here, for the 30s after which
+    the stand-in stops waiting to be let go."""
+    busy = tmp_path / "busy"
+    busy.touch()
+    procs = real_updater("import os, sys, time\n"
+                         "end = time.time() + 30\n"
+                         "while os.path.exists(sys.argv[1]) and time.time() < end:\n"
+                         "    time.sleep(0.05)\n"
+                         "print('installed')", busy)
     monkeypatch.setattr(readiness_mod, "UPDATE_WAIT_SECONDS", 0.2)
-
-    said, = _update(_layout("codex"))
-    proc, = procs
     try:
-        assert "still running" in said
-        assert proc.poll() is None, "the update was killed"
+        said, = _update(_layout("codex"))
     finally:
-        proc.kill()
-        proc.wait()
+        busy.unlink()
+
+    assert said.startswith("[warn]") and "still running" in said
+    assert procs[0].wait(timeout=60) == 0, "the update was killed"
+    assert "installed" in _printed()
 
 
-def test_the_updaters_output_is_kept(monkeypatch):
-    import reloaded.agents as agents_mod
-
-    failing = agents_mod.Agent(**{
-        **agents_mod.CODEX.__dict__,
-        "update_args": ("-I", "-c", "import sys; print('no network'); sys.exit(3)")})
-    monkeypatch.setitem(agents_mod.AGENTS, "codex", failing)
-    monkeypatch.setattr(readiness_mod.shutil, "which", lambda name: sys.executable)
+def test_the_updater_gets_the_environment_a_tab_gives_it(monkeypatch, real_updater):
+    """Codex's installer is a Windows PowerShell script, run with the user's
+    profile, and fails where that loads the PSReadLine Windows ships. Typed in
+    a pwsh 7 tab it works, because pwsh puts its own, newer modules ahead of
+    those on PSModulePath. A process started at sign-in has only those."""
+    if POWERSHELLS["pwsh"] is None:
+        pytest.skip("pwsh is not installed")
+    shipped = r"C:\Program Files\WindowsPowerShell\Modules"
+    monkeypatch.setenv("PSModulePath", shipped)
+    real_updater("import os; print(os.environ['PSModulePath'])")
 
     said, = _update(_layout("codex"))
 
-    log = paths_mod.update_log("codex")
-    assert "exit 3" in said and str(log) in said
-    assert "no network" in log.read_text(encoding="utf-8")
+    assert "[warn]" not in said
+    modules = [paths_mod.norm(p) for p in _printed().strip().split(os.pathsep)]
+    newer = os.path.join(os.path.dirname(POWERSHELLS["pwsh"]), "Modules")
+    assert modules.index(paths_mod.norm(newer)) < modules.index(paths_mod.norm(shipped))
 
 
 @pytest.fixture

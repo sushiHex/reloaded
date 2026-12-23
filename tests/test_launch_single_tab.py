@@ -31,7 +31,7 @@ def spawned(monkeypatch, tmp_path):
 
     monkeypatch.setattr(main_mod.discover_mod, "transcript_index",
                         lambda *a, **k: {})
-    monkeypatch.setattr(main_mod.deploy_mod, "shell_executable", lambda: "pwsh")
+    monkeypatch.setattr(main_mod.deploy_mod.pwsh, "shell_executable", lambda: "pwsh")
 
     import subprocess
 

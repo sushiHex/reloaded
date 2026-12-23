@@ -95,7 +95,7 @@ def _mock_appx_version(monkeypatch, stdout: str, returncode: int = 0):
         # real call's keyword set. The flag it does assert is load-bearing:
         # this runs from `up --unattended`, the logon path under pythonw, so
         # an unflagged console-subsystem child pops a window at every logon.
-        assert kwargs.get("creationflags") == readiness_mod.NO_WINDOW, (
+        assert kwargs.get("creationflags") == readiness_mod.pwsh.NO_WINDOW, (
             "PowerShell spawned without CREATE_NO_WINDOW"
         )
         return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr="")
