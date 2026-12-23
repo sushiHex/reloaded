@@ -185,6 +185,7 @@ def test_a_deploy_logs_its_plan_and_what_is_still_coming(deploy):
     assert "r12" in log and "Launched 13 session(s) in 1 window(s)" in log
     assert "still starting" in log and "reloaded status" in log
     assert "no session started" not in log
+    assert "argv" not in log, "the command lines are the dry run's"
 
 
 def test_every_line_of_the_no_session_report_reaches_the_log(deploy):
@@ -195,6 +196,7 @@ def test_every_line_of_the_no_session_report_reaches_the_log(deploy):
     assert "1 tab(s) opened but no session started" in log
     assert r"    - C:\repos\r0" in log
     assert "trust a directory" in log
+    assert "still starting" not in log
 
 
 @pytest.mark.parametrize("hwnd, why, said", [

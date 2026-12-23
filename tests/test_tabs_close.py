@@ -179,4 +179,3 @@ def test_the_number_closed_is_reported():
         still_open=lambda item: True,
         log=lambda *_: None,
     ) == 1
-

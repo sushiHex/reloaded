@@ -7,6 +7,7 @@ import types
 
 import pytest
 
+import reloaded.discover as discover_mod
 from reloaded.discover import (
     TranscriptInfo,
     read_transcript_info,
@@ -155,6 +156,14 @@ def test_transcript_index_propagates_need_title(tmp_path):
     _write_jsonl(d / "a.jsonl", [{"cwd": r"C:\p"}, {"customTitle": "titled"}])
     assert transcript_index(tmp_path)[norm(r"C:\p")].title == "titled"
     assert transcript_index(tmp_path, need_title=False)[norm(r"C:\p")].title == ""
+
+
+def test_transcript_index_reads_claude_codes_own_directory_unless_told(tmp_path, monkeypatch):
+    monkeypatch.setattr(discover_mod, "default_projects_dir", lambda: tmp_path)
+    (tmp_path / "C--p").mkdir()
+    _write_jsonl(tmp_path / "C--p" / "s.jsonl", [{"cwd": r"C:\p"}])
+
+    assert list(transcript_index()) == [norm(r"C:\p")]
 
 
 def test_transcript_index_picks_the_newest_transcript_per_project(tmp_path):

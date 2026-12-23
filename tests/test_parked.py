@@ -15,7 +15,7 @@ import reloaded.__main__ as main_mod
 from reloaded import capture as capture_mod, deploy as deploy_mod, discover as discover_mod
 from reloaded import parked as parked_mod
 from reloaded.layout import Tab, save
-from reloaded.paths import layout_path, norm, parked_record
+from reloaded.paths import layout_path, norm, parked_dir, parked_record
 from reloaded.win32 import Proc
 
 from conftest import cli_args, make_layout, make_window, MONITORS
@@ -50,6 +50,13 @@ def test_a_record_that_cannot_be_read_is_skipped():
     _park()
     parked_record(SITE, "codex").write_text("{not json", encoding="utf-8")
     assert [r.cwd for r in parked_mod.load_all()] == [APP]
+
+
+def test_reading_the_records_makes_no_directory_for_them():
+    """`status` and every reconcile read them. Only a launcher that parks a
+    tab needs somewhere to write."""
+    assert parked_mod.load_all() == []
+    assert not parked_dir(create=False).exists()
 
 
 def test_unpark_removes_every_kind_s_record_for_the_directory(capsys):
