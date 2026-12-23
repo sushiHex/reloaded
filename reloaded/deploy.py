@@ -524,69 +524,70 @@ class LaunchResult:
     rest_error: str = ""
 
 
-def plan_deploy(
-    lo: Layout,
-    running: Counter,
-    monitors: list[Monitor],
-    sizes: dict[str, int],
-) -> list[PlanEntry]:
-    """Compute exactly what would be launched, without launching it.
+def tab_states(lo: Layout, running: Counter) -> list[list[tuple[str, Tab]]]:
+    """What `up` does with each saved tab, by window and in order: a state,
+    and the tab as it would be launched. The one answer `up` acts on and
+    `status` reports.
 
-    Tabs whose session is already running are skipped, which makes deploy
-    idempotent and therefore safe to re-run after a partial failure.
+    - "running": its session is live, so it is skipped - which makes deploy
+      idempotent and therefore safe to re-run after a partial failure.
+    - "launch".
+    - "missing": its directory is gone. readiness.wait_for_ready deliberately
+      never blocks on this - a deleted repo's directory would never come back -
+      so this is where a stale pinned tab is dropped.
+    - "parked": parked, and open already: skipped like a running session.
+    - "reopen": parked, and closed: opened waiting, with the command its
+      record says it takes back.
+
     `running` (discover.running) is per session: a directory's Codex tab is
-    not skipped because its Claude one is up, and two saved Claude tabs there
-    are not both answered by one live one.
+    not running because its Claude one is, and two saved Claude tabs there are
+    not both answered by one live one. It is spent: what it still counts
+    afterwards is live and in no saved tab.
     """
-    plan: list[PlanEntry] = []
-    index = 0
-    remaining = Counter(running)
     held = parked_mod.by_key(parked_mod.load_all())
     table = win32.process_table() if held else {}
     # One record is one tab: of a directory's saved tabs of its kind, the one
     # saved parked, else the first. Its siblings are ordinary sessions.
     owner: dict = {}
     for prefer_parked in (True, False):
-        for window in lo.windows:
-            for tab in window.tabs:
-                key = session_key(tab)
-                if key in held and key not in owner and (tab.parked or not prefer_parked):
-                    owner[key] = id(tab)
-
-    for position, window in enumerate(lo.windows):
-        to_launch: list[Tab] = []
-        skipped: list[Tab] = []
-        missing: list[Tab] = []
-        for tab in window.tabs:
-            # Parked: what decides is its record, not the layout's flag, which
-            # is only as fresh as the last capture. Open already, it is
-            # skipped like a running session; closed, it opens waiting, with
-            # the command the record says it takes back.
+        for tab in lo.tabs():
             key = session_key(tab)
-            record = held.get(key) if owner.get(key) == id(tab) else None
-            if record is None and tab.parked:
-                # Saved parked, and taken back or unparked since: a session.
-                tab = replace(tab, parked=False)
-            if record is not None:
-                if parked_mod.is_open(record, table):
-                    skipped.append(tab)
-                elif os.path.isdir(tab.cwd):
-                    to_launch.append(replace(
-                        tab, parked=True, command=record.command or tab.command,
-                        session_id="" if record.command else tab.session_id))
-                else:
-                    missing.append(tab)
-                continue
-            if discover.claim_running(remaining, key):
-                skipped.append(tab)
-            elif not os.path.isdir(tab.cwd):
-                # readiness.wait_for_ready deliberately never blocks on this —
-                # a deleted repo's directory would never come back, so this is
-                # the actual point where a stale pinned tab is dropped.
-                missing.append(tab)
-            else:
-                to_launch.append(tab)
+            if key in held and key not in owner and (tab.parked or not prefer_parked):
+                owner[key] = id(tab)
 
+    def state(tab: Tab) -> tuple[str, Tab]:
+        # Parked: what decides is its record, not the layout's flag, which is
+        # only as fresh as the last capture.
+        key = session_key(tab)
+        record = held.get(key) if owner.get(key) == id(tab) else None
+        if record is not None and parked_mod.is_open(record, table):
+            return "parked", tab
+        if record is None and discover.claim_running(running, key):
+            return "running", tab
+        if not os.path.isdir(tab.cwd):
+            return "missing", tab
+        if record is None:
+            return "launch", replace(tab, parked=False)
+        return "reopen", replace(
+            tab, parked=True, command=record.command or tab.command,
+            session_id="" if record.command else tab.session_id)
+
+    return [[state(tab) for tab in window.tabs] for window in lo.windows]
+
+
+def plan_deploy(
+    lo: Layout,
+    running: Counter,
+    monitors: list[Monitor],
+    sizes: dict[str, int],
+) -> list[PlanEntry]:
+    """Compute exactly what would be launched (tab_states), without launching
+    it. `running` is discover.running's."""
+    plan: list[PlanEntry] = []
+    index = 0
+    states = tab_states(lo, Counter(running))
+    for position, (window, tabs) in enumerate(zip(lo.windows, states)):
+        to_launch = [tab for state, tab in tabs if state in ("launch", "reopen")]
         if not to_launch:
             continue
 
@@ -610,8 +611,8 @@ def plan_deploy(
                 state=window.state,
                 rect=rect,
                 tabs=to_launch,
-                skipped=skipped,
-                missing=missing,
+                skipped=[tab for state, tab in tabs if state in ("running", "parked")],
+                missing=[tab for state, tab in tabs if state == "missing"],
                 delays=delays,
                 argv=argv,
                 rest_argv=rest_argv,

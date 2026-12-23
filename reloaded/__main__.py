@@ -260,7 +260,7 @@ def cmd_capture(args) -> int:
     if pruned:
         print(f"[reloaded] pruned {len(pruned)} stale .torn backup(s)")
 
-    unresolved = _unresolved_live_repos(lo, census.live())
+    unresolved = _unresolved_sessions(lo, census.running())
     if not lo.windows:
         if unresolved:
             # Every tab unreadable is the same failed read as some tabs
@@ -270,7 +270,7 @@ def cmd_capture(args) -> int:
             refusal_mod.note(
                 args.layout,
                 f"[reloaded] captured nothing, though {len(unresolved)} "
-                f"repo(s) have a running session — {', '.join(unresolved)}",
+                f"session(s) are running — {', '.join(unresolved)}",
                 _record)
         print("No agent sessions found — nothing captured, existing layout untouched.")
         return 1
@@ -304,8 +304,9 @@ def cmd_capture(args) -> int:
     return 0
 
 
-def _unresolved_live_repos(fresh, live) -> list[str]:
-    """Running sessions that no captured tab accounts for.
+def _unresolved_sessions(fresh, running) -> list[str]:
+    """The directory names of the sessions in `running` (discover.running)
+    that no captured tab accounts for, one per session.
 
     strip_glyph only removes spinner frames it recognises, so an unfamiliar one
     stays attached, the title matches neither the transcript map nor a repo
@@ -315,12 +316,9 @@ def _unresolved_live_repos(fresh, live) -> list[str]:
     long enough to overwrite a good layout. Naming the sessions turns a silent
     drop into something a person can act on.
     """
-    captured = {norm(t.cwd) for w in fresh.windows for t in w.tabs}
-    return sorted(
-        tab_title(cwd)
-        for cwd in live
-        if norm(cwd) not in captured
-    )
+    unseen = running - Counter(layout_mod.session_key(t) for t in fresh.tabs()
+                               if not t.parked)
+    return sorted(tab_title(cwd) for cwd, _kind in unseen.elements())
 
 
 def _capture_shrinkage(fresh, path, census) -> str:
@@ -510,8 +508,8 @@ def _deploy_layout(lo, args) -> int:
     # Built once and reused by both the size guard and the torn-tail repair —
     # this scan walks every transcript on the machine.
     index = discover_mod.transcript_index(need_title=False)
-    plan = deploy_mod.plan_deploy(lo, discover_mod.running(), monitors,
-                                  _transcript_sizes(index))
+    running = discover_mod.running()
+    plan = deploy_mod.plan_deploy(lo, running, monitors, _transcript_sizes(index))
 
     if not plan:
         say(f"All {len(list(lo.tabs()))} session(s) already running — nothing to do.")
@@ -578,7 +576,7 @@ def _deploy_layout(lo, args) -> int:
         blank=True)
 
     elapsed = time.monotonic() - started_at
-    silent = _never_started(plan, results, discover_mod.live_sessions(), elapsed)
+    silent = _never_started(plan, results, discover_mod.running() - running, elapsed)
     if silent:
         say(f"[reloaded] {len(silent)} tab(s) opened but no session started:",
             blank=True)
@@ -598,8 +596,13 @@ def _deploy_layout(lo, args) -> int:
     return 1 if failures else 0
 
 
-def _never_started(plan, results, live, elapsed: float) -> list[str]:
+def _never_started(plan, results, started, elapsed: float) -> list[str]:
     """Tabs THIS deploy opened whose turn has come and gone without a session.
+
+    `started` counts the sessions there are now and were not when it was
+    planned, by layout.session_key: per session, so that a directory's Codex
+    tab stuck at a prompt is not hidden by its Claude one, nor the second of
+    two alike by the first. It is spent.
 
     `elapsed` is how long ago the launches were spawned, and it is the whole
     point. The stagger is a `Start-Sleep` inside each launched shell, not
@@ -626,9 +629,9 @@ def _never_started(plan, results, live, elapsed: float) -> list[str]:
         t.cwd
         for t, delay, spawned_at in _spawn_offsets(plan, results)
         if not t.parked  # opened waiting, on purpose
+        and not discover_mod.claim_running(started, layout_mod.session_key(t))
         and spawned_at is not None
         and spawned_at + delay + deploy_mod.SESSION_START_ALLOWANCE <= elapsed
-        and norm(t.cwd) not in live
     ]
 
 
@@ -1344,7 +1347,7 @@ def cmd_restart(args) -> int:
         # reading of "nothing found" is "nothing is running". Say which
         # sessions are running but unreadable, or a wedged UIA looks like an
         # empty desktop.
-        for name in _unresolved_live_repos(lo, census.live()):
+        for name in _unresolved_sessions(lo, census.running()):
             print(f"    still running but unreadable: {name}")
         return 1
 
@@ -1483,7 +1486,7 @@ class _Status:
     readiness: tuple = (False, "")
     terminal: tuple = (False, "")
     # Per window, per tab, in layout order: "running", "launch", "missing" or
-    # "parked" (parked.py).
+    # "parked", open or not - what `up` would do (deploy.tab_states).
     states: list = field(default_factory=list)
     # (cwd, kind) of every live session no saved tab claimed, one per session.
     orphans: list = field(default_factory=list)
@@ -1530,28 +1533,9 @@ def _collect_status(args) -> _Status:
     s.readiness = readiness_mod.wait_for_ready(lo, timeout=0)
     s.terminal = readiness_mod.check_wt_version()
 
-    # The same per-session answer `up` acts on, so the count is what it would
-    # really do: a directory's Codex tab is not "running" because its Claude
-    # one is.
     unclaimed = s.census.running()
-    held = parked_mod.by_key(records)
-    for w in lo.windows:
-        states = []
-        for t in w.tabs:
-            # What deploy.plan_deploy decides by: the record, open or not.
-            key = layout_mod.session_key(t)
-            if key in held:
-                states.append("parked")
-            elif discover_mod.claim_running(unclaimed, key):
-                states.append("running")
-            else:
-                # deploy.plan_deploy skips a tab whose directory is gone, so
-                # `up` would not launch it either.
-                states.append("launch" if os.path.isdir(t.cwd) else "missing")
-        s.states.append(states)
-    # What is left of `unclaimed` after the layout's tabs took theirs is live
-    # and unsaved - a directory's Codex session beside a saved Claude one
-    # included.
+    s.states = [["parked" if state == "reopen" else state for state, _tab in tabs]
+                for tabs in deploy_mod.tab_states(lo, unclaimed)]
     s.orphans = sorted(unclaimed.elements())
     return s
 
