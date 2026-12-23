@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 
 import pytest
 
@@ -43,26 +44,6 @@ def _layout() -> Layout:
             )
         ],
     )
-
-
-def test_layout_roundtrips_through_json(tmp_path):
-    original = _layout()
-    p = tmp_path / "default.json"
-    save(original, p)
-    restored = load(p)
-    assert restored.to_dict() == original.to_dict()
-
-
-def test_pinned_flag_survives_a_roundtrip(tmp_path):
-    lo = _layout()
-    lo.windows[0].tabs.append(
-        Tab(cwd=r"C:\Users\k\repos\sample-repo", title="sample-repo", pinned=True)
-    )
-    p = tmp_path / "default.json"
-    save(lo, p)
-    restored = load(p)
-    assert restored.windows[0].tabs[-1].pinned is True
-    assert restored.windows[0].tabs[0].pinned is False
 
 
 def test_saved_layout_is_human_readable_json(tmp_path):
@@ -237,8 +218,10 @@ def test_window_id_is_derived_from_position():
     assert [window_id(i) for i in range(3)] == ["w1", "w2", "w3"]
 
 
-def test_loading_a_layout_written_before_id_and_focused_tab_were_dropped(tmp_path):
-    """Older layouts carry `id` and `focused_tab`; they must still load."""
+@pytest.mark.parametrize("agent", [{}, {"agent": None, "command": None}])
+def test_a_layout_from_an_older_version_still_loads(tmp_path, agent):
+    """It carries `id` and `focused_tab`, and no agent; a null in place of one
+    must not defeat the default either."""
     p = tmp_path / "old.json"
     p.write_text(
         json.dumps({
@@ -249,11 +232,29 @@ def test_loading_a_layout_written_before_id_and_focused_tab_were_dropped(tmp_pat
                 "id": "w7", "focused_tab": 3,
                 "monitor": r"\\.\DISPLAY1", "rect": [1, 2, 3, 4],
                 "state": "normal", "dpi": 96,
-                "tabs": [{"cwd": r"C:\repos\a", "title": "a"}],
+                "tabs": [{"cwd": r"C:\repos\a", "title": "a", **agent}],
             }],
         }),
         encoding="utf-8",
     )
     lo = load(p)
     assert lo.windows[0].rect == [1, 2, 3, 4]
-    assert lo.windows[0].tabs[0].cwd == r"C:\repos\a"
+    tab = lo.windows[0].tabs[0]
+    assert (tab.cwd, tab.agent, tab.command) == (r"C:\repos\a", "claude", "")
+
+
+def test_a_save_is_one_rename_of_a_temp_file_of_its_own(tmp_path, monkeypatch):
+    """The reconcile task saves every five minutes forever; capture, restart
+    and the editor save on demand. Two of them sharing one `default.json.tmp`
+    could rename a half-written layout into place. Bytes, not text mode: the
+    same file on every Python, with no newline translation."""
+    moved, replace, path = [], os.replace, tmp_path / "default.json"
+    monkeypatch.setattr(os, "replace", lambda src, dst: (
+        moved.append(os.path.basename(src)), replace(src, dst)))
+
+    save(_layout(), path)
+
+    assert moved == [f"default.json.{os.getpid()}.tmp"]
+    assert [p.name for p in tmp_path.iterdir()] == ["default.json"], "left something behind"
+    assert b"\r" not in path.read_bytes()
+    assert load(path).to_dict() == _layout().to_dict()

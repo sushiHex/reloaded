@@ -217,3 +217,14 @@ def test_a_command_never_arrives_without_a_kind(monkeypatch, proc):
     kind, command = discover_mod.session_launch(7)
 
     assert not (command and not kind), (kind, command)
+
+
+def test_an_uppercase_command_still_names_its_agent(fake_processes):
+    """Windows paths are case-insensitive, so argv[0] arrives in whatever case
+    the launcher used. A case-sensitive miss does not give a wrong answer - it
+    gives none, and the relaunch then comes from a default instead of from
+    what was running."""
+    fake_processes.add(7, "CODEX.EXE", argv=[r"C:\x\CODEX.EXE", "resume"],
+                       fail={"name": OSError("denied")})
+
+    assert discover_mod.session_launch(7)[0] == "codex"
