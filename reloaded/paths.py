@@ -85,6 +85,11 @@ def log_path() -> pathlib.Path:
     return state_dir() / "reloaded.log"
 
 
+def update_log(kind: str) -> pathlib.Path:
+    """What an agent kind's updater last printed (readiness.update_agents)."""
+    return state_dir() / f"update-{kind}.log"
+
+
 def stamped(message: str) -> str:
     """A line for the log: every writer stamps it the same way."""
     return f"{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}  {message}"

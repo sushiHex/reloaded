@@ -459,7 +459,7 @@ def _agent_processes(table: dict) -> Iterator[tuple[int, str, str]]:
 
 
 def _serving(proc, kind: str, unreadable: bool = False) -> bool:
-    """Whether an agent process is one of its kind's background servers
+    """Whether an agent process is one of its kind's background processes
     (agents.Agent.services), judged by its subcommand: the desktop app starts
     one as `codex.exe -c ... app-server`. Its command line is read only for a
     kind that has any. An unreadable one counts as `unreadable`: a session

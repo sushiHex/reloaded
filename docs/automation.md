@@ -77,6 +77,22 @@ required agent executables, and saved monitors. A Codex-only layout does not
 wait for Claude Code. Missing directories are reported and skipped rather than
 holding up every launch.
 
+Before opening any tab, it runs `codex update` once if the layout has a Codex
+tab and no Codex session is running. The restore waits up to 120 seconds for it;
+a slower update finishes in the background, and a failed one is logged, with the
+tabs opening on the installed version either way. Claude Code updates itself.
+
+Codex also has a startup menu of its own, "Update available", which holds every
+restored Codex tab until you answer it. Reloaded does not change Codex's
+settings; to turn the menu off, put this above the first `[section]` of
+`~/.codex/config.toml`:
+
+```toml
+check_for_update_on_startup = false
+```
+
+Codex then updates only at sign-in, or when you run `codex update`.
+
 When readiness times out, Reloaded logs the reason and still attempts deployment
 using the available monitors. It checks the Terminal version and logs placement
 warnings. An opened window is not proof that an agent started; inspect the log
@@ -108,6 +124,7 @@ automation, so a later sign-in can restore the saved layout again.
 | --- | --- |
 | `~/.reloaded/layouts/<name>.json` | Saved windows, tabs, geometry, and launch commands. |
 | `~/.reloaded/reloaded.log` | Unattended deployment output, readiness results, crash reports, and every change a capture made to the layout. |
+| `~/.reloaded/update-codex.log` | What the last `codex update` before a restore printed. |
 | `~/.reloaded/refusals/` | Which capture refusal the log last reported, one file per layout, so a repeating one is not written every run. |
 | `~/.reloaded/restart/` | Short-lived restart markers. |
 | `~/.reloaded/relaunch/` | Launcher scripts used to upgrade hand-started tabs. |
@@ -161,5 +178,6 @@ point of writing them down.
 | Capture refuses to replace a layout | Previously saved sessions are still running but did not match captured tabs. Let windows settle and retry; use `--force` only to accept that omission. |
 | Logon restores nothing | Inspect `reloaded.log`, confirm the saved layout exists, check the registered package path, and re-run `install-tasks`, which checks the scheduled interpreter. |
 | A tab opens without an agent | Read the tab's startup error or trust prompt. Verify the captured executable is on PATH and the repository exists. |
+| Restored Codex tabs wait at "Update available" | Set `check_for_update_on_startup = false` in `~/.codex/config.toml`; see [What unattended mode does](#what-unattended-mode-does). |
 | `down` or `restart` times out | Read the per-session result. Active prompts can consume quit keys; finish the work and retry the intended target. A waiting restart marker may still be active. |
 | Geometry is wrong | Check `reloaded status` for changed monitors and the Terminal version. Placement can fall back when a window cannot be identified. |
