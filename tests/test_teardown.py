@@ -394,15 +394,21 @@ def test_a_tab_opened_during_teardown_keeps_its_window_open(world):
     assert "gained a tab" in _said(world)
 
 
-def test_a_window_that_cannot_be_read_is_still_closed(world):
-    """Not evidence that something is in it, and this check only ever gates
-    NOT closing: failing closed would strand a window on every UIA hiccup."""
+@pytest.mark.parametrize("quits_on, closed", [(1, [1]), (None, [])])
+def test_a_window_that_cannot_be_read_is_closed_unless_a_session_is_left(
+        world, quits_on, closed):
+    """Unreadable is not evidence that something is in it: read as that, it
+    would strand a window on every UIA hiccup. A session that never quit is,
+    and needs no reading."""
     def unreadable(hwnd):
         raise OSError("uia")
 
     world.desk.uiautomation.ControlFromHandle = unreadable
+    world.quits_on = quits_on
 
-    assert teardown_mod.execute_down([world.plan()], log=world.log)["closed"] == [1]
+    result = teardown_mod.execute_down([world.plan()], log=world.log)
+
+    assert result["closed"] == world.desk.close_attempts == closed
 
 
 def test_execute_down_never_types_into_a_window_that_did_not_actually_foreground(world):
