@@ -19,6 +19,7 @@ and a test that forgets gets a loud error instead of a wrecked desktop.
 """
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -28,10 +29,20 @@ import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from reloaded.agents import AGENTS  # noqa: E402
 from reloaded.layout import LAYOUT_VERSION, Layout, Monitor, Tab, Window  # noqa: E402
 
 # Every uiautomation attribute reached for during the current test.
 _TRIPS: list = []
+
+# What no test may start for real. The agents come from agents.AGENTS, the one
+# place kinds differ, so a third kind is blocked the day it is added rather
+# than the day someone remembers this list.
+_AGENTS = {os.path.splitext(exe.lower())[0]
+           for agent in AGENTS.values() for exe in (agent.process, agent.binary)}
+_FORBIDDEN = {"wt", "wscript", "pyw"} | _AGENTS
+_AGENT_BY_PATH = re.compile(
+    rf"[\\/](?:{'|'.join(sorted(_AGENTS))})\.(?:exe|com|cmd|bat|ps1)\b", re.IGNORECASE)
 
 
 class _PoisonedUIAutomation:
@@ -75,7 +86,7 @@ def pytest_configure(config):
 
 
 @pytest.fixture(autouse=True)
-def _no_real_desktop_effects(monkeypatch, request):
+def _no_real_desktop_effects(monkeypatch, request, tmp_path_factory):
     """Keep the suite off the real desktop. autouse, so it cannot be forgotten.
 
     What is blocked, and why:
@@ -156,24 +167,20 @@ def _no_real_desktop_effects(monkeypatch, request):
     # relaunch script, and blocking that would cost more than it saves. What
     # nothing may do is open a terminal window or start an agent.
     #
-    # The agents come from agents.AGENTS, the one place kinds differ, so a
-    # third kind is blocked the day it is added rather than the day someone
-    # remembers this list. Each name is listed with and without `.exe`: the
-    # check below compares the bare stem as well, so either spelling of a
-    # launch is caught.
+    # By name, with or without an extension (_FORBIDDEN) - and an agent named
+    # by its path anywhere in the command line (_AGENT_BY_PATH), which is how
+    # a shell is told to start one. Only a stub of an agent, which a test
+    # writes under pytest's temporary directory, may be named that way.
     _real_popen = subprocess.Popen
-    import reloaded.agents as agents_mod
-
-    _forbidden = {"wt", "wt.exe", "wscript", "wscript.exe", "pyw", "pyw.exe"}
-    for agent in agents_mod.AGENTS.values():
-        for exe in (agent.process, agent.binary):
-            stem = os.path.splitext(exe.lower())[0]
-            _forbidden |= {stem, stem + ".exe"}
+    stubs = re.compile(re.escape(str(tmp_path_factory.getbasetemp())) + r"[^'\"\s]*",
+                       re.IGNORECASE)
 
     def _guarded_popen(argv, *a, **kw):
-        head = argv[0] if isinstance(argv, (list, tuple)) and argv else argv
-        name = os.path.basename(str(head)).lower()
-        if name in _forbidden or os.path.splitext(name)[0] in _forbidden:
+        words = [str(w) for w in argv] if isinstance(argv, (list, tuple)) else [str(argv)]
+        line = " ".join(words)
+        by_path = _AGENT_BY_PATH.search(stubs.sub("", line))
+        name = os.path.basename(by_path.group() if by_path else words[0]).lower()
+        if by_path or os.path.splitext(name)[0] in _FORBIDDEN:
             raise AssertionError(
                 f"a test tried to launch {name!r} for real. That opens a "
                 "window on the user's desktop, or starts an agent. Stub the "
@@ -183,7 +190,7 @@ def _no_real_desktop_effects(monkeypatch, request):
         # Any process bootstrapped from relaunch, not one function name: the
         # helper is started through an intermediate, and a name-based guard
         # is the kind a rename walks straight past.
-        if "reloaded.relaunch import" in " ".join(map(str, argv if isinstance(argv, (list, tuple)) else [argv])):
+        if "reloaded.relaunch import" in line:
             raise AssertionError(
                 "a test tried to start relaunch's helper for real. It is "
                 "detached, outlives the suite, and types /exit into the "
@@ -280,16 +287,16 @@ def _no_real_state_dir(monkeypatch, tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def _fresh_shell_lookup():
-    """deploy.shell_executable caches its PATH lookup for the process. A test
+    """pwsh.shell_executable caches its PATH lookup for the process. A test
     that narrows PATH (test_restart_loop's stub directory) and resolves it
     there would leave "powershell" cached for every later test in that
     process - which, under xdist, depends on which worker drew what. Each
     test starts and ends with nothing cached."""
-    import reloaded.deploy as deploy_mod
+    import reloaded.pwsh as pwsh_mod
 
     # Held, not looked up again after: a test may have swapped the name
     # for a lambda by then.
-    lookup = deploy_mod.shell_executable
+    lookup = pwsh_mod.shell_executable
     lookup.cache_clear()
     yield
     lookup.cache_clear()
@@ -374,7 +381,7 @@ def key_log(fake_desktop, fake_clock):
 
 
 # The shells the tab loop runs in: pwsh 7 where installed, and Windows
-# PowerShell 5.1, deploy.shell_executable's fallback. Resolved at import,
+# PowerShell 5.1, pwsh.shell_executable's fallback. Resolved at import,
 # before any fixture narrows PATH to a stub directory.
 POWERSHELLS = {"pwsh": shutil.which("pwsh"), "powershell": shutil.which("powershell")}
 

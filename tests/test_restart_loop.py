@@ -7,7 +7,7 @@ stops, nor a guard that fires from one that is merely present. So these run the
 real command in a real shell, with a stub on PATH standing in for `claude`.
 
 Every test here runs under each installed PowerShell (conftest's `shell_exe`):
-pwsh 7, and Windows PowerShell 5.1, deploy.shell_executable's fallback. A
+pwsh 7, and Windows PowerShell 5.1, pwsh.shell_executable's fallback. A
 tab keeps the shell it was opened with, so the loop has to hold in both.
 """
 from __future__ import annotations

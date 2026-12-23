@@ -20,7 +20,7 @@ CWD = r"C:\repos\beta"
 
 @pytest.fixture(autouse=True)
 def _pin_shell(monkeypatch):
-    monkeypatch.setattr(deploy_mod, "shell_executable", lambda: "pwsh")
+    monkeypatch.setattr(deploy_mod.pwsh, "shell_executable", lambda: "pwsh")
 
 
 def test_a_codex_tab_uses_the_codex_default():

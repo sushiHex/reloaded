@@ -139,6 +139,17 @@ def test_launching_an_agent_is_refused():
         subprocess.Popen([r"C:\Users\k\bin\claude.exe", "--continue"])
 
 
+@pytest.mark.parametrize("path", [
+    r"C:\Users\k\bin\codex.exe", r"D:\it''s here\CLAUDE.cmd", "C:/tools/codex.ps1"])
+def test_an_agent_started_through_a_shell_is_refused(path):
+    """What readiness.update_agents launches: the shell is the program, and
+    the agent only a word in its command."""
+    import subprocess
+
+    with pytest.raises(AssertionError, match="starts an agent"):
+        subprocess.Popen(["pwsh", "-Command", f"& '{path}' 'update'"])
+
+
 def test_a_full_path_to_a_terminal_is_still_caught():
     """Blocked on the basename, so an absolute path does not slip past."""
     import subprocess

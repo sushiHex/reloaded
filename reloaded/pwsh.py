@@ -1,7 +1,9 @@
 """PowerShell: one rule for the single-quoted literals every module writes,
-and one way to run a script."""
+which one a tab runs, and one way to run a script."""
 from __future__ import annotations
 
+import functools
+import shutil
 import subprocess
 
 # Every character PowerShell reads as a single quote - the ASCII one and four
@@ -32,6 +34,23 @@ def escape(s: str) -> str:
 def literal(s: str) -> str:
     """`s` as a complete PowerShell single-quoted string."""
     return "'" + escape(s) + "'"
+
+
+@functools.lru_cache(maxsize=1)
+def shell_executable() -> str:
+    """The shell a tab runs: PowerShell 7 (pwsh) if installed, else the Windows
+    PowerShell 5.1 that ships with every supported Windows version.
+
+    pwsh is a separate install (winget/Store) that most machines do not have
+    by default. Assuming it exists breaks every tab on day one for anyone
+    without it: the shell fails to start, `claude` never launches, but `up`
+    still reports the window "launched" since wt itself opened successfully —
+    silently dead sessions, not a visible error. Both shells accept the same
+    `$env:X='...'; Write-Host ...` syntax used here (verified), so no other
+    change is needed for the fallback. Cached: this is one filesystem PATH
+    probe, not something that changes mid-process.
+    """
+    return "pwsh" if shutil.which("pwsh") else "powershell"
 
 
 def run(script: str, timeout: float | None = None) -> subprocess.CompletedProcess:

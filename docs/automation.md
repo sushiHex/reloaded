@@ -77,10 +77,12 @@ required agent executables, and saved monitors. A Codex-only layout does not
 wait for Claude Code. Missing directories are reported and skipped rather than
 holding up every launch.
 
-Before opening any tab, it runs `codex update` once if the layout has a Codex
-tab and no Codex session is running. The restore waits up to 120 seconds for it;
-a slower update finishes in the background, and a failed one is logged, with the
-tabs opening on the installed version either way. Claude Code updates itself.
+Before opening any tab, it runs `codex update` once, in the PowerShell its tabs
+use, if the layout has a Codex tab and no Codex session is running. The restore
+waits up to 120 seconds for it and logs whether it succeeded; a slower update
+finishes in the background, reporting only to `~/.reloaded/update-codex.log`.
+Either way the tabs open, on whichever version is installed by then. Claude Code
+updates itself.
 
 Codex also has a startup menu of its own, "Update available", which holds every
 restored Codex tab until you answer it. Reloaded does not change Codex's

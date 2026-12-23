@@ -54,6 +54,18 @@ def test_readiness_runs_through_it(monkeypatch):
     assert seen == [10]
 
 
+@pytest.mark.parametrize("found, expected", [
+    ({"pwsh": r"C:\pwsh.exe"}, "pwsh"),
+    ({}, "powershell"),
+])
+def test_a_tab_runs_pwsh_only_where_it_is_installed(monkeypatch, found, expected):
+    """pwsh is a separate install most machines don't have. Assuming it exists
+    silently kills every launched tab: the shell fails to start, but wt itself
+    opened fine, so `up` still reports success."""
+    monkeypatch.setattr(pwsh.shutil, "which", found.get)
+    assert pwsh.shell_executable() == expected
+
+
 def test_the_bootstrap_puts_the_package_first(tmp_path):
     """A path holding both quote kinds still reads back as itself: repr()
     writes the literal, and the result is valid Python."""
