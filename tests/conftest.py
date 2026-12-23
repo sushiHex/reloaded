@@ -17,6 +17,8 @@ Every entry point that touches the desktop is therefore blocked at the module
 boundary for the whole suite. A test that needs one must stub it deliberately,
 and a test that forgets gets a loud error instead of a wrecked desktop.
 """
+import functools
+import itertools
 import os
 import pathlib
 import re
@@ -255,8 +257,17 @@ def _no_real_desktop_effects(monkeypatch, request, tmp_path_factory):
             "tabs.list_tab_items, or a fake uiautomation module.",
             pytrace=False)
 
+
+@pytest.fixture(scope="session")
+def _state_dirs(tmp_path_factory):
+    """Where each test's state directory goes, and their numbers. One
+    directory from pytest for the session: it lists every earlier one to
+    number the next, so one a test cost the most of any fixture here."""
+    return tmp_path_factory.mktemp("reloaded-state"), itertools.count()
+
+
 @pytest.fixture(autouse=True)
-def _no_real_state_dir(monkeypatch, tmp_path_factory):
+def _no_real_state_dir(monkeypatch, _state_dirs):
     """Keep the suite out of the user's real ~/.reloaded. autouse, so it
     cannot be forgotten.
 
@@ -277,12 +288,19 @@ def _no_real_state_dir(monkeypatch, tmp_path_factory):
 
     Beside each test's `tmp_path` rather than inside it: a test that lists its
     own tmp_path is entitled to see only what it put there, and one of them
-    asserts exactly that.
+    asserts exactly that. Made when first asked for, which most tests never do.
     """
-    root = tmp_path_factory.mktemp("reloaded-state")
     import reloaded.paths as paths_mod
 
-    monkeypatch.setattr(paths_mod, "state_dir", lambda: root)
+    base, numbers = _state_dirs
+    root = base / str(next(numbers))
+
+    @functools.cache
+    def state_dir():
+        root.mkdir()
+        return root
+
+    monkeypatch.setattr(paths_mod, "state_dir", state_dir)
 
 
 @pytest.fixture(autouse=True)
