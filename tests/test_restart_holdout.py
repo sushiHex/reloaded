@@ -22,14 +22,17 @@ def _holdout(shell=SHELL):
         agent="claude", command="", size_bytes=0, shell=shell)
 
 
-def test_a_holdout_is_told_what_is_really_left(capsys):
-    main_mod.shell_marker(SHELL.pid).write_text("restart", encoding="utf-8")
+def test_a_holdout_is_told_what_is_really_left(capsys, fake_clock):
+    marker = main_mod.shell_marker(SHELL.pid)
+    marker.write_text("restart", encoding="utf-8")
+    written = time.time() - 50
+    os.utime(marker, (written, written))
 
     main_mod._report_never_exited(_holdout())
 
     out = capsys.readouterr().out
     assert "still armed" in out
-    assert "2 min" not in out, "it is quoting the TTL as a constant"
+    assert f"next {deploy_mod.RESTART_MARKER_TTL_SECONDS - 50}s" in out
 
 
 def test_an_expired_marker_is_not_described_as_armed(capsys):

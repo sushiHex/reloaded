@@ -33,44 +33,6 @@ from reloaded.deploy import (
 
 CWD = r"C:\repos\stub-repo"
 
-# What the profile probe prints, and exits with, when `claude` would not
-# run this test's stub.
-_SHADOWED = "RELOADED-TEST-SHADOWED"
-_SHADOWED_EXIT = 97
-
-
-def _refuse_a_shadowed_claude(stub) -> str:
-    """PowerShell, run ahead of the launcher once the profile has loaded,
-    that ends the shell before anything runs unless `claude` is the stub.
-
-    The stub works by owning PATH, and that is enough for an executable
-    lookup. It is not enough for a function or an alias: PowerShell resolves
-    those FIRST, so a profile defining `claude` would run the real one - with
-    `--dangerously-skip-permissions --continue`, in a temp directory, for real.
-
-    Nothing on this machine does that today. This exists so that the day
-    someone adds it, the test says so instead of quietly starting an agent.
-    Asked in the launcher's own shell, after its own profile, rather than in
-    a second shell started only to ask: that was a shell start per run, and
-    it asked a different process than the one that would run `claude`.
-
-    Fails closed: the answer is 'OK' only when the lookup positively names
-    the stub file, and any error inside - a profile that redefines a cmdlet
-    the probe uses, say - is caught and is not 'OK'. The check outside the
-    block is a string comparison, which cannot fail, so there is no error
-    path that falls through to the launcher.
-    """
-    return ("$testProbe = & { $ErrorActionPreference = 'Stop'; try { "
-            "$c = @(Get-Command claude); "
-            "if ($c.Count -lt 1) { 'none|' } "
-            "elseif ($c[0].CommandType -ne 'Application' -or -not "
-            f"[string]::Equals([string]$c[0].Source, {pwsh_mod.literal(str(stub))}, "
-            "[StringComparison]::OrdinalIgnoreCase)) "
-            "{ [string]$c[0].CommandType + '|' + [string]$c[0].Source } "
-            "else { 'OK' } } catch { 'error|' + [string]$_ } }; "
-            f"if ($testProbe -cne 'OK') {{ \"{_SHADOWED}|$testProbe\"; "
-            f"exit {_SHADOWED_EXIT} }}; ")
-
 
 def _own_marker() -> str:
     """The PowerShell expression naming the running shell's own marker -
@@ -95,8 +57,16 @@ def run_launcher(monkeypatch, tmp_path, shell_exe):
     The stub appends a line per invocation, so the return value is the number
     of times the loop actually launched a session. A marker given is the
     shell's own (paths.shell_marker), the only one the loop reads.
+
+    Every run is of the exact string wt is handed, put back through wt's
+    documented unescape: what the shell of a real tab receives. And every
+    run's state directory is spelt like the loop itself - found by review, the
+    loop's text was once split at its first `while ($true)`, which a home
+    directory can spell.
     """
-    monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: tmp_path)
+    state = tmp_path / "while ($true)"
+    state.mkdir()
+    monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: state)
     pending = tmp_path / "pending.request"
     # Where the loop looks for this directory's conversations: none, unless a
     # test files one.
@@ -111,7 +81,6 @@ def run_launcher(monkeypatch, tmp_path, shell_exe):
     monkeypatch.setenv("PATH", str(tmp_path) + ";" + str(pathlib.Path().cwd()))
 
     def _run(*, marker_body: str | None = None, marker_age_seconds: float = 0.0,
-             through_wt_escaping: bool = False, load_profile: bool = False,
              answers: str = "", after: str = "", parked: bool = False,
              before: str = ""):
         if tally.exists():
@@ -121,54 +90,20 @@ def run_launcher(monkeypatch, tmp_path, shell_exe):
             if marker_age_seconds:
                 old = time.time() - marker_age_seconds
                 os.utime(pending, (old, old))
-        if through_wt_escaping:
-            # The exact string wt is handed, put back through wt's documented
-            # unescape. Production never passes launcher_command() to a shell
-            # directly - it goes through _wt_escape first - so a test that
-            # skips that boundary proves PowerShell parsing and nothing about
-            # what PowerShell actually receives.
-            cmd = new_tab_args(CWD, launcher_command(CWD, 0, 0))[-1].replace("\\;", ";")
-        else:
-            cmd = launcher_command(CWD, 0, 0, parked=parked)
-        probe = _refuse_a_shadowed_claude(stub) if load_profile else ""
-        cmd = probe + _own_marker_prelude(pending) + before + cmd
-        argv = [shell_exe] + ([] if load_profile else ["-NoProfile"]) + ["-Command", cmd + after]
+        cmd = new_tab_args(CWD, launcher_command(CWD, 0, 0, parked=parked))[-1]
+        cmd = _own_marker_prelude(pending) + before + cmd.replace("\\;", ";") + after
         # The tab's answers when its session ends (deploy.ended_prompt); end
         # of input hands the shell back, so the launcher finishes.
-        proc = subprocess.run(
-            argv, input=answers, capture_output=True, text=True, timeout=60,
-            cwd=str(tmp_path),
-        )
-        if load_profile and proc.returncode == _SHADOWED_EXIT and _SHADOWED in proc.stdout:
-            seen = proc.stdout.split(_SHADOWED + "|", 1)[1].strip()
-            pytest.skip(
-                f"the PowerShell profile resolves `claude` to {seen!r} rather "
-                "than this test's stub - running it would launch the real agent")
+        proc = subprocess.run([shell_exe, "-NoProfile", "-Command", cmd],
+                              input=answers, capture_output=True, text=True,
+                              timeout=60, cwd=str(tmp_path))
         runs = len(tally.read_text(encoding="ascii").split()) if tally.exists() else 0
         head, tail = paths_mod.shell_marker_parts()
-        left = bool(list(tmp_path.glob(f"{pathlib.Path(head).name}*{tail}*")))
+        left = bool(list(state.glob(f"{pathlib.Path(head).name}*{tail}*")))
         return runs, left, proc
 
-    _run.shell = shell_exe
+    _run.shell, _run.tally = shell_exe, tally
     return _run
-
-
-def test_without_a_marker_the_session_launches_once(run_launcher):
-    """And its end is an ordinary quit. The stub is written moments before the
-    run - well within the updated-agent window - but before the session
-    started, so it is no update."""
-    runs, marker_left, proc = run_launcher()
-    assert runs == 1, proc.stderr
-    assert not marker_left
-    assert "was updated" not in proc.stdout
-    assert "ended. Enter starts it again" in proc.stdout
-
-
-def test_enter_starts_the_ended_session_again_in_its_tab(run_launcher):
-    """Quitting to restart is common; the tab waits instead of closing."""
-    runs, _marker_left, proc = run_launcher(answers="\n\n")
-    assert runs == 3, proc.stderr
-    assert "ended. Enter starts it again" in proc.stdout
 
 
 # How each installer leaves the agent's file (measured): Claude Code's
@@ -250,16 +185,24 @@ def test_an_install_dated_in_the_future_is_no_update(run_launcher, tmp_path):
     assert (tmp_path / "claude.cmd").stat().st_mtime > time.time() + 3600
 
 
-def test_a_typed_command_is_not_replayed_because_the_agent_updated(run_launcher):
-    """What ran was not the agent, so an install landing meanwhile - here the
-    typed command does it itself - says nothing about why it ended."""
+def test_a_typed_command_runs_once_in_the_session_s_place(run_launcher):
+    """With no request the session runs once and the tab waits. A command typed
+    there - relaunch's helper types a resume, and a teardown resend's `/exit`
+    can land there as text - runs in its place, and the tab waits again.
+
+    Neither end is an update. The stub is written moments before the run, well
+    within the updated-agent window but before the session started; and what
+    ran next was not the agent, so the install the typed command makes says
+    nothing about why it ended."""
     touch = "(Get-Item -LiteralPath (Get-Command claude).Source).LastWriteTime=Get-Date; 'typed-ran'"
-    runs, _m, proc = run_launcher(answers=touch + "\n")
+    runs, left, proc = run_launcher(answers=touch + "\n", after="; 'AFTER'")
     assert runs == 1, proc.stderr
+    assert not left
     # Once as the typed line echoed back, once as its output.
     assert proc.stdout.splitlines().count("typed-ran") == 1, proc.stdout
     assert proc.stdout.count("ended. Enter starts it again") == 2
     assert "was updated" not in proc.stdout
+    assert "AFTER" in proc.stdout
 
 
 def _record():
@@ -267,62 +210,39 @@ def _record():
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
-def test_park_records_the_tab_and_keeps_it_waiting(run_launcher):
-    """Typed at the ended prompt, `P` is not run: the shell records the
-    tab - its directory, kind, the command it takes back, and itself - and
-    asks again under a prompt that says it is parked. End of input leaves it
-    parked."""
-    runs, _m, proc = run_launcher(answers="p\n")  # either case
+def test_park_records_the_tab_and_ignores_anything_but_enter(run_launcher):
+    """Typed at the ended prompt, `P` is not run: the shell records the tab -
+    its directory, kind, the agent command it takes back (not one typed
+    earlier), and itself - and asks again under a prompt that says it is
+    parked. Keystrokes meant for another window - a teardown's `/exit`, typing
+    in a window that took the focus - must not start the session and take the
+    conversation back. End of input leaves it parked."""
+    runs, _m, proc = run_launcher(answers="'typed-ran'\np\n/exit\nhello\n")  # either case
     assert runs == 1, proc.stderr
-    assert "stub-repo is parked" in proc.stdout
+    assert proc.stdout.splitlines().count("typed-ran") == 1, proc.stdout
+    assert proc.stdout.count("stub-repo is parked") == 3
     assert "[P] parks it" in proc.stdout
     record = _record()
     assert record is not None, proc.stderr
     assert record["cwd"] == CWD and record["agent"] == "claude"
     assert record["command"].startswith("claude ")
     assert record["shell_pid"] > 0 and record["shell_created"] > 0
-    records = parked_mod.load_all()
-    assert [r.key for r in records] == [(paths_mod.norm(CWD), "claude")]
+    assert [r.key for r in parked_mod.load_all()] == [(paths_mod.norm(CWD), "claude")]
 
 
 def test_enter_takes_a_parked_tab_back(run_launcher):
-    runs, _m, proc = run_launcher(answers="P\n\n")
-    assert runs == 2, proc.stderr
-    assert _record() is None
-
-
-def test_a_tab_opened_parked_starts_no_session_until_enter(run_launcher):
-    """A restore reopens a parked tab waiting, and its new shell records
-    itself: the one that parked it is gone."""
-    runs, _m, proc = run_launcher(parked=True)
-    assert runs == 0, proc.stderr
-    assert "stub-repo is parked" in proc.stdout
-    assert _record() is not None
-
-    runs, _m, proc = run_launcher(parked=True, answers="\n")
-    assert runs == 1, proc.stderr
-    assert _record() is None
-
-
-def test_a_parked_tab_ignores_anything_but_enter(run_launcher):
-    """Keystrokes meant for another window - a teardown's `/exit`, typing in
-    a window that took the focus - must not start the session and take the
-    conversation back."""
-    runs, _m, proc = run_launcher(answers="P\n/exit\nhello\n")
-    assert runs == 1, proc.stderr
-    assert _record() is not None
-    assert proc.stdout.count("stub-repo is parked") == 3
-
-
-def test_park_records_the_agent_command_not_a_typed_one(run_launcher):
-    """A command typed at the prompt ran last; the record - and Enter at the
-    parked prompt - take back the agent, as a restored tab would."""
+    """With the agent, as a restored tab would - not with the command typed
+    before it was parked."""
     runs, _m, proc = run_launcher(answers="'typed-ran'\nP\n\n")
     assert runs == 2, proc.stderr
     assert proc.stdout.splitlines().count("typed-ran") == 1, proc.stdout
+    assert _record() is None
 
-    run_launcher(answers="'typed-ran'\nP\n")
-    assert _record()["command"].startswith("claude ")
+
+def test_a_tab_opened_parked_starts_its_session_on_enter(run_launcher):
+    runs, _m, proc = run_launcher(parked=True, answers="\n")
+    assert runs == 1, proc.stderr
+    assert _record() is None
 
 
 def test_park_records_a_marker_s_exact_resume(run_launcher):
@@ -334,9 +254,9 @@ def test_park_records_a_marker_s_exact_resume(run_launcher):
 def test_a_park_that_cannot_be_recorded_leaves_the_tab_unparked(run_launcher):
     """A tab that reads as parked with no record is one a restore starts."""
     path = paths_mod.parked_record(CWD, "claude")
-    # A directory where the record is first written: the write throws.
-    path.with_name(path.name + ".tmp").mkdir()
-    runs, _m, proc = run_launcher(answers="P\n\n")
+    path.write_text("{}", encoding="utf-8")
+    with path.open():  # held open, the record cannot be moved into its place
+        runs, _m, proc = run_launcher(answers="P\n\n")
     assert "could not park this tab" in proc.stdout
     assert "stub-repo is parked" not in proc.stdout
     assert runs == 2, proc.stderr
@@ -344,15 +264,16 @@ def test_a_park_that_cannot_be_recorded_leaves_the_tab_unparked(run_launcher):
 
 def test_a_parked_tab_is_open_exactly_while_its_shell_runs(run_launcher, tmp_path,
                                                            real_processes):
-    """The record names its shell by pid and PowerShell's StartTime;
-    parked.is_open checks them against the kernel's process list. Measured
-    here rather than assumed: the two clocks have to agree."""
-
+    """A restore reopens a parked tab waiting, with no session, and its new
+    shell records itself: the one that parked it is gone. The record names
+    that shell by pid and PowerShell's StartTime; parked.is_open checks them
+    against the kernel's process list. Measured here rather than assumed: the
+    two clocks have to agree."""
     from reloaded import win32
 
     cmd = launcher_command(CWD, 0, 0, parked=True)
     proc = subprocess.Popen([run_launcher.shell, "-NoProfile", "-Command", cmd], stdin=subprocess.PIPE,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                             cwd=str(tmp_path))
     try:
         deadline = time.time() + 30
@@ -362,29 +283,18 @@ def test_a_parked_tab_is_open_exactly_while_its_shell_runs(run_launcher, tmp_pat
         assert record.shell_pid == proc.pid
         assert parked_mod.is_open(record, win32.process_table())
     finally:
-        proc.stdin.close()
-        proc.wait(timeout=30)
+        out, _err = proc.communicate(timeout=30)
     assert not parked_mod.is_open(record, win32.process_table())
+    assert "stub-repo is parked" in out
+    assert not run_launcher.tally.exists(), "a session was started"
 
 
-def test_a_typed_command_runs_in_the_session_s_place(run_launcher, tmp_path):
-    """relaunch's helper types a resume command there when no loop took its
-    marker; a teardown resend's `/exit` can land there as text. Either runs
-    in place of the session - not the session itself - and the tab waits
-    again afterwards."""
-    runs, _m, proc = run_launcher(answers="'typed-ran'\n", after="; 'AFTER'")
-    assert runs == 1, proc.stderr
-    assert "typed-ran" in proc.stdout and "AFTER" in proc.stdout
-    assert proc.stdout.count("ended. Enter starts it again") == 2
-
-
-def test_a_typed_command_is_restarted_by_a_marker(run_launcher, tmp_path, monkeypatch):
+def test_a_typed_command_is_restarted_by_a_marker(run_launcher, tmp_path):
     """Found by review: run outside the loop, a typed agent ignored the
     restart marker `restart <repo>` armed, and the restart failed with the
     tab still open. The stub stands in for an agent typed at the prompt that
     `restart` then asks to quit: it files the shell's own marker on its first
     run, and the loop brings it back."""
-    monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: tmp_path)
     tally = tmp_path / "runs.txt"
     (tmp_path / "typed.ps1").write_text(
         f"Add-Content -LiteralPath {pwsh_mod.literal(str(tally))} 'typed'\n"
@@ -401,15 +311,19 @@ def test_a_typed_command_is_restarted_by_a_marker(run_launcher, tmp_path, monkey
 
 
 def test_down_s_stop_overwrites_a_restart_left_armed(run_launcher, tmp_path):
-    """Found by review: a `restart` that timed out leaves its marker armed,
-    and a `down` right after would have had the session restarted under it.
-    The stop is written into the same file, over it. A PowerShell stub runs
-    in the loop's own process, so its `$PID` is the loop shell's."""
+    """`down` writes `stop` into the shell's marker before quitting its
+    session, and the tab closes as tabs always did - an Enter cannot start
+    the session again under the teardown that is closing it.
+
+    Found by review: a `restart` that timed out leaves its marker armed, and a
+    `down` right after would have had the session restarted under it. The stop
+    is written into the same file, over it. A PowerShell stub runs in the
+    loop's own process, so its `$PID` is the loop shell's."""
     tally = tmp_path / "runs.txt"
     (tmp_path / "claude.cmd").unlink()
     (tmp_path / "claude.ps1").write_text(
         f"Add-Content -LiteralPath {pwsh_mod.literal(str(tally))} 'run'\n"
-        f"Set-Content -LiteralPath {_own_marker()} 'stop'\n",
+        f"Set-Content -NoNewline -LiteralPath {_own_marker()} 'stop'\n",
         encoding="utf-8")
 
     runs, left, proc = run_launcher(marker_body="restart", answers="\n", after="; 'AFTER'")
@@ -419,40 +333,21 @@ def test_down_s_stop_overwrites_a_restart_left_armed(run_launcher, tmp_path):
     assert not left, "a stop is read once"
 
 
-def test_a_state_path_spelling_the_loop_still_parses(run_launcher, tmp_path, monkeypatch):
-    """Found by review: the loop's text was split at its first `while ($true)`,
-    which a home directory can spell."""
-    odd = tmp_path / "while ($true)"
-    odd.mkdir()
-    monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: odd)
+def test_a_stale_marker_is_discarded_and_enter_starts_the_session(run_launcher, tmp_path):
+    """A restart that never reached its tab leaves a marker; hours later the
+    user quits by hand and must not have it come back. The tab waits instead,
+    and each Enter starts the session again - not the stale command. Found by
+    review: that was already in `$rlNext` when the loop refused it, and Enter
+    then ran a conversation nobody had asked for."""
+    tally = tmp_path / "runs.txt"
+    (tmp_path / "other.cmd").write_text(f"@echo other>>{tally}\r\n", encoding="ascii")
 
-    runs, _m, proc = run_launcher(after="; 'AFTER'")
+    _runs, left, proc = run_launcher(marker_body="other --resume OTHER",
+                                     marker_age_seconds=RESTART_MARKER_TTL_SECONDS + 60,
+                                     answers="\n\n")
 
-    assert runs == 1 and "AFTER" in proc.stdout, proc.stderr
-
-
-def test_enter_does_not_run_a_marker_refused_as_stale(run_launcher, tmp_path):
-    """Found by review: the stale marker's command was already in `$rlNext`
-    when the loop refused it, and Enter then ran a conversation nobody had
-    asked for."""
-    (tmp_path / "other.cmd").write_text(f"@echo other>>{tmp_path / 'runs.txt'}\r\n",
-                                        encoding="ascii")
-
-    run_launcher(marker_body="other --resume OTHER",
-                 marker_age_seconds=RESTART_MARKER_TTL_SECONDS + 60, answers="\n")
-
-    assert (tmp_path / "runs.txt").read_text(encoding="ascii").split() == ["run", "run"]
-
-
-def test_down_s_stop_closes_the_tab(run_launcher):
-    """`down` writes `stop` into the shell's marker before quitting its
-    session, and the tab closes as tabs always did - an Enter cannot start
-    the session again under the teardown that is closing it."""
-    runs, left, proc = run_launcher(marker_body="stop", answers="\n", after="; 'AFTER'")
-
-    assert runs == 1, proc.stderr
-    assert "AFTER" not in proc.stdout, "the tab waited instead of closing"
-    assert not left, "a stop is read once"
+    assert tally.read_text(encoding="ascii").split() == ["run"] * 3, proc.stderr
+    assert not left, "a stale marker must still be cleaned up"
 
 
 def test_an_old_stop_is_not_obeyed(run_launcher):
@@ -465,41 +360,38 @@ def test_an_old_stop_is_not_obeyed(run_launcher):
 
 
 def test_enter_brings_back_the_command_that_last_ran(run_launcher, tmp_path):
-    """After `restart --self` ran its exact resume command, Enter must bring
-    that conversation back, not whatever the tab was first launched with."""
+    """`restart --self` writes its exact resume command into the marker. The
+    tab's own invocation is how it was first launched - replayed, it brought
+    back the directory's latest conversation, an empty one, or Claude Code's
+    picker - so the restart runs the command instead, once, and Enter after it
+    brings that conversation back too."""
     tally = tmp_path / "runs.txt"
     (tmp_path / "resume-exact.cmd").write_text(f"@echo exact>>{tally}\r\n",
                                                encoding="ascii")
 
-    run_launcher(marker_body="resume-exact --resume 0673eda5", answers="\n")
+    _runs, left, proc = run_launcher(marker_body="resume-exact --resume 0673eda5",
+                                     answers="\n")
 
-    assert tally.read_text(encoding="ascii").split() == ["run", "exact", "exact"]
+    # Once from the marker, which is consumed; once more for the Enter.
+    assert tally.read_text(encoding="ascii").split() == ["run", "exact", "exact"], proc.stderr
+    assert not left
 
 
 def test_a_fresh_marker_relaunches_the_session_in_place(run_launcher):
     """The whole point: the tab does not close and reopen, it runs claude
     again inside the shell it already had. And the marker is consumed, so the
     next exit is final: left behind, one restart request would relaunch the
-    session forever."""
-    runs, marker_left, proc = run_launcher(marker_body="restart")
+    session forever.
+
+    Production does not pass -NoProfile, and PowerShell resolves an
+    unqualified name to a function before an executable, so a profile can
+    wrap `claude`. The one here ends in a `break`, which binds to whatever
+    loop called it: were the session run straight in the tab's loop, that
+    would end it with the marker unread."""
+    runs, marker_left, proc = run_launcher(
+        marker_body="restart", before="function claude { & claude.cmd @args; break }; ")
     assert runs == 2, proc.stderr
     assert not marker_left, proc.stderr
-
-
-def test_a_marker_holding_a_command_runs_that_command_once(run_launcher, tmp_path):
-    """`restart --self` writes its exact resume command into the marker. The
-    tab's own invocation is how it was first launched - replayed, it brought
-    back the directory's latest conversation, an empty one, or Claude Code's
-    picker - so the restart runs the command instead, and only that once."""
-    tally = tmp_path / "runs.txt"
-    (tmp_path / "resume-exact.cmd").write_text(f"@echo exact>>{tally}\r\n",
-                                               encoding="ascii")
-
-    runs, marker_left, proc = run_launcher(
-        marker_body="resume-exact --resume 0673eda5")
-
-    assert tally.read_text(encoding="ascii").split() == ["run", "exact"], proc.stderr
-    assert not marker_left
 
 
 def test_a_request_taken_earlier_and_left_over_does_not_block_the_next(run_launcher,
@@ -531,14 +423,13 @@ def test_a_typed_command_cannot_overwrite_the_loop_s_variables(run_launcher, tmp
     assert runs == 2
 
 
-@pytest.mark.parametrize("typed", ["continue", "break"])
-def test_a_typed_loop_keyword_ends_its_pass_only(run_launcher, typed):
+def test_a_typed_loop_keyword_ends_its_pass_only(run_launcher):
     """Unlabeled, it would bind to the run loop: `continue` ran `continue`
     again forever, and `break` skipped the request below it."""
-    runs, _m, proc = run_launcher(answers=typed + "\n", after="; 'AFTER'")
+    runs, _m, proc = run_launcher(answers="continue\nbreak\n", after="; 'AFTER'")
 
     assert runs == 1, proc.stderr
-    assert proc.stdout.count("ended. Enter starts it again") == 2
+    assert proc.stdout.count("ended. Enter starts it again") == 3
     assert "AFTER" in proc.stdout
 
 
@@ -591,52 +482,6 @@ def test_no_loop_semicolon_reaches_wt_unescaped():
     assert raw == [], f"{len(raw)} unescaped semicolon(s) in the wt argument"
 
 
-def test_the_loop_still_runs_after_wt_unescapes_it(run_launcher):
-    """The other half: escaping must also be reversible without corrupting the
-    PowerShell. This runs what wt hands the shell, not what we handed wt."""
-    runs, _left, proc = run_launcher(marker_body="restart", through_wt_escaping=True)
-    assert runs == 2, proc.stderr
-
-
-def test_the_loop_still_works_with_the_real_profile_loaded(run_launcher):
-    """Production does NOT pass -NoProfile, and PowerShell resolves an
-    unqualified name to an alias or function before an executable. A profile
-    that defined `claude` would shadow the real one - and a `break` inside such
-    a function can bind to this loop and skip marker consumption entirely."""
-    runs, _left, proc = run_launcher(marker_body="restart", load_profile=True)
-    assert runs == 2, proc.stderr or proc.stdout
-
-
-@pytest.mark.parametrize("profile, refused", [
-    ("", False),                                            # the stub: go on
-    ("function claude { 'REAL' }; ", True),                 # shadowed
-    ("Set-Alias claude cmd.exe; ", True),                   # aliased
-    ("function Get-Command { throw 'redefined' }; ", True),  # the probe broken
-    ("function Get-Command { 'not a command' }; ", True),   # the probe misled
-])
-def test_the_profile_probe_fails_closed(tmp_path, shell_exe, profile, refused):
-    """The probe stands between a profile and a real agent, so whatever a
-    profile does to it - shadow `claude`, or break or fool the cmdlet it
-    asks - ends the shell before the line after it runs. Only the stub
-    itself lets that line run."""
-    stub = tmp_path / "claude.cmd"
-    stub.write_text("@echo stub\r\n", encoding="ascii")
-    env = dict(os.environ, PATH=str(tmp_path) + ";" + os.environ.get("PATH", ""))
-    script = profile + _refuse_a_shadowed_claude(stub) + "'LAUNCHER RAN'"
-
-    proc = subprocess.run([shell_exe, "-NoProfile", "-Command", script],
-                          capture_output=True, text=True, timeout=60, env=env,
-                          cwd=str(tmp_path))
-
-    if refused:
-        assert proc.returncode == _SHADOWED_EXIT, proc.stderr or proc.stdout
-        assert _SHADOWED in proc.stdout
-        assert "LAUNCHER RAN" not in proc.stdout
-    else:
-        assert proc.returncode == 0, proc.stderr or proc.stdout
-        assert "LAUNCHER RAN" in proc.stdout
-
-
 def test_a_marker_that_cannot_be_taken_does_not_spin_forever(run_launcher, tmp_path):
     """A request read but left on disk is found again, still fresh, after
     every pass: the tab relaunches the agent in a tight loop forever.
@@ -663,15 +508,6 @@ def test_a_locked_marker_is_no_request(run_launcher, tmp_path):
     assert runs == 1, proc.stderr
 
 
-def test_a_stale_marker_is_discarded_rather_than_obeyed(run_launcher):
-    """A restart that never reached its tab leaves a marker. Hours later the
-    user exits that session by hand and must not have it come back."""
-    age = RESTART_MARKER_TTL_SECONDS + 60
-    runs, marker_left, proc = run_launcher(marker_body="restart", marker_age_seconds=age)
-    assert runs == 1, proc.stderr
-    assert not marker_left, "a stale marker must still be cleaned up"
-
-
 def _claude_without_a_conversation(tmp_path):
     """A stub `claude` in a directory with no conversation yet. `--continue`
     exits 1 there, as the real one does (measured, 2.1.296), until a run
@@ -690,17 +526,6 @@ def _claude_without_a_conversation(tmp_path):
     return lambda: tally.read_text(encoding="utf-8").splitlines()
 
 
-def test_a_directory_with_no_conversation_starts_one(run_launcher, tmp_path):
-    """#59: a repo first opened through Reloaded never started - its tab sat
-    at "No conversation found to continue". It starts a new one instead."""
-    lines = _claude_without_a_conversation(tmp_path)
-
-    _runs, _left, proc = run_launcher()
-
-    assert lines() == ["--dangerously-skip-permissions --continue",
-                       "--dangerously-skip-permissions"], proc.stderr
-
-
 def test_where_a_conversation_exists_a_failed_resume_is_left_on_screen(run_launcher,
                                                                       tmp_path):
     """A quick exit 1 there is a resume that failed some other way. A new
@@ -714,9 +539,12 @@ def test_where_a_conversation_exists_a_failed_resume_is_left_on_screen(run_launc
     assert lines() == ["--dangerously-skip-permissions --continue"], proc.stderr
 
 
-def test_a_restart_after_that_resumes_what_was_started(run_launcher, tmp_path):
-    """Decided in the tab on every pass, not once at launch: a tab launched
-    without `--continue` would come back empty from every restart after."""
+def test_a_directory_with_no_conversation_starts_one(run_launcher, tmp_path):
+    """#59: a repo first opened through Reloaded never started - its tab sat
+    at "No conversation found to continue". It starts a new one instead, and
+    the restart after that resumes it: decided in the tab on every pass, not
+    once at launch, or a tab launched without `--continue` would come back
+    empty from every restart."""
     lines = _claude_without_a_conversation(tmp_path)
 
     _runs, _left, proc = run_launcher(marker_body="restart")
