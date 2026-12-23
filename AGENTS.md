@@ -12,7 +12,7 @@ Develop on Windows with Python 3.9+; CI tests Python 3.9 and 3.14. Live operatio
 
 - `python -m pip install -e ".[dev]"`: install editable source, pytest and pytest-xdist.
 - `python -m pip wheel . --no-deps -w dist`: build a wheel using the configured setuptools backend.
-- `python -m pytest -v -n auto --dist loadgroup`: run the suite in parallel, matching CI (`python -m pytest -q` runs it serially).
+- `python -m pytest -v -n logical --dist loadgroup`: run the suite in parallel, matching CI (`python -m pytest -q` runs it serially).
 - `python -m pytest tests/test_layout.py -q`: run a focused module.
 - `python -m reloaded status`: inspect saved and live sessions.
 - `python -m reloaded up --dry-run`: preview deployment.

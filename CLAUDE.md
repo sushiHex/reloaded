@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```powershell
 python -m pip install -e ".[dev]"      # editable install + pytest, pytest-xdist
-python -m pytest -v -n auto --dist loadgroup   # full suite, as CI runs it
+python -m pytest -v -n logical --dist loadgroup   # full suite, as CI runs it
 python -m pytest -q                    # the same, serially
 python -m pytest tests/test_layout.py -q                                   # one module
 python -m pytest tests/test_layout.py::test_every_field_survives_a_roundtrip -q  # one test
