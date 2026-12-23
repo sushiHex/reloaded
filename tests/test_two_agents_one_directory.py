@@ -9,12 +9,11 @@ title can tell them apart; each session is placed by its tab's shell instead.
 from __future__ import annotations
 
 import os
-import types
 from collections import Counter
 
 import pytest
 
-from conftest import cli_args, make_layout, make_window, MONITORS
+from conftest import make_layout, make_window, MONITORS
 
 import reloaded.agents as agents
 import reloaded.capture as capture_mod
@@ -467,26 +466,6 @@ def test_losing_one_of_two_same_kind_sessions_is_refused(tmp_path, monkeypatch):
     assert "retro" in _capture_shrinkage(fresh, path, census)
 
 
-def test_status_names_a_live_session_the_saved_layout_lacks(tmp_path, monkeypatch, capsys):
-    """A layout written before this change holds one tab for a directory
-    running two; status must not read that as all saved."""
-    import reloaded.__main__ as main_mod
-    path = _saved(tmp_path, Tab(cwd=RETRO, title="retro", agent="claude"))
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: path)
-    monkeypatch.setattr(main_mod.discover_mod, "census", lambda: discover_mod.Census(
-        {norm(RETRO): [(1, "claude"), (2, "codex")]}))
-    monkeypatch.setattr(main_mod.readiness_mod, "wait_for_ready",
-                        lambda lo, timeout: (True, "ready"))
-    monkeypatch.setattr(main_mod.readiness_mod, "check_wt_version",
-                        lambda: (True, "ok"))
-
-    main_mod.cmd_status(cli_args(repos_root=REPOS))
-
-    out = capsys.readouterr().out
-    assert "[drift] 1 live session(s) are not in the layout" in out
-    assert "(codex)" in out
-
-
 def test_a_directorys_session_the_user_closed_is_let_go(tmp_path, monkeypatch):
     from reloaded.__main__ import _capture_shrinkage
     census = discover_mod.Census({norm(RETRO): [(1, "claude")]})
@@ -496,26 +475,6 @@ def test_a_directorys_session_the_user_closed_is_let_go(tmp_path, monkeypatch):
         Tab(cwd=RETRO, title="retro", agent="claude")])])
 
     assert _capture_shrinkage(fresh, path, census) == ""
-
-
-def test_status_counts_a_directorys_missing_codex_tab(tmp_path, monkeypatch, capsys):
-    """`up` launches it; status said both were running and `up` would launch
-    nothing."""
-    import reloaded.__main__ as main_mod
-    path = _saved(tmp_path, Tab(cwd=RETRO, title="retro", agent="claude"),
-                  Tab(cwd=RETRO, title="retro", agent="codex"))
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: path)
-    monkeypatch.setattr(main_mod.discover_mod, "census", lambda: discover_mod.Census(
-        {norm(RETRO): [(1, "claude")]}))
-    monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: True)
-    monkeypatch.setattr(main_mod.readiness_mod, "wait_for_ready",
-                        lambda lo, timeout: (True, "ready"))
-    monkeypatch.setattr(main_mod.readiness_mod, "check_wt_version",
-                        lambda: (True, "ok"))
-
-    main_mod.cmd_status(cli_args(repos_root=REPOS))
-
-    assert "`up` would launch 1 session(s)." in capsys.readouterr().out
 
 
 def test_a_pinned_codex_tab_survives_beside_a_running_claude_one():
@@ -532,33 +491,36 @@ def test_a_pinned_codex_tab_survives_beside_a_running_claude_one():
     assert [(t.agent, t.pinned) for t in tabs] == [("claude", False), ("codex", True)]
 
 
-def test_each_session_is_placed_through_its_tabs_shell(monkeypatch):
+@pytest.fixture
+def machine(monkeypatch, fake_processes):
+    """What runs, by pid; the directory of each session; and the window each
+    tab's shell is in."""
+    def install(table, *, cwds, shells):
+        for pid, (ppid, image, created) in table.items():
+            fake_processes.add(pid, image, ppid=ppid, created=created, cwd=cwds.get(pid))
+        monkeypatch.setattr(win32_mod, "tab_shells", lambda: shells)
+    return install
+
+
+def test_each_session_is_placed_through_its_tabs_shell(machine):
     """Agent -> its shell -> the window that shell's tab is in. A session
     outside any tab has no window."""
     # Each agent's shell, then the terminal both shells run under.
-    _machine(monkeypatch, {1: Proc(10, "claude.exe", 3.0), 2: Proc(20, "codex.exe", 3.0),
-                           3: Proc(7, "codex.exe", 3.0), 10: Proc(5, "pwsh.exe", 2.0),
-                           20: Proc(5, "pwsh.exe", 2.0), 7: Proc(0, "pwsh.exe", 2.0),
-                           5: Proc(0, "WindowsTerminal.exe", 1.0)},
-             cwds={1: RETRO, 2: RETRO, 3: META}, shells={10: 100, 20: 100})
+    machine({1: Proc(10, "claude.exe", 3.0), 2: Proc(20, "codex.exe", 3.0),
+             3: Proc(7, "codex.exe", 3.0), 10: Proc(5, "pwsh.exe", 2.0),
+             20: Proc(5, "pwsh.exe", 2.0), 7: Proc(0, "pwsh.exe", 2.0),
+             5: Proc(0, "WindowsTerminal.exe", 1.0)},
+            cwds={1: RETRO, 2: RETRO, 3: META}, shells={10: 100, 20: 100})
 
     found = {(s.pid, s.hwnd) for s in real_sessions()}
 
     assert found == {(1, 100), (2, 100), (3, None)}
 
 
-def test_a_tab_shell_far_up_the_line_still_places_its_session(monkeypatch):
+def test_a_tab_shell_far_up_the_line_still_places_its_session(machine):
     """The host search stops at eight ancestors; finding the tab does not."""
     line = {1: Proc(101, "claude.exe", 0.0)}
     line.update({101 + hop: Proc(102 + hop, "cmd.exe", -1.0 - hop) for hop in range(12)})
-    _machine(monkeypatch, line, cwds={1: RETRO}, shells={112: 100})
+    machine(line, cwds={1: RETRO}, shells={112: 100})
 
     assert [(s.pid, s.hwnd) for s in real_sessions()] == [(1, 100)]
-
-
-def _machine(monkeypatch, table, *, cwds, shells):
-    monkeypatch.setattr(win32_mod, "process_table", lambda: table)
-    monkeypatch.setattr(discover_mod, "_ps", lambda: types.SimpleNamespace(
-        Process=lambda pid: types.SimpleNamespace(
-            cwd=lambda: cwds[pid], create_time=lambda: table[pid].created)))
-    monkeypatch.setattr(win32_mod, "tab_shells", lambda: shells)

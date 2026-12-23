@@ -182,20 +182,6 @@ def test_a_dry_run_reads_nothing():
 # ── what the dispatcher writes ───────────────────────────────────────────
 
 
-class _Proc:
-    def __init__(self, pid, cwd=CWD):
-        self.pid = pid
-        self._cwd = cwd
-
-    def cwd(self):
-        if self._cwd is None:
-            raise OSError("access denied")
-        return self._cwd
-
-    def create_time(self):
-        return 100.0
-
-
 class _Started:
     def __init__(self, returncode=0):
         self.returncode = returncode
@@ -205,9 +191,10 @@ class _Started:
 
 
 @pytest.fixture
-def spawn(monkeypatch, tmp_path):
-    """_spawn_helper with Popen faked. Each call records what was true at the
-    moment the process would have been created."""
+def spawn(monkeypatch, tmp_path, fake_processes):
+    """_spawn_helper with Popen faked, for `session` under its shell. Each
+    call records what was true at the moment the process would have been
+    created."""
     seen = []
 
     def _popen(argv, startupinfo=None, **kw):
@@ -228,11 +215,14 @@ def spawn(monkeypatch, tmp_path):
     monkeypatch.setattr(relaunch_mod.subprocess, "Popen", _popen)
     monkeypatch.setattr(relaunch_mod, "log_path", lambda: tmp_path / "log")
 
-    def _run(session=None):
-        relaunch_mod._spawn_helper(session or _Proc(20), _Proc(10), "claude",
-                                   "claude --resume id", tmp_path / "m", r"C:\repos\app")
+    shell = fake_processes.add(10, "pwsh.exe")
+    session = fake_processes.add(20, ppid=10, cwd=CWD)
 
-    return types.SimpleNamespace(run=_run, seen=seen, state=state)
+    def _run():
+        relaunch_mod._spawn_helper(session, shell, "claude", "claude --resume id",
+                                   tmp_path / "m", r"C:\repos\app")
+
+    return types.SimpleNamespace(run=_run, seen=seen, state=state, session=session)
 
 
 def test_the_record_exists_before_anything_is_started(spawn):
@@ -279,17 +269,15 @@ def test_a_session_that_cannot_be_read_leaves_no_record(spawn):
     """Found by review: read after the record existed, a failure here left an
     empty one behind to be reported as a helper that stopped - for a helper
     that never started."""
-    class _Unreadable(_Proc):
-        def create_time(self):
-            raise OSError("gone")
+    spawn.session.fail["create_time"] = OSError("gone")
 
     with pytest.raises(OSError):
-        spawn.run(_Unreadable(20))
+        spawn.run()
 
     assert paths_mod.relaunch_attempts(CWD) == []
 
 
-def test_the_hold_is_inherited_by_a_real_process():
+def test_the_hold_is_inherited_by_a_real_process(fake_processes):
     """The fakes above cannot inherit anything. A real child - a plain
     interpreter that waits, since the blast door rightly refuses anything
     bootstrapped from relaunch - handed the record the way _detached hands
@@ -300,7 +288,7 @@ def test_the_hold_is_inherited_by_a_real_process():
     import subprocess
     import sys
 
-    record = relaunch_mod._open_record(_Proc(20))
+    record = relaunch_mod._open_record(fake_processes.add(20, cwd=CWD))
     path = pathlib.Path(record.name)
     info = subprocess.STARTUPINFO()
     info.lpAttributeList = {
@@ -321,7 +309,8 @@ def test_the_hold_is_inherited_by_a_real_process():
 def test_an_unreadable_directory_still_starts_the_helper(spawn):
     """There is nowhere to file the record, and that is no reason to refuse
     the restart."""
-    spawn.run(_Proc(20, cwd=None))
+    spawn.session.cwd_path = None
+    spawn.run()
 
     (call,) = spawn.seen
     assert call.handles is None
