@@ -1,8 +1,10 @@
 """Tests for reloaded.teardown — the `down` command's plan/execute pair.
 
-UIA (win32.list_wt_windows / tabs.list_tab_items) and the live-session set
-are monkeypatched at the module boundary, matching test_capture.py's
-convention for the same underlying dependencies.
+Run against conftest's fakes rather than stubs of teardown's own helpers: the
+real list_tab_items, select_tab and send_quit_keystrokes read and type into a
+fake Terminal window, each session is a process in a fake process table that
+ends when its quit lands, and the waits run on a fake clock - at production's
+own timeouts, in no time.
 """
 from __future__ import annotations
 
@@ -13,131 +15,108 @@ import pytest
 import reloaded.agents as agents_mod
 import reloaded.discover as discover_mod
 import reloaded.teardown as teardown_mod
-from conftest import OpaqueTab, census_of, target
-from reloaded.paths import norm
+import reloaded.win32 as win32_mod
+from conftest import census_of, target
+from reloaded.deploy import launcher_command
+from reloaded.paths import norm, shell_marker
 
 REPOS = r"C:\Users\k\repos"
-CWD_A = r"C:\Users\k\repos\app-a"
-CWD_B = r"C:\Users\k\repos\app-b"
-
-
-def _stub_discovery(monkeypatch, *, live: dict, title_map: dict):
-    monkeypatch.setattr(teardown_mod.discover, "census", lambda: census_of(live))
-    monkeypatch.setattr(teardown_mod.discover, "title_to_cwd", lambda index: dict(title_map))
-    monkeypatch.setattr(teardown_mod.discover, "transcript_index", lambda: {})
+CWD_A, CWD_B, CWD_C = (rf"{REPOS}\app-{x}" for x in "abc")
+LIVE = {norm(CWD_A): 111, norm(CWD_B): 222, norm(CWD_C): 333}
 
 
 # ── plan_down ────────────────────────────────────────────────────────────
 
 
-def test_plan_down_groups_live_claude_tabs_by_window(monkeypatch):
-    _stub_discovery(
-        monkeypatch,
-        live={norm(CWD_A): 111, norm(CWD_B): 222},
-        title_map={},
-    )
-    monkeypatch.setattr(teardown_mod.win32, "list_wt_windows", lambda: [1, 2])
-    monkeypatch.setattr(
-        teardown_mod.tabs,
-        "list_tab_items",
-        lambda hwnd: {1: [("app-a", OpaqueTab())], 2: [("app-b", OpaqueTab())]}[hwnd],
-    )
+def _planned(census=None, **kw):
+    return teardown_mod.plan_down(REPOS, census=census or census_of(LIVE),
+                                  title_map={}, **kw)
 
-    plans = teardown_mod.plan_down(REPOS)
 
-    assert [p.hwnd for p in plans] == [1, 2]
-    assert plans[0].total_tabs == 1 and len(plans[0].targets) == 1
+def test_plan_down_groups_live_claude_tabs_by_window(fake_desktop):
+    [tab] = fake_desktop.window(1, "app-a")
+    fake_desktop.window(2, "app-b")
+
+    plans = _planned()
+
+    assert [(p.hwnd, p.total_tabs, len(p.targets)) for p in plans] == [(1, 1, 1), (2, 1, 1)]
     t = plans[0].targets[0]
-    assert t.title == "app-a"
-    assert norm(t.cwd) == norm(CWD_A)
-    assert t.pid == 111
-    assert t.agent.kind == "claude"
+    assert (t.title, norm(t.cwd), t.pid, t.agent.kind) == ("app-a", norm(CWD_A), 111, "claude")
+    assert t.item is tab
 
 
-def test_plan_down_counts_an_unnameable_tab_toward_total_tabs(monkeypatch):
-    """A tab whose title cleans to "" still occupies the window.
+@pytest.mark.parametrize("other", ["", "Windows PowerShell"])
+def test_a_tab_that_is_no_session_still_counts(fake_desktop, other):
+    """Dropped from the count, `len(targets) == total_tabs` goes true and
+    execute_down sends WM_CLOSE to a window still holding that tab. A title
+    that cleans to "" was dropped so, once."""
+    fake_desktop.window(1, "app-a", other)
 
-    Dropping it during enumeration made total_tabs smaller than the window's
-    real tab count, so `len(targets) == total_tabs` went true and execute_down
-    sent WM_CLOSE to a window that still held that tab.
-    """
-    _stub_discovery(monkeypatch, live={norm(CWD_A): 111}, title_map={})
-    monkeypatch.setattr(teardown_mod.win32, "list_wt_windows", lambda: [1])
-    monkeypatch.setattr(
-        teardown_mod.tabs,
-        "list_tab_items",
-        lambda hwnd: [("app-a", OpaqueTab()), ("", OpaqueTab())],
-    )
+    [plan] = _planned()
 
-    plans = teardown_mod.plan_down(REPOS)
-
-    assert len(plans) == 1
-    assert plans[0].total_tabs == 2, "the unnameable tab vanished from the count"
-    assert len(plans[0].targets) == 1, "the unnameable tab must not be a target"
+    assert plan.total_tabs == 2
+    assert [t.title for t in plan.targets] == ["app-a"]
 
 
-def test_plan_down_reuses_a_precomputed_live_and_title_map(monkeypatch):
+def test_plan_down_reads_the_machine_only_when_handed_nothing(monkeypatch, fake_desktop):
     """A caller that already has a discovery snapshot (restart, right after
-    its own capture) can pass it straight through instead of paying for
+    its own capture) passes it straight through instead of paying for
     another process walk and transcript-corpus walk."""
+    fake_desktop.window(1, "app-a")
     calls = []
-    monkeypatch.setattr(
-        teardown_mod.discover,
-        "census",
-        lambda: calls.append("census") or census_of({}),
-    )
-    monkeypatch.setattr(
-        teardown_mod.discover,
-        "transcript_index",
-        lambda: calls.append("transcript_index") or {},
-    )
-    monkeypatch.setattr(teardown_mod.win32, "list_wt_windows", lambda: [1])
-    monkeypatch.setattr(
-        teardown_mod.tabs, "list_tab_items", lambda hwnd: [("app-a", OpaqueTab())]
-    )
+    monkeypatch.setattr(discover_mod, "census",
+                        lambda: calls.append("census") or census_of(LIVE))
+    monkeypatch.setattr(discover_mod, "transcript_index",
+                        lambda: calls.append("index") or {})
 
-    plans = teardown_mod.plan_down(
-        REPOS, census=census_of({norm(CWD_A): 111}), title_map={}
-    )
-
-    assert calls == []  # neither discovery call was made — the passthrough was used
-    assert plans[0].targets[0].pid == 111  # pid came from the passed-in census
+    assert _planned()[0].targets[0].pid == 111
+    assert calls == []
+    assert teardown_mod.plan_down(REPOS)[0].targets[0].pid == 111
+    assert calls == ["census", "index"]
 
 
-def test_plan_down_records_non_claude_tabs_as_extra_but_not_a_target(monkeypatch):
-    _stub_discovery(monkeypatch, live={norm(CWD_A): 111}, title_map={})
-    monkeypatch.setattr(teardown_mod.win32, "list_wt_windows", lambda: [1])
-    monkeypatch.setattr(
-        teardown_mod.tabs,
-        "list_tab_items",
-        lambda hwnd: [("app-a", OpaqueTab()), ("Windows PowerShell", OpaqueTab())],
-    )
+@pytest.mark.parametrize("only, picked", [
+    (None, {1: ["app-a", "app-b"], 2: ["app-c"]}),
+    # Window 2 contributes nothing and must not appear at all, or a filtered
+    # restart would close a window it was never asked to touch.
+    ([CWD_B], {1: ["app-b"]}),
+    ([CWD_A, CWD_C], {1: ["app-a"], 2: ["app-c"]}),
+    # A typed argument, against a cwd that came from psutil.
+    ([r"c:/users/k/repos/APP-A"], {1: ["app-a"]}),
+    # Rather than falling back to every session.
+    ([rf"{REPOS}\nope"], {}),
+])
+def test_only_the_named_repos_are_targets(fake_desktop, only, picked):
+    fake_desktop.window(1, "app-a", "app-b")
+    fake_desktop.window(2, "app-c")
 
-    plans = teardown_mod.plan_down(REPOS)
+    plans = _planned(only=only)
 
-    assert len(plans) == 1
-    assert plans[0].total_tabs == 2  # both tabs counted
-    assert len(plans[0].targets) == 1  # only the Claude one is a target
-    assert plans[0].targets[0].title == "app-a"
+    assert {p.hwnd: [t.title for t in p.targets] for p in plans} == picked
+    # The tabs left out still occupy their window: total_tabs is what stops
+    # execute_down closing it over them.
+    assert all(p.total_tabs == len(fake_desktop.windows[p.hwnd]) for p in plans)
 
 
-def test_plan_down_skips_a_window_with_no_live_claude_tabs(monkeypatch):
-    _stub_discovery(monkeypatch, live={}, title_map={})
-    monkeypatch.setattr(teardown_mod.win32, "list_wt_windows", lambda: [1])
-    monkeypatch.setattr(
-        teardown_mod.tabs, "list_tab_items", lambda hwnd: [("Windows PowerShell", OpaqueTab())]
-    )
+def test_two_tabs_for_one_repo_are_one_target_in_two_tabs(fake_desktop):
+    """Seen for real: one window held two tabs both titled `constructicon`,
+    resolving to a single session. Undeduped, `down` types the quit keys twice
+    for one session and `restart` arms its marker twice."""
+    fake_desktop.window(1, "app-a", "app-a")
 
-    assert teardown_mod.plan_down(REPOS) == []
+    [plan] = _planned()
+
+    assert [t.pid for t in plan.targets] == [111]
+    assert plan.total_tabs == 2
+
+
+def test_plan_down_skips_a_window_with_no_live_claude_tabs(fake_desktop):
+    fake_desktop.window(1, "app-a", "Windows PowerShell")
+
+    assert _planned(census_of({})) == []
 
 
 # ── which session a tab holds: the census's, by directory and kind ───────
-
-
-def _window_of(monkeypatch, *titles):
-    monkeypatch.setattr(teardown_mod.win32, "list_wt_windows", lambda: [1])
-    monkeypatch.setattr(teardown_mod.tabs, "list_tab_items",
-                        lambda hwnd: [(t, OpaqueTab()) for t in titles])
 
 
 def _shared_dir_census(*sessions):
@@ -146,53 +125,43 @@ def _shared_dir_census(*sessions):
         for pid, kind, started in sessions)
 
 
-def test_a_marked_tab_holds_the_session_of_its_kind(monkeypatch):
+def test_a_marked_tab_holds_the_session_of_its_kind(fake_desktop):
     """Claude and Codex in one directory. The Codex-marked tab is the Codex
     session - its pid, its quit keys, its start time - not whichever session
     the directory happened to list last."""
-    _window_of(monkeypatch, agents_mod.tab_label("codex", CWD_A))
-    census = _shared_dir_census((222, "codex", 2.0), (333, "claude", 3.0))
+    fake_desktop.window(1, agents_mod.tab_label("codex", CWD_A))
 
-    plans = teardown_mod.plan_down(REPOS, census=census, title_map={})
+    [plan] = _planned(_shared_dir_census((222, "codex", 2.0), (333, "claude", 3.0)))
 
-    t = plans[0].targets[0]
+    [t] = plan.targets
     assert (t.pid, t.agent.kind, t.created) == (222, "codex", 2.0)
     assert t.title == "app-a", "the kind mark is not part of the printed name"
 
 
-def test_an_unmarked_tab_holds_the_last_session_in_its_directory(monkeypatch):
+def test_an_unmarked_tab_holds_the_last_session_in_its_directory(fake_desktop):
     """A tab started by hand carries no mark, so its directory is all its
     title says: the census's last session there, as `live` has always kept."""
-    _window_of(monkeypatch, "app-a")
-    census = _shared_dir_census((222, "codex", 2.0), (333, "claude", 3.0))
+    fake_desktop.window(1, "app-a")
 
-    plans = teardown_mod.plan_down(REPOS, census=census, title_map={})
+    [plan] = _planned(_shared_dir_census((222, "codex", 2.0), (333, "claude", 3.0)))
 
-    t = plans[0].targets[0]
-    assert (t.pid, t.agent.kind) == (333, "claude")
+    assert [(t.pid, t.agent.kind) for t in plan.targets] == [(333, "claude")]
 
 
-def test_a_marked_tab_whose_kind_is_not_running_there_is_no_target(monkeypatch):
+def test_a_marked_tab_whose_kind_is_not_running_there_is_no_target(fake_desktop):
     """Its session has ended and the one still running in that directory is
     in another tab. Aimed at this one, the quit keys would go to an idle
     prompt while the wait watched a session nobody asked to quit."""
-    _window_of(monkeypatch, agents_mod.tab_label("codex", CWD_A),
-               agents_mod.tab_label("claude", CWD_A))
-    census = _shared_dir_census((333, "claude", 3.0))
+    fake_desktop.window(1, agents_mod.tab_label("codex", CWD_A),
+                        agents_mod.tab_label("claude", CWD_A))
 
-    plans = teardown_mod.plan_down(REPOS, census=census, title_map={})
+    [plan] = _planned(_shared_dir_census((333, "claude", 3.0)))
 
-    assert [(t.pid, t.agent.kind) for t in plans[0].targets] == [(333, "claude")]
-    assert plans[0].total_tabs == 2, "the idle tab still occupies the window"
+    assert [(t.pid, t.agent.kind) for t in plan.targets] == [(333, "claude")]
+    assert plan.total_tabs == 2, "the idle tab still occupies the window"
 
 
 # ── execute_down ─────────────────────────────────────────────────────────
-#
-# Run against conftest's fakes rather than stubs of teardown's own helpers:
-# the real select_tab and send_quit_keystrokes type into a fake Terminal
-# window, the session is a process in a fake process table that ends when
-# its quit lands, and the waits run on a fake clock - at production's own
-# timeouts, in no time.
 
 FIRST = ["{Esc}", "/exit", "{Enter}"]  # dismiss an overlay, then Claude's quit
 RESEND = ["/exit", "{Enter}"]          # and never Escape on the resend
@@ -202,27 +171,44 @@ def _plan(hwnd, total_tabs, targets):
     return teardown_mod.WindowPlan(hwnd=hwnd, total_tabs=total_tabs, targets=targets)
 
 
+def _loop_tab(procs, shell, session, cwd):
+    """A shell running today's loop and the session in it."""
+    procs.add(shell, "pwsh.exe",
+              argv=["pwsh", "-NoExit", "-Command", launcher_command(cwd, 0, 0)])
+    procs.add(session, "claude.exe", ppid=shell)
+
+
+def _marker(shell):
+    """What `shell`'s marker says, or None."""
+    marker = shell_marker(shell)
+    return marker.read_text(encoding="utf-8") if marker.exists() else None
+
+
 @pytest.fixture
 def world(fake_desktop, fake_processes, fake_clock, monkeypatch):
-    """Window 1 holding app-a's tab, its Claude session pid 111 running.
+    """Window 1 holding app-a's tab, its shell pid 10 running the loop and
+    its session pid 111: Claude's, unless a test sets `kind`.
 
-    The session quits on the `quits_on`-th Enter typed into its tab - the
-    first, unless a test changes it; None never quits. `plan(total_tabs)` is
-    the teardown plan for that one target. `enters` holds the clock's time at
-    each Enter, `polls` counts the looks at the session, and `log` records
-    each line with its time."""
+    The session quits on the `quits_on`-th time the last of its quit keys is
+    typed into its tab - the first, unless a test changes it; None never
+    quits. `plan(total_tabs)` is the teardown plan for that one target.
+    `submits` holds the clock's time at each of those keys, `marked` what the
+    shell's marker said at every key, `polls` counts the looks at the session,
+    and `log` records each line with its time."""
     [tab] = fake_desktop.window(1, "app-a")
-    fake_processes.add(111, "claude.exe", created=0.0)
-    world = types.SimpleNamespace(desk=fake_desktop, clock=fake_clock, tab=tab,
-                                  quits_on=1, enters=[], polls=0, logs=[])
+    _loop_tab(fake_processes, 10, 111, CWD_A)
+    world = types.SimpleNamespace(desk=fake_desktop, clock=fake_clock,
+                                  procs=fake_processes, tab=tab, kind="claude",
+                                  quits_on=1, submits=[], marked=[], polls=0, logs=[])
 
-    def quit_on_enter(into, key):
-        if into is tab and key == "{Enter}":
-            world.enters.append(fake_clock.now)
-            if len(world.enters) == world.quits_on:
+    def quit_on_the_last_key(into, key):
+        world.marked.append(_marker(10))
+        if into is tab and key == agents_mod.for_kind(world.kind).quit_keys[-1]:
+            world.submits.append(fake_clock.now)
+            if len(world.submits) == world.quits_on:
                 fake_processes.end(111)
 
-    fake_desktop.on_key(quit_on_enter)
+    fake_desktop.on_key(quit_on_the_last_key)
     looked = discover_mod.same_process
 
     def counted(*a, **kw):
@@ -232,7 +218,8 @@ def world(fake_desktop, fake_processes, fake_clock, monkeypatch):
     # Counts, and answers from fake_processes all the same.
     monkeypatch.setattr(discover_mod, "same_process", counted)
     world.plan = lambda total_tabs=1: _plan(
-        1, total_tabs=total_tabs, targets=[target("app-a", CWD_A, 111, tab)])
+        1, total_tabs=total_tabs,
+        targets=[target("app-a", CWD_A, 111, tab, world.kind, created=111.0)])
     world.log = lambda line: world.logs.append((fake_clock.now, line))
     return world
 
@@ -240,6 +227,16 @@ def world(fake_desktop, fake_processes, fake_clock, monkeypatch):
 def _typed(world, keys):
     """Every key typed, where it landed: all of them into app-a's tab."""
     return [(1, world.tab, k) for k in keys]
+
+
+def _said(world):
+    return "\n".join(line for _, line in world.logs)
+
+
+def _add_tab(world, title):
+    tab = type(world.tab)(world.desk, 1, title)
+    world.desk.windows[1].append(tab)
+    return tab
 
 
 def test_execute_down_closes_a_window_once_all_its_tabs_exit(world):
@@ -253,6 +250,34 @@ def test_execute_down_closes_a_window_once_all_its_tabs_exit(world):
     assert world.desk.closed_tabs == [world.tab]
     assert world.desk.close_attempts == [1]
     assert world.desk.closed_windows == [1]
+
+
+def test_a_restart_leaves_the_tab_and_its_window_standing(world):
+    """close_emptied=False: the session comes back into that very tab, so
+    neither may close, nor is its loop told to - and no line explains the
+    window by tabs nobody opened, since it stands because the caller asked it
+    to."""
+    result = teardown_mod.execute_down([world.plan()], log=world.log, close_emptied=False)
+
+    assert result == {"exited": [("app-a", CWD_A)], "timed_out": [], "closed": [],
+                      "left_open": [1]}
+    assert world.desk.closed_tabs == [] and world.desk.close_attempts == []
+    assert world.marked == [None] * len(FIRST)
+    assert "open" not in _said(world)
+
+
+def test_a_codex_target_is_quit_with_codex_s_keys(world, monkeypatch):
+    """The kind travels with the target, from the census that found it. It
+    used to travel beside the plan in a map keyed by directory, and one the
+    map missed got `/exit` typed into a Codex tab."""
+    world.kind, world.quits_on = "codex", 2
+    monkeypatch.setattr(discover_mod, "session_launch",
+                        lambda pid: pytest.fail("asked the machine for the kind"))
+
+    result = teardown_mod.execute_down([world.plan()], log=world.log)
+
+    assert world.desk.typed == _typed(world, ["{Esc}", "{Ctrl}c", "{Ctrl}c"])
+    assert result["exited"] == [("app-a", CWD_A)]
 
 
 def test_execute_down_resends_exit_after_a_partial_wait(world):
@@ -271,16 +296,17 @@ def test_execute_down_resends_exit_after_a_partial_wait(world):
     # Resent - the window brought forward again - at the first poll past
     # EXIT_RETRY_AFTER_SECONDS, counted from the first send: not before, and
     # not a poll later.
-    waited = world.desk.focused_at[1] - world.enters[0]
+    waited = world.desk.focused_at[1] - world.submits[0]
     assert teardown_mod.EXIT_RETRY_AFTER_SECONDS <= waited
     assert waited < teardown_mod.EXIT_RETRY_AFTER_SECONDS + 2 * teardown_mod.EXIT_POLL_SECONDS
+    assert "resending /exit" in _said(world)
     assert result["exited"] == [("app-a", CWD_A)]
     assert result["timed_out"] == []
 
 
-def test_execute_down_only_resends_once(world):
-    """A session that still hasn't exited after the retry just times out
-    normally - the resend is a single extra attempt, not a repeated poke."""
+def test_a_session_that_never_quits_is_resent_to_once_and_left_alone(world):
+    """The resend is a single extra attempt, not a repeated poke. Then it
+    times out, and keeps its tab: closing that would kill the session."""
     world.quits_on = None
 
     result = teardown_mod.execute_down([world.plan()], log=world.log)
@@ -288,12 +314,32 @@ def test_execute_down_only_resends_once(world):
     assert world.desk.typed == _typed(world, FIRST + RESEND)  # never more
     # Given up EXIT_TIMEOUT_SECONDS after the first send, at the first poll
     # past it.
-    [(gave_up, _)] = [(t, line) for t, line in world.logs if "did not exit" in line]
-    waited = gave_up - world.enters[0]
+    [gave_up] = [t for t, line in world.logs if "did not exit" in line]
+    waited = gave_up - world.submits[0]
     assert teardown_mod.EXIT_TIMEOUT_SECONDS <= waited
     assert waited < teardown_mod.EXIT_TIMEOUT_SECONDS + 2 * teardown_mod.EXIT_POLL_SECONDS
-    assert result["timed_out"] == [("app-a", CWD_A)]
-    assert world.desk.close_attempts == [], "tried to close a holdout's window"
+    assert result == {"exited": [], "timed_out": [("app-a", CWD_A)], "closed": [],
+                      "left_open": [1]}
+    assert world.desk.closed_tabs == [] and world.desk.close_attempts == []
+
+
+def test_a_resend_that_typed_nothing_is_not_said_to_have_resent(world, monkeypatch):
+    """The session ends as its tab is brought forward for the second time."""
+    world.quits_on = None
+    focus = world.desk.set_foreground
+
+    def focusing(hwnd):
+        if world.desk.focused:
+            world.procs.end(111)
+        return focus(hwnd)
+
+    monkeypatch.setattr(win32_mod, "set_foreground", focusing)
+
+    teardown_mod.execute_down([world.plan()], log=world.log)
+
+    assert world.desk.focused == [1, 1]
+    assert world.desk.typed == _typed(world, FIRST)
+    assert "resend" not in _said(world)
 
 
 def test_execute_down_logs_when_the_resend_cannot_foreground(world):
@@ -311,18 +357,6 @@ def test_execute_down_logs_when_the_resend_cannot_foreground(world):
     assert world.desk.close_attempts == [], "tried to close the window of a session that never exited"
 
 
-def test_execute_down_leaves_window_open_when_a_tab_times_out(world):
-    world.quits_on = None
-
-    result = teardown_mod.execute_down([world.plan()], log=world.log)
-
-    assert result["timed_out"] == [("app-a", CWD_A)]
-    assert result["exited"] == []
-    assert result["closed"] == []
-    assert result["left_open"] == [1]
-    assert world.desk.closed_tabs == [] and world.desk.close_attempts == []
-
-
 @pytest.mark.parametrize("other", ["visible", "unread"])
 def test_execute_down_never_closes_a_window_with_a_non_claude_tab(world, other):
     """A manual/plain tab shares the window: two tabs, one target. Whether
@@ -331,7 +365,7 @@ def test_execute_down_never_closes_a_window_with_a_non_claude_tab(world, other):
     a tab this teardown did not touch, and that alone keeps it open - the
     recount after the tabs close is a second guard, not this one."""
     if other == "visible":
-        world.desk.windows[1].append(type(world.tab)(world.desk, 1, "Windows PowerShell"))
+        _add_tab(world, "Windows PowerShell")
 
     result = teardown_mod.execute_down([world.plan(total_tabs=2)], log=world.log)
 
@@ -339,19 +373,52 @@ def test_execute_down_never_closes_a_window_with_a_non_claude_tab(world, other):
     assert result["exited"] == [("app-a", CWD_A)]
     assert result["closed"] == []
     assert result["left_open"] == [1]
+    # The dead tab goes all the same; only the window stays.
+    assert world.desk.closed_tabs == [world.tab]
     assert world.desk.close_attempts == []
-    assert any("tabs this teardown did not touch" in line for _, line in world.logs)
+    assert "tabs this teardown did not touch" in _said(world)
+    assert "gained a tab" not in _said(world)
+
+
+def test_a_tab_opened_during_teardown_keeps_its_window_open(world):
+    """total_tabs was counted when the plan was built, and teardown can spend
+    EXIT_TIMEOUT_SECONDS on every target since. A tab opened meanwhile - by
+    the user, by `reloaded open` - is in neither number, and WM_CLOSE would
+    take it and its session with the window."""
+    world.desk.on_key(lambda into, key: key == "{Enter}" and _add_tab(world, "new-repo"))
+
+    result = teardown_mod.execute_down([world.plan()], log=world.log)
+
+    assert (result["closed"], result["left_open"]) == ([], [1])
+    assert world.desk.close_attempts == []
+    assert "gained a tab" in _said(world)
+
+
+def test_a_window_that_cannot_be_read_is_still_closed(world):
+    """Not evidence that something is in it, and this check only ever gates
+    NOT closing: failing closed would strand a window on every UIA hiccup."""
+    def unreadable(hwnd):
+        raise OSError("uia")
+
+    world.desk.uiautomation.ControlFromHandle = unreadable
+
+    assert teardown_mod.execute_down([world.plan()], log=world.log)["closed"] == [1]
 
 
 def test_execute_down_never_types_into_a_window_that_did_not_actually_foreground(world):
     """select_tab returning False means SetForegroundWindow was refused by
     the OS — sending keystrokes anyway could type '/exit' into whatever
-    unrelated window actually has focus. Must skip, not guess."""
+    unrelated window actually has focus. Must skip, not guess. Nor is it
+    armed: it will not read a marker, and one left on disk is a booby trap
+    for the user's next manual exit."""
     world.desk.unfocusable.add(1)
+    armed = []
 
-    result = teardown_mod.execute_down([world.plan()], log=world.log)
+    result = teardown_mod.execute_down([world.plan()], log=world.log,
+                                       before_exit=armed.append)
 
-    assert world.desk.typed == []
+    assert (world.desk.typed, armed) == ([], [])
+    assert teardown_mod._send_exit(1, world.plan().targets[0]) == (False, 0, False)
     # Nor waited on, or looked at, a session that was never asked to quit.
     assert world.clock.now == 0
     assert world.polls == 0
@@ -387,3 +454,145 @@ def test_execute_down_counts_a_self_closed_window_as_closed(world):
     assert world.desk.closed_windows == [], "the window went with its last tab"
     assert result["closed"] == [1]
     assert result["left_open"] == []
+
+
+# ── aimed again before every key, and what is said when nothing went out ──
+
+
+@pytest.mark.parametrize("lose, sends", [
+    (lambda w: w.procs.end(111), 1),
+    # Its pid handed to another process: known by its start time as well.
+    (lambda w: w.procs.add(111, "node.exe", created=999.0), 1),
+    # Still running, so it is asked once more - and that send stops as short.
+    (lambda w: w.desk.selected.update({1: w.desk.windows[1][1]}), 2),
+    (lambda w: setattr(w.desk, "foreground", None), 2),
+    (lambda w: setattr(w.desk, "foreground", 2), 2),
+], ids=["ended", "pid reused", "another tab", "no terminal", "another terminal"])
+def test_no_key_follows_one_after_which_the_aim_is_lost(world, lose, sends):
+    """Selection is proved once a send, and the keys after it are more than a
+    second apart: long enough for the session to end, for another tab to take
+    its window, or another window the focus, which SendKeys follows."""
+    _add_tab(world, "neighbour")
+    world.desk.window(2, "elsewhere")
+    world.desk.on_key(lambda into, key: key == "/exit" and lose(world))
+
+    teardown_mod.execute_down([world.plan(total_tabs=2)], log=world.log)
+
+    assert world.desk.typed == _typed(world, ["{Esc}"] + ["/exit"] * sends)
+    assert "sent /exit" in _said(world)
+
+
+def test_a_session_gone_before_its_turn_is_neither_typed_at_nor_armed(world):
+    """Its loop has already looked for a marker, so one armed now would wait
+    for the user's next quit there. And "sent /exit" would describe something
+    that did not happen, in the log a user reads to decide whether to look."""
+    world.procs.end(111)
+    armed = []
+
+    result = teardown_mod.execute_down([world.plan()], log=world.log,
+                                       before_exit=armed.append)
+
+    assert (world.desk.typed, armed) == ([], [])
+    assert "had already gone" in _said(world)
+    assert "sent /exit" not in _said(world)
+    assert result["exited"] == [("app-a", CWD_A)]
+
+
+@pytest.mark.parametrize("escape, said", [
+    # #62: at Claude Code's folder-trust dialog the Escape sent ahead of
+    # /exit means "No, exit".
+    (lambda w: w.procs.end(111), "app-a ended before /exit was typed"),
+    (lambda w: setattr(w.desk, "foreground", 2), "app-a lost focus before /exit was typed"),
+], ids=["ended", "lost focus"])
+def test_a_session_there_for_its_turn_is_not_said_to_have_gone(world, escape, said):
+    world.desk.on_key(lambda into, key: key == "{Esc}" and escape(world))
+
+    teardown_mod.execute_down([world.plan()], log=world.log)
+
+    assert said in _said(world)
+    assert "had already gone" not in _said(world)
+
+
+def test_each_target_is_armed_as_its_own_turn_comes(fake_desktop, fake_processes):
+    """Just before its own keys. Up front, a marker had to stay valid for the
+    whole batch - 20s of wait per target - and the sixth outlived its TTL;
+    after them, the shell has already decided to close. The stop for its loop
+    is written then too, and all of them are removed at the end."""
+    tabs = fake_desktop.window(1, "app-a", "app-b")
+    cwds = {111: CWD_A, 222: CWD_B}
+    for shell, session in ((10, 111), (20, 222)):
+        _loop_tab(fake_processes, shell, session, cwds[session])
+    order, stops = [], []
+
+    def quits(tab, key):
+        order.append(key)
+        if key == "{Esc}":
+            stops.append((_marker(10), _marker(20)))
+        if key == "{Enter}":
+            fake_processes.end([111, 222][tabs.index(tab)])
+
+    fake_desktop.on_key(quits)
+    plan = _plan(1, 2, [target(tab.Name, cwds[pid], pid, tab, created=float(pid))
+                        for tab, pid in zip(list(tabs), cwds)])
+
+    teardown_mod.execute_down([plan], log=lambda *_: None, before_exit=order.append)
+
+    assert order == [CWD_A, *FIRST, CWD_B, *FIRST]
+    assert stops == [("stop", None), ("stop", "stop")]
+    assert (_marker(10), _marker(20)) == (None, None)
+
+
+# ── the stop left for the loop in each tab being emptied ─────────────────
+#
+# A reloaded tab does not close when its session ends: it waits for an Enter
+# to start it again (deploy.ended_prompt). Under `down`, an Enter landing
+# between the exit and the tab's close would start it again, and the close
+# would end what it had just started.
+
+
+@pytest.mark.parametrize("argv, stopped", [
+    (None, True),
+    # An earlier restart may have left the loop in it, which its command line
+    # does not show; in one that runs none, nothing reads it.
+    (["pwsh"], True),
+    # May take it for something else - a command to run, say.
+    (["pwsh", "-Command", "$rlV=99; while ($true) { claude }"], False),
+], ids=["loop", "hand", "another version"])
+def test_a_stop_goes_to_every_shell_whose_loop_reads_it(world, argv, stopped):
+    """Over a restart a timed-out `restart` left armed there, which would
+    start the session again under the teardown that then closes the tab."""
+    if argv is not None:
+        world.procs.procs[10].argv = argv
+    shell_marker(10).write_text("restart", encoding="utf-8")
+
+    teardown_mod.execute_down([world.plan()], log=world.log)
+
+    assert world.marked == ["stop" if stopped else "restart"] * len(FIRST)
+    assert _marker(10) == (None if stopped else "restart")
+
+
+def test_a_holdout_that_quits_later_keeps_its_tab(world):
+    world.quits_on = None
+
+    teardown_mod.execute_down([world.plan()], log=world.log)
+
+    assert world.marked == ["stop"] * len(FIRST + RESEND)
+    assert _marker(10) is None
+
+
+def test_a_marker_rewritten_since_is_not_removed(world):
+    """A `restart` written over the stop meanwhile is someone's request."""
+    world.desk.on_key(lambda into, key: shell_marker(10).write_text("restart", encoding="utf-8"))
+
+    teardown_mod.execute_down([world.plan()], log=world.log)
+
+    assert _marker(10) == "restart"
+
+
+def test_a_target_whose_shell_cannot_be_read_is_still_asked_to_quit(world):
+    world.procs.end(10)
+
+    result = teardown_mod.execute_down([world.plan()], log=world.log)
+
+    assert result["exited"] == [("app-a", CWD_A)]
+    assert world.marked == [None] * len(FIRST)

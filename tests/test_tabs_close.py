@@ -8,7 +8,6 @@ Ctrl+D would not close, with three live sessions in the same window untouched.
 from __future__ import annotations
 
 from conftest import target
-import reloaded.discover as discover_mod
 import reloaded.tabs as tabs_mod
 import reloaded.teardown as teardown_mod
 
@@ -60,6 +59,16 @@ def test_the_close_button_is_invoked():
 
 def test_a_tab_with_no_close_button_reports_failure():
     assert tabs_mod.close_tab(_Item(_Text())) is False
+
+
+def test_a_tab_that_has_already_gone_reports_failure():
+    """execute_down hands over every tab whose session ended, asking nothing
+    first: this answer is how it learns the tab closed itself."""
+    class _Gone:
+        def GetChildren(self):
+            raise RuntimeError("element not available")
+
+    assert tabs_mod.close_tab(_Gone()) is False
 
 
 def test_a_button_that_cannot_be_invoked_reports_failure():
@@ -171,31 +180,3 @@ def test_the_number_closed_is_reported():
         log=lambda *_: None,
     ) == 1
 
-
-# ── wired into the real teardown ─────────────────────────────────────────
-
-
-def test_execute_down_closes_a_tab_the_shell_left_behind(monkeypatch, teardown_desktop):
-    """Without this the primitive has no production caller, and a
-    hand-launched session leaves a dead prompt in the strip after `down`."""
-    teardown_desktop()
-
-    button = _Button()
-    teardown_mod.execute_down([_plan(_Item(button), total_tabs=2)],
-                              log=lambda *_: None)
-
-    assert button._pattern.invoked == 1
-
-
-def test_execute_down_leaves_the_tab_of_a_session_that_would_not_exit(
-        monkeypatch, teardown_desktop):
-    """It is still running behind that tab."""
-
-    teardown_desktop()
-    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: True)
-
-    button = _Button()
-    teardown_mod.execute_down([_plan(_Item(button), total_tabs=2)],
-                              log=lambda *_: None)
-
-    assert button._pattern.invoked == 0
