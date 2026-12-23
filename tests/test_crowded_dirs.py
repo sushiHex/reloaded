@@ -9,68 +9,57 @@ names the tab-side ambiguity.
 """
 from __future__ import annotations
 
-import pytest
-
 from conftest import cli_args
 import reloaded.__main__ as main_mod
 import reloaded.discover as discover_mod
 from reloaded.paths import norm
 
 
-@pytest.fixture
-def processes(fake_processes):
-    """The machine's processes, all fake (conftest's fake_processes) —
-    nothing reaches the machine's own, which is what made an earlier draft of
-    this take eight seconds and depend on what the developer had open."""
-    return fake_processes
-
-
-def test_one_agent_per_directory_is_not_crowded(processes):
-    processes.add(1, "claude.exe", cwd=r"C:\repos\app")
-    processes.add(2, "codex.exe", cwd=r"C:\repos\beta")
+def test_one_agent_per_directory_is_not_crowded(fake_processes):
+    fake_processes.add(1, "claude.exe", cwd=r"C:\repos\app")
+    fake_processes.add(2, "codex.exe", cwd=r"C:\repos\beta")
 
     assert discover_mod.census().crowded() == {}
 
 
-def test_two_kinds_in_one_directory_are_named(processes):
-    processes.add(1, "codex.exe", cwd=r"C:\repos\app")
-    processes.add(2, "claude.exe", cwd=r"C:\repos\app")
+def test_two_kinds_in_one_directory_are_named(fake_processes):
+    fake_processes.add(1, "codex.exe", cwd=r"C:\repos\app")
+    fake_processes.add(2, "claude.exe", cwd=r"C:\repos\app")
 
     assert discover_mod.census().crowded() == {norm(r"C:\repos\app"): ["claude", "codex"]}
 
 
-def test_two_of_the_same_kind_are_named_too(processes):
+def test_two_of_the_same_kind_are_named_too(fake_processes):
     """Still only one entry, still only one restored — the kinds being equal
     does not make the loss smaller."""
-    processes.add(1, "claude.exe", cwd=r"C:\repos\app")
-    processes.add(2, "claude.exe", cwd=r"C:\repos\app")
+    fake_processes.add(1, "claude.exe", cwd=r"C:\repos\app")
+    fake_processes.add(2, "claude.exe", cwd=r"C:\repos\app")
 
     assert discover_mod.census().crowded() == {norm(r"C:\repos\app"): ["claude", "claude"]}
 
 
-def test_the_collapsed_session_map_is_unchanged(processes):
+def test_the_collapsed_session_map_is_unchanged(fake_processes):
     """The whole point: `live_sessions` cannot show this, which is why it
     needs saying separately."""
-    processes.add(1, "codex.exe", cwd=r"C:\repos\app")
-    processes.add(2, "claude.exe", cwd=r"C:\repos\app")
+    fake_processes.add(1, "codex.exe", cwd=r"C:\repos\app")
+    fake_processes.add(2, "claude.exe", cwd=r"C:\repos\app")
 
     assert len(discover_mod.live_sessions()) == 1
 
 
-def test_the_highest_pid_holds_a_shared_directory(processes):
+def test_the_highest_pid_holds_a_shared_directory(fake_processes):
     """Which one survives the collapse is pid order, as psutil.process_iter
     gave it - not whatever order the process table happens to list."""
-    processes.add(9, "claude.exe", cwd=r"C:\repos\app")
-    processes.add(3, "codex.exe", cwd=r"C:\repos\app")
+    fake_processes.add(9, "claude.exe", cwd=r"C:\repos\app")
+    fake_processes.add(3, "codex.exe", cwd=r"C:\repos\app")
 
     assert discover_mod.live_sessions() == {norm(r"C:\repos\app"): 9}
     assert discover_mod.census().found[norm(r"C:\repos\app")][-1] == (9, "claude")
 
 
-def test_status_warns_about_a_shared_directory(monkeypatch, tmp_path, capsys):
+def test_status_warns_about_a_shared_directory(monkeypatch, capsys):
     """In `status` rather than `capture`: this needs a process sweep of its
     own, and the reconcile runs capture every five minutes forever."""
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "none.json")
     monkeypatch.setattr(
         main_mod.discover_mod, "census",
         lambda: discover_mod.Census({norm(r"C:\repos\app"): [(1, "codex"),
@@ -87,8 +76,7 @@ def test_status_warns_about_a_shared_directory(monkeypatch, tmp_path, capsys):
     assert "may leave one" in out
 
 
-def test_status_says_nothing_when_no_directory_is_shared(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "none.json")
+def test_status_says_nothing_when_no_directory_is_shared(monkeypatch, capsys):
     monkeypatch.setattr(main_mod.discover_mod, "census", lambda: discover_mod.Census({}))
 
     main_mod.cmd_status(cli_args())
@@ -96,10 +84,9 @@ def test_status_says_nothing_when_no_directory_is_shared(monkeypatch, tmp_path, 
     assert "share" not in capsys.readouterr().out
 
 
-def test_status_without_a_layout_starts_no_terminal_query(monkeypatch, tmp_path):
+def test_status_without_a_layout_starts_no_terminal_query(monkeypatch):
     """Found by review: started and never read, the ~1.7s PowerShell query
     still held the exiting process until it finished."""
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "none.json")
     monkeypatch.setattr(main_mod.discover_mod, "census", lambda: discover_mod.Census({}))
     asked = []
     monkeypatch.setattr(main_mod.readiness_mod, "check_wt_version",

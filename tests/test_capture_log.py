@@ -23,9 +23,10 @@ import pytest
 from conftest import cli_args, make_layout, make_window, one_window_layout, stub_capture_world
 import reloaded.__main__ as main_mod
 from reloaded.layout import Tab
+from reloaded.paths import layout_path, log_path
 
 
-def test_log_writes_exactly_what_it_prints(monkeypatch, tmp_path, capsys):
+def test_log_writes_exactly_what_it_prints(monkeypatch, capsys):
     """The one pre-existing behaviour this change touches.
 
     `_log` built one line and used it for both halves. Splitting the file write
@@ -41,9 +42,6 @@ def test_log_writes_exactly_what_it_prints(monkeypatch, tmp_path, capsys):
     """
     import datetime as dt
 
-    log = tmp_path / "reloaded.log"
-    monkeypatch.setattr(main_mod, "log_path", lambda: log)
-
     ticks = iter([dt.datetime(2026, 1, 1, 0, 0, s) for s in range(10)])
 
     class _Ticking(dt.datetime):
@@ -56,7 +54,7 @@ def test_log_writes_exactly_what_it_prints(monkeypatch, tmp_path, capsys):
     main_mod._log("readiness: ready")
 
     printed = capsys.readouterr().out
-    assert printed == log.read_text(encoding="utf-8")
+    assert printed == log_path().read_text(encoding="utf-8")
     assert printed == "2026-01-01 00:00:00  readiness: ready\n"
 
 
@@ -123,12 +121,16 @@ def test_moving_a_window_records_nothing(capture):
 # ── per tab, not per directory (#20) ─────────────────────────────────────
 
 
-def _tabs(*tabs):
-    """Tabs given as (repo, agent, command)."""
+def _windows(*windows):
+    """Windows given as lists of (repo, agent) or (repo, agent, command)."""
     return make_layout([make_window(
         [0, 0, 800, 600],
-        [Tab(cwd=rf"C:\repos\{r}", title=r, agent=a, command=c) for r, a, c in tabs],
-    )])
+        [Tab(cwd=rf"C:\repos\{r}", title=r, agent=a, command="".join(c)) for r, a, *c in tabs],
+    ) for tabs in windows])
+
+
+def _tabs(*tabs):
+    return _windows(tabs)
 
 
 def _lines(written):
@@ -213,14 +215,6 @@ def test_a_malformed_saved_command_cannot_fail_the_record():
 # ── order within a window (#80) ──────────────────────────────────────────
 
 
-def _windows(*windows):
-    """Windows given as lists of (repo, agent)."""
-    return make_layout([make_window(
-        [0, 0, 800, 600],
-        [Tab(cwd=rf"C:\repos\{r}", title=r, agent=a) for r, a in tabs],
-    ) for tabs in windows])
-
-
 def test_a_reorder_is_recorded_in_its_new_order(capture):
     """Diagnosing #77 meant reconstructing the saved order from a restore's
     stagger lines: nothing recorded that a capture had reordered the window."""
@@ -287,17 +281,14 @@ def test_the_line_names_the_layout_and_its_writer(capture):
     assert line.endswith("[capture]")
 
 
-def test_an_editor_save_is_recorded(monkeypatch, tmp_path):
+def test_an_editor_save_is_recorded(monkeypatch):
     """It is the one writer that went around the record, so a tab deleted by
     hand left no trace."""
-    log, path = tmp_path / "reloaded.log", tmp_path / "default.json"
-    monkeypatch.setattr(main_mod, "log_path", lambda: log)
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: path)
-    main_mod.layout_mod.save(one_window_layout("app", "beta"), path)
+    main_mod.layout_mod.save(one_window_layout("app", "beta"), layout_path("default"))
     typed = iter(["d 1.2", "s"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(typed))
 
     main_mod.cmd_edit(cli_args())
 
-    [line] = _lines(log.read_text(encoding="utf-8"))
+    [line] = _lines(log_path().read_text(encoding="utf-8"))
     assert r"layout default lost 1 (claude c:\repos\beta) [editor]" in line

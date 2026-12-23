@@ -27,15 +27,15 @@ from reloaded.deploy import RESTART_MARKER_TTL_SECONDS, launcher_command
 CWD = r"C:\repos\shared"
 
 
-def test_a_shells_marker_keeps_the_name_open_tabs_read(tmp_path, monkeypatch):
+def test_a_shells_marker_keeps_the_name_open_tabs_read():
     """Written out, not derived: the tests that hand a loop its marker build
     the name from paths.shell_marker_parts, as the loop does, so a renamed
     prefix would move both together and pass - while every tab already open
     goes on reading the old name, its loop text fixed when it started."""
-    monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: tmp_path)
+    d = paths_mod.restart_marker_dir()
 
-    assert paths_mod.shell_marker(4321) == tmp_path / "shell-4321.marker"
-    assert paths_mod.shell_marker_parts() == (str(tmp_path / "shell-"), ".marker")
+    assert paths_mod.shell_marker(4321) == d / "shell-4321.marker"
+    assert paths_mod.shell_marker_parts() == (str(d / "shell-"), ".marker")
 
 
 # Built when asked, not at import: a launcher names the restart directory,

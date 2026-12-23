@@ -15,7 +15,7 @@ import reloaded.__main__ as main_mod
 from reloaded import capture as capture_mod, deploy as deploy_mod, discover as discover_mod
 from reloaded import parked as parked_mod
 from reloaded.layout import Tab, save
-from reloaded.paths import norm, parked_record
+from reloaded.paths import layout_path, norm, parked_record
 from reloaded.win32 import Proc
 
 from conftest import cli_args, make_layout, make_window, MONITORS
@@ -226,12 +226,11 @@ def test_a_parked_tab_does_not_stand_in_for_a_lost_live_sibling(tmp_path, monkey
 # --- status -----------------------------------------------------------------
 
 @pytest.fixture
-def desktop(tmp_path, monkeypatch):
-    path = tmp_path / "default.json"
+def desktop(monkeypatch):
+    path = layout_path("default")
     save(make_layout([make_window([0, 0, 800, 600], [
         Tab(cwd=APP, title="app", agent="codex"), Tab(cwd=SITE, title="site", agent="codex")])]),
         path)
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: path)
     monkeypatch.setattr(main_mod.discover_mod, "census",
                         lambda: discover_mod.Census({norm(SITE): [(5, "codex")]}))
     monkeypatch.setattr(main_mod.discover_mod, "session_command",

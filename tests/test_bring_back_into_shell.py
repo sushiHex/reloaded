@@ -112,6 +112,32 @@ def test_a_command_someone_reads_types_from_another_process(monkeypatch, shell):
     assert calls == [10] and shell["typed"] == []
 
 
+def test_the_shell_that_ran_it_is_handed_back(shell, tmp_path, shell_exe):
+    """Run for real: the launcher returns to the shell the line was typed
+    into, which outlives it - and Enter starts the session again first. It
+    once stopped its shell by pid, which closed the tab and lost its place in
+    the window.
+
+    One Enter, then end of input: the session runs twice, and the end of input
+    hands the shell back rather than starting a third run."""
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    tally = tmp_path / "runs.txt"
+    (stub_dir / "claude.cmd").write_text(f"@echo run>>{tally}\r\n", encoding="ascii")
+    _bring_back()
+    [(_pid, line)] = shell["typed"]
+
+    proc = subprocess.run(
+        [shell_exe, "-NoProfile", "-Command",
+         f"$env:PATH='{stub_dir}';{line};'SHELL SURVIVED'"],
+        input="\n", capture_output=True, text=True, timeout=90,
+    )
+
+    assert "SHELL SURVIVED" in proc.stdout, proc.stderr
+    assert len(tally.read_text(encoding="ascii").split()) == 2
+    assert "Stop-Process" not in _script()
+
+
 @pytest.mark.parametrize("shell_exe", ["powershell"], indirect=True)
 def test_windows_powershell_reads_the_script_as_written(shell, tmp_path, shell_exe):
     """Windows PowerShell 5.1 - the fallback shell - reads a file with no

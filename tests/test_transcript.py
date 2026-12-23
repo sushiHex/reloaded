@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import json
-import pathlib
-
 import os
+import pathlib
 import time
+import types
+
+import pytest
 
 import reloaded.transcript as transcript_mod
+from reloaded.deploy import transcripts_to_repair
+from reloaded.discover import TranscriptInfo
+from reloaded.layout import Tab
+from reloaded.paths import norm
 from reloaded.transcript import (
     human_size,
     prune_torn_backups,
@@ -27,15 +33,19 @@ def test_human_size_formats_megabytes_and_gigabytes():
     assert human_size(2 * 1024 * 1024 * 1024) == "2.0 GB"
 
 
-def test_transcript_without_trailing_newline_but_valid_json_is_not_torn(tmp_path):
+@pytest.mark.parametrize("trailing_newline", [True, False])
+def test_an_intact_transcript_is_left_alone(tmp_path, trailing_newline):
+    """A last line without its newline is whole all the same."""
     p = tmp_path / "s.jsonl"
-    _write(p, [{"a": 1}, {"b": 2}], trailing_newline=False)
+    _write(p, [{"a": 1}, {"b": 2}], trailing_newline=trailing_newline)
     before = p.read_bytes()
+
     assert repair_torn_tail(p) is False
     assert p.read_bytes() == before
+    assert [q.name for q in tmp_path.iterdir()] == ["s.jsonl"]
 
 
-def test_repair_removes_the_partial_line_and_keeps_everything_before(tmp_path):
+def test_repair_moves_the_partial_line_beside_the_transcript(tmp_path):
     p = tmp_path / "s.jsonl"
     _write(p, [{"a": 1}, {"b": 2}])
     with open(p, "a", encoding="utf-8") as fh:
@@ -44,27 +54,8 @@ def test_repair_removes_the_partial_line_and_keeps_everything_before(tmp_path):
 
     lines = [l for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
     assert [json.loads(l) for l in lines] == [{"a": 1}, {"b": 2}]
+    assert pathlib.Path(f"{p}.torn").read_text(encoding="utf-8") == '{"c":'
     assert repair_torn_tail(p) is False  # nothing torn is left
-
-
-def test_repair_saves_the_removed_bytes_beside_the_transcript(tmp_path):
-    p = tmp_path / "s.jsonl"
-    _write(p, [{"a": 1}])
-    with open(p, "a", encoding="utf-8") as fh:
-        fh.write('{"c":')
-    repair_torn_tail(p)
-    backup = pathlib.Path(str(p) + ".torn")
-    assert backup.exists()
-    assert backup.read_text(encoding="utf-8") == '{"c":'
-
-
-def test_repair_is_a_noop_on_an_intact_transcript(tmp_path):
-    p = tmp_path / "s.jsonl"
-    _write(p, [{"a": 1}, {"b": 2}])
-    before = p.read_text(encoding="utf-8")
-    assert repair_torn_tail(p) is False
-    assert p.read_text(encoding="utf-8") == before
-    assert not pathlib.Path(str(p) + ".torn").exists()
 
 
 def test_repair_handles_an_empty_file(tmp_path):
@@ -156,3 +147,33 @@ def test_repair_computes_the_offset_exactly_once(tmp_path, monkeypatch):
     monkeypatch.setattr(transcript_mod, "last_line_offset", counting)
     assert repair_torn_tail(p) is True
     assert len(calls) == 1, f"expected exactly one offset computation, got {len(calls)}"
+
+
+# ── Claude Code's transcripts, and nothing else's ────────────────────────
+
+
+@pytest.mark.parametrize("kind, guarded", [
+    ("claude", True), ("  CLAUDE ", True),
+    # Absent means Claude Code, as in a layout.
+    ("", True), (None, True),
+    # The repair ends in a truncation, and nothing here has been verified
+    # against a rollout file.
+    ("codex", False), ("gemini", False),
+])
+def test_only_claude_has_a_torn_tail_guard(kind, guarded):
+    assert transcript_mod.guards_for(kind) is guarded
+
+
+@pytest.mark.parametrize("agent, repaired", [
+    ("claude", [r"C:\t\a.jsonl"]),
+    # The repo has a Claude transcript from before it ran Codex. Repairing it
+    # on this tab's behalf truncates a file the session will never read.
+    ("codex", []),
+])
+def test_a_tab_has_its_own_agents_transcript_repaired(agent, repaired):
+    cwd = r"C:\repos\app"
+    entry = types.SimpleNamespace(tabs=[Tab(cwd=cwd, title="app", agent=agent)])
+    index = {norm(cwd): TranscriptInfo(cwd=cwd, title="app", path=r"C:\t\a.jsonl",
+                                       mtime=0.0, size=1)}
+
+    assert transcripts_to_repair([entry], index) == repaired

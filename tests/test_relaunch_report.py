@@ -213,7 +213,6 @@ def spawn(monkeypatch, tmp_path, fake_processes):
 
     state = {"code": 0}
     monkeypatch.setattr(relaunch_mod.subprocess, "Popen", _popen)
-    monkeypatch.setattr(relaunch_mod, "log_path", lambda: tmp_path / "log")
 
     shell = fake_processes.add(10, "pwsh.exe")
     session = fake_processes.add(20, ppid=10, cwd=CWD)

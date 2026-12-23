@@ -18,7 +18,7 @@ import reloaded.__main__ as main_mod
 import reloaded.discover as discover_mod
 from conftest import cli_args, make_layout, make_window, MONITORS
 from reloaded.layout import Tab, save
-from reloaded.paths import norm
+from reloaded.paths import layout_path, norm
 
 APP = r"C:\repos\app"
 BETA = r"C:\repos\beta"
@@ -27,18 +27,17 @@ GAMMA = r"C:\repos\gamma"
 
 
 @pytest.fixture
-def desktop(tmp_path, monkeypatch):
+def desktop(monkeypatch):
     """Saved: app as Claude and Codex in w1; beta as Codex and a deleted repo
     in w2. Live: both of app's, a Claude session in beta - the wrong agent for
     beta's tab - and two Codex sessions in gamma that no tab claims."""
-    path = tmp_path / "default.json"
+    path = layout_path("default")
     save(make_layout([
         make_window([0, 0, 800, 600], [Tab(cwd=APP, title="app", agent="claude"),
                                        Tab(cwd=APP, title="app", agent="codex")]),
         make_window([800, 0, 800, 600], [Tab(cwd=BETA, title="beta", agent="codex"),
                                          Tab(cwd=GONE, title="gone")]),
     ]), path)
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: path)
     monkeypatch.setattr(main_mod.discover_mod, "census", lambda: discover_mod.Census({
         norm(APP): [(11, "claude"), (12, "codex")],
         norm(BETA): [(15, "claude")],
@@ -97,7 +96,7 @@ def test_a_running_session_is_running_even_where_its_directory_is_gone(
         desktop, capsys, monkeypatch):
     """Claimed before the directory is checked, as deploy.plan_deploy does: a
     session that is live is not one `up` would skip as missing."""
-    monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: False)
+    monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: r"C:\repos" not in str(p))
 
     _rc, doc = _doc(capsys)
 
@@ -146,13 +145,12 @@ def test_the_json_and_the_text_give_the_same_answers(desktop, capsys):
     assert doc["terminal"]["ok"] is False and doc["readiness"]["ok"] is True
 
 
-def test_no_layout_is_still_one_json_document_and_a_failure(tmp_path, monkeypatch, capsys):
+def test_no_layout_is_still_one_json_document_and_a_failure(monkeypatch, capsys):
     """Without a layout there is nothing to diff, and no terminal query.
 
     Guarded at the executor rather than at the query: the query runs on a
     worker thread, where a failing stub raises into a future nobody reads.
     """
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "none.json")
     monkeypatch.setattr(main_mod.discover_mod, "census", lambda: discover_mod.Census(
         {norm(APP): [(11, "claude")]}))
     monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor",
@@ -161,7 +159,7 @@ def test_no_layout_is_still_one_json_document_and_a_failure(tmp_path, monkeypatc
     rc, doc = _doc(capsys)
 
     assert rc == 1
-    assert doc["layout"] == {"path": str(tmp_path / "none.json"), "exists": False,
+    assert doc["layout"] == {"path": str(layout_path("default")), "exists": False,
                              "saved": None}
     assert doc["live"] == [{"path": norm(APP), "pid": 11, "agent": "claude"}]
     assert "tabs" not in doc and "would_launch" not in doc

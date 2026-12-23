@@ -26,41 +26,22 @@ def path_dirs(monkeypatch, tmp_path):
     return tmp_path
 
 
-def test_an_exe_is_found(path_dirs):
-    (path_dirs / "codex.exe").write_text("", encoding="utf-8")
-
-    assert readiness_mod._on_path("codex")
-
-
-def test_a_cmd_shim_is_found_with_no_pathext_at_all(path_dirs, monkeypatch):
-    """The regression: `.EXE` was the entire fallback, so an npm shim read as
-    not installed."""
-    monkeypatch.delenv("PATHEXT", raising=False)
-    (path_dirs / "claude.cmd").write_text("", encoding="utf-8")
-
-    assert readiness_mod._on_path("claude")
-
-
-def test_a_powershell_shim_is_found(path_dirs, monkeypatch):
-    monkeypatch.delenv("PATHEXT", raising=False)
-    (path_dirs / "claude.ps1").write_text("", encoding="utf-8")
-
-    assert readiness_mod._on_path("claude")
-
-
-def test_a_stale_pathext_does_not_hide_a_binary(path_dirs, monkeypatch):
-    """This process's PATHEXT is exactly as old as its PATH. A shorter one
-    than the machine now has must not shrink the search."""
-    monkeypatch.setenv("PATHEXT", ".COM")
-    (path_dirs / "codex.cmd").write_text("", encoding="utf-8")
-
-    assert readiness_mod._on_path("codex")
-
-
-def test_an_extension_only_this_machine_knows_is_honoured(path_dirs, monkeypatch):
-    """The environment adds to the defaults rather than being ignored."""
-    monkeypatch.setenv("PATHEXT", os.pathsep.join([".EXE", ".WSF"]))
-    (path_dirs / "codex.wsf").write_text("", encoding="utf-8")
+@pytest.mark.parametrize("pathext, file", [
+    (None, "codex.exe"),
+    (None, "codex.cmd"),
+    (None, "codex.ps1"),
+    # This process's PATHEXT is exactly as old as its PATH. A shorter one than
+    # the machine now has must not shrink the search.
+    (".COM", "codex.cmd"),
+    # The environment adds to the defaults rather than being ignored.
+    (os.pathsep.join([".EXE", ".WSF"]), "codex.wsf"),
+])
+def test_an_installed_binary_is_found(path_dirs, monkeypatch, pathext, file):
+    if pathext is None:
+        monkeypatch.delenv("PATHEXT", raising=False)
+    else:
+        monkeypatch.setenv("PATHEXT", pathext)
+    (path_dirs / file).write_text("", encoding="utf-8")
 
     assert readiness_mod._on_path("codex")
 

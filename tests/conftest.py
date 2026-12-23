@@ -402,7 +402,6 @@ def shell_exe(request):
 
 
 PRIMARY = r"\\.\DISPLAY1"
-SECONDARY = r"\\.\DISPLAY2"
 
 # One 2560x1392 primary. Tests that need a different display topology build
 # their own Monitor list rather than mutating this.
