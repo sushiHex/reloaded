@@ -15,8 +15,8 @@ SINGLE_QUOTES = "'‘’‚‛"
 # powershell is a console-subsystem program, so Windows gives it a console
 # unless told not to - and on Win11 that console is a visible Windows Terminal
 # window. `up --unattended` and the reconcile run under pythonw precisely so
-# nothing flashes on screen. getattr: the constant is Windows-only.
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# nothing flashes on screen.
+NO_WINDOW = subprocess.CREATE_NO_WINDOW
 
 
 def escape(s: str) -> str:

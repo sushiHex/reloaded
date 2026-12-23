@@ -117,7 +117,6 @@ def relaunch(pid: int, cwd: str, kind: str, *, dry_run: bool = False,
         if found is None:
             raise LookupError("not in the process table")
         session = discover_mod._ps().Process(pid)
-        shell = discover_mod._ps().Process(found.pid)
     except Exception as exc:
         say(f"Cannot read session {pid} or the shell it runs in: {exc}")
         return 1
@@ -157,10 +156,10 @@ def relaunch(pid: int, cwd: str, kind: str, *, dry_run: bool = False,
     # tab was launched with (deploy.restart_loop), so a looping tab comes back
     # to this conversation too. Written whole: a loop that took a half-written
     # one would run part of a command.
-    marker = shell_marker(shell.pid)
+    marker = shell_marker(found.pid)
     write_atomic(marker, command.encode("utf-8"))
     try:
-        _spawn_helper(session, shell, kind, command, marker, cwd)
+        _spawn_helper(session, found, kind, command, marker, cwd)
     except Exception as exc:
         # Nothing has been touched, so nothing is lost. A marker left behind
         # would fire on the user's next deliberate quit instead.
@@ -270,13 +269,12 @@ def _resume_command(session, kind: str) -> str:
         session_id, unconfirmed = _session_id(session, kind), None
     except Unconfirmed as exc:
         session_id, unconfirmed = None, exc
-    argv = agents_mod.resume_exactly(kind, argv, session_id)
-    # Without the session's id that leaves its argv as it was - possibly a
-    # bare `--resume`, no resume at all, or an opening prompt - so it goes
-    # through the same rewrite as every launch. A named `--resume <id>` is
-    # left as it is.
-    command = agents_mod.own_server(kind, agents_mod.resuming(
-        kind, agents_mod.format_command(argv) or agents_mod.for_kind(kind).launch))
+    # The rewrites every launch gets (deploy.launcher_command), so a session
+    # without an id comes back resuming what its command does.
+    command = agents_mod.resuming(
+        kind, agents_mod.format_command(argv) or agents_mod.for_kind(kind).launch)
+    command = agents_mod.own_server(
+        kind, agents_mod.resuming_exactly(kind, command, session_id or ""))
     # An id handed down that is not this session's is not used, and the
     # command resumes as it would have. Where that resumes nothing - a Codex
     # started as plain `codex` - the restart would end the session and start
@@ -353,9 +351,9 @@ def _spawn_helper(session, shell, kind: str, command: str, marker,
     "still working" is the helper's real state, not a sum of timeouts.
     Measured through a venv's redirector, which holds it for its child.
     """
-    call = (session.pid, session.create_time(), shell.pid, shell.create_time(),
+    call = (session.pid, session.create_time(), shell.pid, shell.created,
             kind, command, str(marker), cwd)
-    record = _open_record(session)
+    record = _open_record(cwd)
     lease = None if record is None else msvcrt.get_osfhandle(record.fileno())
     call += ("" if record is None else record.name,)
     try:
@@ -385,12 +383,11 @@ def _spawn_helper(session, shell, kind: str, command: str, marker,
             record.close()
 
 
-def _open_record(session):
-    """A new, open, inheritable record of this attempt, or None when there is
-    none - the session's directory unreadable, say. Its absence costs only
-    the report, never the restart."""
+def _open_record(cwd: str):
+    """A new, open, inheritable record of this attempt, or None when it could
+    not be made. Its absence costs only the report, never the restart."""
     try:
-        path = paths_mod.relaunch_attempt(session.cwd(), time.time())
+        path = paths_mod.relaunch_attempt(cwd, time.time())
         record = open(path, "x", encoding="utf-8")
     except Exception:
         return None
@@ -405,7 +402,8 @@ def _open_record(session):
 
 # How every process here is started: windowless, its own process group, out
 # of any job (see _spawn_helper).
-_DETACHED = 0x08000000 | 0x00000200 | 0x01000000  # NO_WINDOW|NEW_GROUP|BREAKAWAY
+_DETACHED = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+             | subprocess.CREATE_BREAKAWAY_FROM_JOB)
 
 # The intermediate's whole program, standard library only: start the helper
 # the way _detached starts a process, handing on the lease and nothing else,
@@ -434,15 +432,14 @@ def _helper_argv(call: tuple) -> list:
         f"from reloaded.relaunch import bring_back; bring_back(*{call!r})")]
 
 
-def _detached(argv: list, lease: int | None = None):
+def _detached(argv: list, lease: int | None):
     """Start `argv` in a new process: windowless, its own process group, out
     of any job, logging to the log file. `lease` is a handle the process
     inherits, and nothing else is."""
-    inherit = {}
+    info = None
     if lease is not None:
         info = subprocess.STARTUPINFO()
         info.lpAttributeList = {"handle_list": [lease]}
-        inherit["startupinfo"] = info
     try:
         account = open(log_path(), "a", buffering=1, encoding="utf-8")
     except OSError:
@@ -450,7 +447,7 @@ def _detached(argv: list, lease: int | None = None):
     try:
         return subprocess.Popen(argv, creationflags=_DETACHED, stdin=subprocess.DEVNULL,
                                 stdout=account, stderr=account, close_fds=True,
-                                **inherit)
+                                startupinfo=info)
     finally:
         if account is not subprocess.DEVNULL:
             account.close()
@@ -593,9 +590,6 @@ def _bring_back(session_pid, session_created, shell_pid, shell_created, kind,
         return "ok", f"pid {session_pid} ended; its tab's loop is bringing it back"
 
     # Nobody took it, so this is a plain shell sitting at its prompt.
-    if not _alive(shell_pid, shell_created):
-        return "failed", (f"pid {session_pid} ended, but its shell (pid "
-                          f"{shell_pid}) went with it - reopen it by hand")
     try:
         bring_back_into_shell(shell_pid, shell_created, cwd, kind, command)
     except AlreadyBack as exc:
@@ -693,8 +687,8 @@ def bring_back_into_shell(shell_pid: int, shell_created: float, cwd: str, kind: 
     if entry.name.lower() not in SHELLS:
         raise NotBroughtBack(f"its shell (pid {shell_pid}) is {entry.name}, not "
                              "PowerShell - start it again by hand")
-    agents = {agent.process for agent in agents_mod.AGENTS.values()}
-    if any(p.ppid == shell_pid and p.name.lower() in agents for p in table.values()):
+    if any(p.ppid == shell_pid and p.name.lower() in agents_mod.BY_PROCESS
+           for p in table.values()):
         raise AlreadyBack("its tab's loop is bringing it back")
     path = paths_mod.relaunch_script_path(shell_pid)
     path.write_text(deploy_mod.relaunch_script(cwd, size_bytes, kind, command),
@@ -714,7 +708,7 @@ def type_from_outside(shell_pid: int, text: str) -> None:
         paths_mod.package_dir(),
         f"from reloaded.relaunch import type_into_console; "
         f"type_into_console({shell_pid!r}, {text!r})")]
-    proc = subprocess.Popen(argv, creationflags=0x08000000,  # CREATE_NO_WINDOW
+    proc = subprocess.Popen(argv, creationflags=subprocess.CREATE_NO_WINDOW,
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.PIPE, close_fds=True)
     try:
@@ -769,13 +763,13 @@ def _wait_until_outside(session_pid: int, seconds: float) -> bool:
                        deadline - time.time())
 
 
-def _wait_until(done, seconds: float, poll: float = 0.1) -> bool:
-    """Whether `done()` comes true within `seconds`, asking every `poll`."""
+def _wait_until(done, seconds: float) -> bool:
+    """Whether `done()` comes true within `seconds`."""
     deadline = time.time() + seconds
     while not done():
         if time.time() > deadline:
             return False
-        time.sleep(poll)
+        time.sleep(0.1)
     return True
 
 
@@ -830,7 +824,7 @@ def type_into_console(shell_pid: int, text: str) -> None:
     _write_input(shell_pid, _key_records(text) + _key_records("{Enter}"))
 
 
-def send_keys(pid: int, keys, created: float | None = None) -> None:
+def send_keys(pid: int, keys, created: float) -> None:
     """Write an agent's quit keys (`agents.Agent.quit_keys`) into `pid`'s
     console input, one at a time - see KEY_PAUSE_SECONDS.
 
@@ -841,7 +835,7 @@ def send_keys(pid: int, keys, created: float | None = None) -> None:
     for i, key in enumerate(keys):
         if i:
             time.sleep(KEY_PAUSE_SECONDS)
-            if created is not None and not _alive(pid, created):
+            if not _alive(pid, created):
                 return
         _write_input(pid, _key_records(key))
 

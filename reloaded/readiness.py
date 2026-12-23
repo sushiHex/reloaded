@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import time
 
+from . import agents as agents_mod
 from . import pwsh, win32
 from .layout import Layout
 from .paths import update_log
@@ -117,8 +118,6 @@ def required_binaries(lo: Layout) -> list[str]:
     whole timeout for a binary it never uses, then report that as the reason
     it was not ready - which sends people looking in the wrong place.
     """
-    from . import agents as agents_mod
-
     return sorted({
         agents_mod.for_kind(t.agent).binary
         for w in lo.windows for t in w.tabs
@@ -192,8 +191,6 @@ def update_agents(lo: Layout, running, say) -> None:
     as it does typed in a tab. `-Command` exits 1 for a program that failed
     or could not be started, whatever its own code was.
     """
-    from . import agents as agents_mod
-
     for kind in sorted({t.agent for w in lo.windows for t in w.tabs if not t.parked}):
         agent = agents_mod.for_kind(kind)
         if not agent.update_args:

@@ -5,9 +5,12 @@ import os
 import subprocess
 import time
 import uuid
+from collections import Counter
 from dataclasses import dataclass, field, replace
 
 from . import agents as agents_mod
+from . import discover
+from . import parked as parked_mod
 from . import pwsh
 from . import tabs as tabs_mod
 from . import win32
@@ -15,7 +18,7 @@ from .discover import LOOP_VERSION, TranscriptInfo
 from .layout import Layout, Monitor, Tab, clamp_rect, session_key, window_id
 from .paths import (norm, parked_record, restore_marker, shell_marker_parts,
                     tab_title)
-from .transcript import SIZE_WARN_BYTES, human_size
+from .transcript import SIZE_WARN_BYTES, guards_for, human_size
 
 STAGGER_SECONDS = 4
 
@@ -135,7 +138,7 @@ def ended_prompt(name: str, binary: str, cwd: str, kind: str) -> str:
     closed tab's place in its window is gone - Windows Terminal cannot put a
     tab back at an index - and quitting to restart quickly is common. `down`
     does not need the self-close: teardown closes a tab whose session it saw
-    exit through the tab's own button (teardown.close_dead_tabs).
+    exit through the tab's own button (teardown._close_if_emptied).
 
     `down` is the exception: it leaves the word `stop` in the shell's marker
     before quitting the session, and the loop closes the tab when it finds it
@@ -525,29 +528,22 @@ class LaunchResult:
 
 def plan_deploy(
     lo: Layout,
-    live: dict[str, int],
+    running: Counter,
     monitors: list[Monitor],
     sizes: dict[str, int],
-    running=None,
-    records=None,
 ) -> list[PlanEntry]:
     """Compute exactly what would be launched, without launching it.
 
     Tabs whose session is already running are skipped, which makes deploy
     idempotent and therefore safe to re-run after a partial failure.
-    `running` (discover.running) makes that per session: a directory's Codex
-    tab is not skipped because its Claude one is up, and two saved Claude tabs
-    there are not both answered by one live one. Without it, a live directory
-    counts as running every kind.
+    `running` (discover.running) is per session: a directory's Codex tab is
+    not skipped because its Claude one is up, and two saved Claude tabs there
+    are not both answered by one live one.
     """
-    from . import discover, parked as parked_mod
-
     plan: list[PlanEntry] = []
     index = 0
-    remaining = None if running is None else running.copy()
-    if records is None:
-        records = parked_mod.load_all()
-    held = parked_mod.by_key(records)
+    remaining = Counter(running)
+    held = parked_mod.by_key(parked_mod.load_all())
     table = win32.process_table() if held else {}
     # One record is one tab: of a directory's saved tabs of its kind, the one
     # saved parked, else the first. Its siblings are ordinary sessions.
@@ -583,11 +579,7 @@ def plan_deploy(
                 else:
                     missing.append(tab)
                 continue
-            if remaining is not None:
-                up = discover.claim_running(remaining, live, tab.cwd, tab.agent)
-            else:
-                up = norm(tab.cwd) in live
-            if up:
+            if discover.claim_running(remaining, key):
                 skipped.append(tab)
             elif not os.path.isdir(tab.cwd):
                 # readiness.wait_for_ready deliberately never blocks on this —
@@ -630,33 +622,31 @@ def plan_deploy(
     return plan
 
 
-def _pick_window(candidates: set[int], wanted_names: set[str], get_titles) -> int | None:
-    """Choose which candidate HWND is the one this entry just launched.
+def _pick_window(candidates: set[int], title: str) -> int | None:
+    """Which candidate HWND was just launched, with one tab titled `title`.
 
-    With one candidate there is nothing to decide. With more than one — another
-    WT window opened by the user, or restored by WT itself, during the same
-    poll window — pick whichever's visible tabs overlap the most with the repo
-    names this entry launched. `get_titles` may raise (a window can close mid
-    check, or UIA can be transiently unavailable); such a candidate scores 0
-    rather than aborting the pick. Ties fall back to the lowest HWND, matching
-    prior behavior when no candidate can be distinguished at all.
+    With one candidate there is nothing to decide. With more - another WT
+    window opened by the user, or restored by WT itself, during the same poll
+    window - the first showing that title, and the lowest HWND where none
+    does. One whose titles cannot be read (it closed mid check, or UIA is
+    transiently unavailable) does not show it.
     """
-    if len(candidates) <= 1:
-        return next(iter(candidates), None)
-
-    def score(hwnd: int) -> int:
+    def shows_it(hwnd: int) -> bool:
         try:
-            return len(set(get_titles(hwnd)) & wanted_names)
+            return title in tabs_mod.tab_titles(hwnd)
         except Exception:
-            return 0
+            return False
 
-    return max(sorted(candidates), key=score)
+    ordered = sorted(candidates)
+    if len(ordered) <= 1:
+        return ordered[0] if ordered else None
+    return next(filter(shows_it, ordered), ordered[0])
 
 
-def launch_window(argv: list[str], tabs: list[Tab], timeout: float = 20.0, settle: float = 0.5) -> int | None:
+def launch_window(argv: list[str], tab: Tab, timeout: float = 20.0) -> int | None:
     """Spawn one wt window and return its HWND.
 
-    Takes just the two fields it needs (the command and the tabs it launches,
+    Takes just the two things it needs (the command and the tab it launches,
     for disambiguation) rather than a whole PlanEntry — the narrower
     signature is what makes it obvious this function has no business reading
     an entry's rect or state.
@@ -674,7 +664,6 @@ def launch_window(argv: list[str], tabs: list[Tab], timeout: float = 20.0, settl
         # mid-loop over the rest of the plan.
         return None
 
-    wanted_names = {agents_mod.tab_label(t.agent, t.cwd) for t in tabs}
     deadline = time.time() + timeout
     while time.time() < deadline:
         time.sleep(0.25)
@@ -682,9 +671,9 @@ def launch_window(argv: list[str], tabs: list[Tab], timeout: float = 20.0, settl
         if not new:
             continue
         if len(new) > 1:
-            time.sleep(settle)  # let tabs render before reading titles to disambiguate
+            time.sleep(0.5)  # let tabs render before reading titles to disambiguate
             new = set(win32.list_wt_windows()) - before  # a sibling may have closed meanwhile
-        return _pick_window(new, wanted_names, tabs_mod.tab_titles)
+        return _pick_window(new, agents_mod.tab_label(tab.agent, tab.cwd))
     return None
 
 
@@ -697,8 +686,6 @@ def transcripts_to_repair(plan: list[PlanEntry], index: dict[str, TranscriptInfo
     repairing it on that tab's behalf would truncate a file for a session that
     is not going to read it.
     """
-    from .transcript import guards_for
-
     wanted = {
         norm(t.cwd)
         for entry in plan for t in entry.tabs
@@ -805,8 +792,8 @@ def execute(plan: list[PlanEntry]) -> list[LaunchResult]:
         # rather than failed, with nothing checking again later.
         spawned_at = time.monotonic() - started_at
         # Identified by its first tab alone: the others are not in it yet, and
-        # scoring on them could pick another window that shows their names.
-        hwnd = launch_window(entry.argv, entry.tabs[:1])
+        # looking for them could pick another window that shows their names.
+        hwnd = launch_window(entry.argv, entry.tabs[0])
         # Refreshed per spawn, not once at the top. `launch_window` polls for
         # up to twenty seconds before giving up on an HWND, so four slow
         # windows outlast a deadline computed from in-shell delays alone - and

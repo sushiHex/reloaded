@@ -41,7 +41,7 @@ class Tab:
     command: str = ""
     # The conversation the tab was in at capture, for a kind whose sessions
     # say so (discover.held_threads) - "" where unknown or ambiguous. The
-    # launch resumes it by id (agents.resume_exactly): `--last`, the only
+    # launch resumes it by id (agents.resuming_exactly): `--last`, the only
     # other choice, gives two tabs in one directory the same conversation.
     session_id: str = ""
     # Parked when captured: its session was quit and handed off - to Codex's

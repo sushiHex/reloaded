@@ -10,12 +10,14 @@ import os
 
 import math
 
+from . import agents as agents_mod
 from . import capture as capture_mod
 from . import deploy as deploy_mod
+from . import discover as discover_mod
 from . import layout as layout_mod
 from . import tabs as tabs_mod
 from .layout import Layout, Tab, Window
-from .paths import resolve_repo, tab_title
+from .paths import norm, resolve_repo, tab_title
 
 
 def _live_agent(cwd: str) -> tuple[str, str]:
@@ -23,14 +25,8 @@ def _live_agent(cwd: str) -> tuple[str, str]:
 
     Falls back to the default kind and no command when nothing is running
     there, which is the ordinary case for a pinned repo: `a` exists precisely
-    so a repo that is NOT open can be added. Discovery is imported here rather
-    than at module scope because it needs psutil, and the editor otherwise runs
-    on the standard library alone.
+    so a repo that is NOT open can be added.
     """
-    from . import agents as agents_mod
-    from . import discover as discover_mod
-    from .paths import norm
-
     try:
         pid = discover_mod.live_sessions().get(norm(cwd))
         if pid is None:

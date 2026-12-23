@@ -14,7 +14,8 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Container, Iterator, NamedTuple
 
-from .agents import DEFAULT_KIND
+from . import agents as agents_mod
+from . import win32
 from .paths import norm
 
 # Bounded reads: a transcript can be hundreds of megabytes, and this runs on a
@@ -119,7 +120,13 @@ def _ps():
     return _psutil
 
 
-def owning_session(pid: int | None = None, depth: int = 12) -> tuple | None:
+# How far up its parent chain a process looks for the session it is inside.
+# Three or four processes is usual; anything longer is a pid loop or a
+# surprise, and neither is worth hanging on.
+_ANCESTORS_LOOKED_AT = 12
+
+
+def owning_session() -> tuple | None:
     """The agent session this process is running INSIDE: (pid, cwd, kind).
 
     None when there is no agent above us - reloaded run from an ordinary
@@ -133,16 +140,11 @@ def owning_session(pid: int | None = None, depth: int = 12) -> tuple | None:
     none, and be indistinguishable from a correct answer either way. The
     parent chain is the only thing that actually says "I am inside this one".
 
-    `depth` bounds the walk. A parent chain should be three or four processes
-    here; anything longer is a pid loop or a surprise, and neither is worth
-    hanging on.
-
     The line is read from one `win32.process_table`, not a psutil parent()
     per hop, each of which snapshots every process on the machine. psutil is
     asked only about the agent the walk stops at.
     """
-    for ancestor, kind, proc in _agents_above(os.getpid() if pid is None else pid,
-                                              depth):
+    for ancestor, kind, proc in _agents_above():
         # A kind's background server runs commands for every session attached
         # to it - Codex 0.162.1's shared daemon runs each tab's tool calls
         # (measured) - so it is nobody's session, and nothing above it is
@@ -163,20 +165,18 @@ def owning_session(pid: int | None = None, depth: int = 12) -> tuple | None:
     return None
 
 
-def _agents_above(pid: int, depth: int) -> Iterator[tuple[int, str, object]]:
-    """(pid, kind, psutil process) for each agent among the `depth` nearest
-    ancestors of `pid`, nearest first, from one process table. The process
+def _agents_above() -> Iterator[tuple[int, str, object]]:
+    """(pid, kind, psutil process) for each agent among this process's nearest
+    ancestors, nearest first, from one process table. The process
     is None when psutil cannot read it, or the pid now names a process that
     started at another time. Nothing when the table cannot be read."""
-    from . import agents as agents_mod
-    from . import win32
-
     try:
         table = win32.process_table()
         ps = _ps()
     except Exception:
         return
-    for ancestor in itertools.islice(ancestry(pid, table), depth):
+    for ancestor in itertools.islice(ancestry(os.getpid(), table),
+                                     _ANCESTORS_LOOKED_AT):
         kind = agents_mod.BY_PROCESS.get(table[ancestor].name.lower())
         if kind is None:
             continue
@@ -204,9 +204,6 @@ def held_threads(pid: int, kind: str) -> list[str]:
     Codex opens a rollout (measured, 0.180.0). Should that change, this
     answers [], and a tab comes back to what its own command line names.
     """
-    from . import agents as agents_mod
-    from . import win32
-
     prefix = agents_mod.for_kind(kind).held_record_prefix
     if not prefix:
         return []
@@ -233,11 +230,11 @@ def held_threads(pid: int, kind: str) -> list[str]:
     return ids
 
 
-def server_above(depth: int = 12) -> str | None:
+def server_above() -> str | None:
     """The kind whose background server this process runs under, if any -
     what `owning_session` walked past. A command Codex's shared daemon runs
     for a tab has no line back to that tab's process."""
-    for _pid, kind, proc in _agents_above(os.getpid(), depth):
+    for _pid, kind, proc in _agents_above():
         if proc is not None and _serving(proc, kind):
             return kind
     return None
@@ -279,8 +276,6 @@ def shell_of(pid: int) -> Shell | None:
     """The process session `pid` runs under, from one `win32.process_table`
     and one read of its command line. None when the session or its parent is
     not in the table, or that pid now names a process started since."""
-    from . import win32
-
     try:
         table = win32.process_table()
         parent = next(ancestry(pid, table), None)
@@ -415,8 +410,6 @@ def _agent_processes(table: dict) -> Iterator[tuple[int, str, str]]:
         ps = _ps()
     except ImportError:
         return
-    from . import agents as agents_mod
-
     by_process = agents_mod.BY_PROCESS
     for pid in sorted(table):
         kind = by_process.get(table[pid].name.lower())
@@ -442,8 +435,6 @@ def _serving(proc, kind: str, unreadable: bool = False) -> bool:
     one as `codex.exe -c ... app-server`. Its command line is read only for a
     kind that has any. An unreadable one counts as `unreadable`: a session
     for discovery, where dropping a real session is the worse failure."""
-    from . import agents as agents_mod
-
     services = agents_mod.AGENTS[kind].services
     if not services:
         return False
@@ -474,8 +465,6 @@ def sessions() -> list[Session]:
     sessions in one directory share a title, and keyed on the directory the
     second one was never saved, so it was never restored.
     """
-    from . import win32
-
     table = win32.process_table()
     shells = win32.tab_shells()
     return [Session(pid, cwd, kind, table[pid].created,
@@ -493,22 +482,14 @@ def running() -> Counter:
     return census().running()
 
 
-def claim_running(running: Counter, live: dict[str, int], cwd: str,
-                  kind: str) -> bool:
-    """Whether a saved tab's session is live, claiming one of `running` so a
-    second saved tab of the same directory and kind is not answered by the
-    same process. Pass a copy; it is spent.
-
-    A directory `running` knows nothing about falls back to `live` - the
-    directory-keyed answer every caller used before kinds were counted.
-    """
-    key = (norm(cwd), kind or DEFAULT_KIND)
-    if running[key] > 0:
-        running[key] -= 1
-        return True
-    if any(c == key[0] for c, _k in running):
-        return False  # its sessions are known, and this is not one of them
-    return key[0] in live
+def claim_running(running: Counter, key: tuple[str, str]) -> bool:
+    """Whether a saved tab's session (layout.session_key) is live, claiming one
+    of `running` so a second saved tab of the same directory and kind is not
+    answered by the same process. Pass a copy; it is spent."""
+    if running[key] <= 0:
+        return False
+    running[key] -= 1
+    return True
 
 
 class Census(NamedTuple):
@@ -557,8 +538,6 @@ class Census(NamedTuple):
 
 def census() -> Census:
     """The walk under every directory-keyed answer below."""
-    from . import win32
-
     table = win32.process_table()
     return Census.of(Session(pid, cwd, kind, table[pid].created, None)
                      for pid, kind, cwd in _agent_processes(table))
@@ -598,8 +577,6 @@ def session_launch(pid: int) -> tuple[str, str]:
     ("", "") when the process cannot be read, which callers treat as "fall
     back" rather than as a failure.
     """
-    from . import agents as agents_mod
-
     try:
         proc = _ps().Process(pid)
     except Exception:
@@ -740,8 +717,6 @@ def read_transcript_info(jsonl_path, stat_result=None, need_title: bool = True) 
 
 
 def default_projects_dir() -> pathlib.Path:
-    from . import agents as agents_mod
-
     return pathlib.Path(agents_mod.CLAUDE.sessions_dir)
 
 

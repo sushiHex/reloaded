@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 
 from . import win32
 from .discover import strip_glyph
@@ -217,8 +218,6 @@ def select_tab(hwnd: int, tab_item, attempts: int = 10, settle: float = 0.3) -> 
     that was not the active tab never received anything, while the tab that
     *was* active silently did.
     """
-    import time
-
     for _attempt in range(attempts):
         try:
             pattern = tab_item.GetSelectionItemPattern()
@@ -303,8 +302,6 @@ def send_quit_keystrokes(keys, dismiss_overlay: bool = True,
     were asked for - a caller that reports "sent /exit" without looking is
     describing something that may not have happened.
     """
-    import time
-
     import uiautomation as auto
 
     if still_needed is not None and not still_needed():
