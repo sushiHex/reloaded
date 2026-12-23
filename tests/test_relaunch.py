@@ -560,54 +560,50 @@ def test_no_id_means_no_rewrite():
 @pytest.fixture
 def helper(monkeypatch, tmp_path, fake_clock, fake_processes):
     """bring_back against a controllable world, on fake_clock (`clock`:
-    `clock.now` is the seconds since it started). By default the session
-    quits on its quit keys, the way a real one does."""
-    state = {"session_alive": True, "shell_alive": True, "typed": [],
-             "keys": [], "ended": [], "clock": fake_clock, "loop_takes_marker": False,
-             "quits_on_keys": True, "dies_when_ended": True}
+    `clock.now` is the seconds since it started) and fake_processes
+    (`machine`): the shell, the session in it, and this process, each started
+    at a time of its own, so one asked after by another's is a stranger. By
+    default the session quits on its quit keys, the way a real one does."""
+    fake_processes.add(10, "pwsh.exe", created=1.0)
+    session = fake_processes.add(20, "claude.exe", ppid=10, created=2.0)
+    # Nobody's child here: the helper is outside the session.
+    fake_processes.add(os.getpid(), "python.exe", created=3.0)
     marker = tmp_path / "m.marker"
     marker.write_text("claude --resume id", encoding="utf-8")
-
-    def _alive(pid, created):
-        return state["session_alive"] if pid == 20 else state["shell_alive"]
+    state = {"typed": [], "keys": [], "ended": fake_processes.ended,
+             "machine": fake_processes, "clock": fake_clock, "marker": marker,
+             "loop_takes_marker": False, "quits_on_keys": True,
+             "dies_when_ended": True}
 
     def _meanwhile(clock):
         # A loop, when there is one, takes the marker once its agent is gone.
-        if state["loop_takes_marker"] and not state["session_alive"]:
+        if state["loop_takes_marker"] and session.pid not in fake_processes.procs:
             marker.unlink(missing_ok=True)
 
     fake_clock.on_sleep(_meanwhile)
 
     def _send_keys(pid, keys, created=None):
-        state["keys"].append((pid, tuple(keys)))
+        state["keys"].append((pid, created, tuple(keys)))
         if state["quits_on_keys"]:
-            state["session_alive"] = False
+            fake_processes.end(pid)
 
-    def _end(proc, created):
-        state["ended"].append(proc.pid)
-        if marker.exists():
-            state["marker_when_ended"] = marker.read_text(encoding="utf-8")
-            state["marker_written"] = marker.stat().st_mtime
+    def _terminate(end=session.terminate):
+        state["marker_when_ended"] = marker.read_text(encoding="utf-8")
+        state["marker_written"] = marker.stat().st_mtime
         if state["dies_when_ended"]:
-            state["session_alive"] = False
+            end()
+        else:
+            fake_processes.ended.append(session.pid)
 
-    monkeypatch.setattr(relaunch_mod, "_alive", _alive)
+    session.terminate = _terminate
     monkeypatch.setattr(relaunch_mod, "type_into_console",
                         lambda pid, text: state["typed"].append((pid, text)))
     monkeypatch.setattr(relaunch_mod, "send_keys", _send_keys)
-    monkeypatch.setattr(relaunch_mod, "_end", _end)
-    # psutil finds the session and its shell; whether they are alive is
-    # `_alive` above, and the process table is `_outside` below.
-    fake_processes.add(20, "claude.exe", created=100.0)
-    fake_processes.add(10, "pwsh.exe", created=100.0)
-    # This process is nobody's child here: the helper is outside the session.
-    monkeypatch.setattr(relaunch_mod.win32_mod, "process_table", _outside)
-    state["marker"] = marker
     return state
 
 
 def _bring_back(helper):
-    relaunch_mod.bring_back(20, 1.0, 10, 1.0, "claude", "claude --resume id",
+    relaunch_mod.bring_back(20, 2.0, 10, 1.0, "claude", "claude --resume id",
                             str(helper["marker"]), CWD)
 
 
@@ -634,33 +630,23 @@ def test_the_session_is_asked_to_quit_with_its_own_keys(helper):
     It quits and cleans up after itself, so nothing is ended by pid."""
     _bring_back(helper)
 
-    assert helper["keys"] == [(20, ("/exit", "{Enter}"))]
+    assert helper["keys"] == [(20, 2.0, ("/exit", "{Enter}"))]
     assert helper["ended"] == []
-
-
-def _outside():
-    """A process table holding this process, with no parent, and the
-    session's shell (pid 10, started at 1.0)."""
-    return {os.getpid(): relaunch_mod.win32_mod.Proc(0, "python.exe", 2.0),
-            10: relaunch_mod.win32_mod.Proc(0, "pwsh.exe", 1.0)}
 
 
 def _inside_until(helper, monkeypatch, moment, redirector=False):
     """This process descends from the session (pid 20) through the
     intermediate that started it (pid 15), which exits at `moment`. From a
     venv, between the two is the redirector that runs this process (pid 16),
-    which lives as long as it does."""
-    proc = relaunch_mod.win32_mod.Proc
-    line = {os.getpid(): proc(16 if redirector else 15, "python.exe", 2.0),
-            16: proc(15, "python.exe", 1.8), 15: proc(20, "python.exe", 1.5),
-            20: proc(0, "claude.exe", 1.0)}
-    reads = []
-    monkeypatch.setattr(relaunch_mod.win32_mod, "process_table", lambda: (
-        reads.append(1) or line if helper["clock"].now < moment else _outside()))
-    alive = relaunch_mod._alive
-    monkeypatch.setattr(relaunch_mod, "_alive", lambda pid, created: (
-        helper["clock"].now < moment if pid == 15 else True if pid == 16
-        else alive(pid, created)))
+    which lives as long as it does. Returns when each table was read."""
+    machine = helper["machine"]
+    machine.add(15, "python.exe", ppid=20, created=2.5)
+    machine.add(16, "python.exe", ppid=15, created=2.8)
+    machine.procs[os.getpid()].ppid = 16 if redirector else 15
+    helper["clock"].on_sleep(lambda clock: clock.now >= moment and machine.end(15))
+    reads, table = [], machine.table
+    monkeypatch.setattr(relaunch_mod.win32_mod, "process_table",
+                        lambda: reads.append(helper["clock"].now) or table())
     return reads
 
 
@@ -704,7 +690,8 @@ def test_the_line_is_walked_once_and_then_only_its_links_are_asked(helper, monke
 
     _bring_back(helper)
 
-    assert reads == [1]
+    # While it waited: bringing the session back reads one of its own after.
+    assert [at for at in reads if at < 1.0] == [0.0]
     assert helper["keys"]
 
 
@@ -783,10 +770,10 @@ def test_a_looping_tab_is_left_to_its_loop(helper):
     assert helper["typed"] == []
 
 
-def test_nothing_is_written_while_the_session_is_alive(helper, monkeypatch):
+def test_nothing_is_written_while_the_session_is_alive(helper):
     """The session reads that console. Anything written while it lives goes
     into its prompt, not the shell's."""
-    monkeypatch.setattr(relaunch_mod, "_alive", lambda pid, created: True)
+    helper["quits_on_keys"] = helper["dies_when_ended"] = False
 
     _bring_back(helper)
 
@@ -794,15 +781,15 @@ def test_nothing_is_written_while_the_session_is_alive(helper, monkeypatch):
     assert not helper["marker"].exists(), "left to fire on a later quit"
 
 
-def test_the_wait_outlasts_the_marker(helper, monkeypatch):
+def test_the_wait_outlasts_the_marker(helper):
     """A session that exits late after being ended must still find the
     marker armed. Given up on any sooner, it would be gone with nothing to
     bring it back."""
     exits_at = (relaunch_mod.QUIT_WAIT_SECONDS
                 + relaunch_mod.RESTART_MARKER_TTL_SECONDS - 1)
     helper["quits_on_keys"] = helper["dies_when_ended"] = False
-    monkeypatch.setattr(relaunch_mod, "_alive", lambda pid, created:
-                        pid != 20 or helper["clock"].now < exits_at)
+    helper["clock"].on_sleep(
+        lambda clock: clock.now >= exits_at and helper["machine"].end(20))
 
     _bring_back(helper)
 
@@ -855,18 +842,17 @@ def test_only_a_missing_process_counts_as_ended(monkeypatch, error, alive):
 
 
 def test_nothing_is_written_to_a_shell_that_is_gone(helper):
-    helper["shell_alive"] = False
+    helper["machine"].end(10)
 
     _bring_back(helper)
 
     assert helper["typed"] == []
 
 
-def test_nothing_is_written_to_a_shell_its_loop_relaunched_in(helper, monkeypatch):
+def test_nothing_is_written_to_a_shell_its_loop_relaunched_in(helper):
     """A marker that would not delete is still there to be taken, and the user
     can start an agent at that prompt. The line would land in its session."""
-    monkeypatch.setattr(relaunch_mod.win32_mod, "process_table", lambda: {
-        **_outside(), 21: relaunch_mod.win32_mod.Proc(10, "claude.exe", 5.0)})
+    helper["machine"].add(21, "claude.exe", ppid=10, created=5.0)
 
     _bring_back(helper)
 
