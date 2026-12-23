@@ -331,11 +331,8 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
     """
 
     kind = agents_mod.for_kind(agent)
-    invocation = agents_mod.resuming(agent, command) or kind.launch
-    invocation = agents_mod.own_server(
-        agent, agents_mod.resuming_exactly(agent, invocation, session_id))
     # The agent command alone, for a park to record (park_write).
-    agent_command = invocation
+    agent_command = invocation = agents_mod.launching(agent, command, session_id)
     none_found = agents_mod.nothing_to_resume(agent, cwd)
     fresh = agents_mod.fresh(agent, invocation) if none_found else ""
     if fresh:

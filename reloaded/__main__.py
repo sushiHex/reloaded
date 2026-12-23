@@ -1139,8 +1139,7 @@ def _warn_about_empty_relaunches(sessions) -> None:
     # nothing gets `--continue` added at launch (agents.resuming), so only a
     # kind without that - Codex - is still warned about.
     empty = [s for s in sessions
-             if not agents_mod.resumes(s.agent,
-                                       agents_mod.resuming(s.agent, s.command))]
+             if not agents_mod.resumes(s.agent, agents_mod.launching(s.agent, s.command))]
     if not empty:
         return
     print(f"[warn] {len(empty)} session(s) will come back EMPTY — the command "

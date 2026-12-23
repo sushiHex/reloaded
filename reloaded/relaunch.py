@@ -257,28 +257,23 @@ def _resume_command(session, kind: str) -> str:
         argv = session.cmdline()
     except Exception:
         argv = []
+    running = agents_mod.format_command(argv)
     try:
-        session_id, unconfirmed = _session_id(session, kind), None
-    except Unconfirmed as exc:
-        session_id, unconfirmed = None, exc
-    # The rewrites every launch gets (deploy.launcher_command), so a session
-    # without an id comes back resuming what its command does.
-    command = agents_mod.resuming(
-        kind, agents_mod.format_command(argv) or agents_mod.for_kind(kind).launch)
-    command = agents_mod.own_server(
-        kind, agents_mod.resuming_exactly(kind, command, session_id or ""))
-    # An id handed down that is not this session's is not used, and the
-    # command resumes as it would have. Where that resumes nothing - a Codex
-    # started as plain `codex` - the restart would end the session and start
-    # an empty one, so it is refused before anything is ended.
-    if unconfirmed is not None and not agents_mod.resumes(kind, command):
-        raise unconfirmed
-    return command
+        return agents_mod.launching(kind, running, _session_id(session, kind))
+    except Unconfirmed:
+        # An id handed down that is not this session's is not used, and the
+        # command resumes as it would have. Where that resumes nothing - a
+        # Codex started as plain `codex` - the restart would end the session
+        # and start an empty one, so it is refused before anything is ended.
+        command = agents_mod.launching(kind, running)
+        if not agents_mod.resumes(kind, command):
+            raise
+        return command
 
 
-def _session_id(session, kind: str) -> str | None:
+def _session_id(session, kind: str) -> str:
     """The conversation `session` holds, from what it hands the commands it
-    runs - or None, which leaves the restart resuming as its command does.
+    runs - or "", which leaves the restart resuming as its command does.
 
     An inherited variable could be an outer session's, so the id is taken
     only with a second source saying it is this one's: the pid the kind
@@ -292,7 +287,7 @@ def _session_id(session, kind: str) -> str | None:
     agent = agents_mod.for_kind(kind)
     claimed = os.environ.get(agent.session_id_env) if agent.session_id_env else None
     if not claimed:
-        return None
+        return ""
     if agent.session_pid_env:
         confirmed = os.environ.get(agent.session_pid_env) == str(session.pid)
     else:

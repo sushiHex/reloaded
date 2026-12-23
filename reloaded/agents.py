@@ -290,26 +290,41 @@ BY_PROCESS = {a.process: a.kind for a in AGENTS.values()}
 BY_BINARY = {a.binary: a.kind for a in AGENTS.values()}
 
 
+def launching(kind, command: str, session_id: str = "") -> str:
+    """What reloaded launches a session of `kind` with: the `command` it was
+    captured running, or the kind's own, made to bring a conversation back
+    (`resuming`) - `session_id` by name, where it is known
+    (`resuming_exactly`) - on a server of its own (`own_server`)."""
+    command = resuming(kind, command) or for_kind(kind).launch
+    return own_server(kind, resuming_exactly(kind, command, session_id))
+
+
 def resumes(kind, command: str) -> bool:
     """Whether `command` brings a conversation back, or starts an empty one.
-
-    An empty command means the kind's own default, and both defaults resume.
+    An empty command means the kind's own default.
 
     This matters because capture records what a session was actually running
-    and the relaunch replays it verbatim. Someone who started a tab by typing
-    plain `codex` gets plain `codex` back - a new thread, at the same
-    directory, with none of the conversation in it. `restart` then reports
-    success, having thrown the thing away that it exists to preserve.
+    and the relaunch replays it. Someone who started a tab by typing plain
+    `codex` gets plain `codex` back - a new thread, at the same directory,
+    with none of the conversation in it. `restart` then reports success,
+    having thrown the thing away that it exists to preserve.
 
     Not fixed by rewriting the command for a kind without `resume_latest`
     (Codex): there the warning before anything is exited is the answer. For
     Claude Code, `resuming` does rewrite it, at launch - a plain `claude`
     restored empty every time, and relaunches through its loop did too.
     """
-    if not command:
-        return True
-    words = command.lower().split()
-    return any(t in words for t in for_kind(kind).resume_tokens)
+    agent = for_kind(kind)
+    argv = [value for _text, value in _ps_tokens(command or agent.launch)]
+    return (bool(_resume_options(agent, _roles(agent, argv[1:])))
+            or subcommand(kind, argv) in agent.resume_tokens)
+
+
+def _resume_options(agent: Agent, roles: list) -> set:
+    """The options among `roles` (`_roles`) that bring a conversation back.
+    `--fork-session` only qualifies one; alone it resumes nothing."""
+    return {option for role, option in roles if role == "option"
+            and option in agent.resume_tokens} - {"--fork-session"}
 
 
 _SESSION_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
@@ -378,20 +393,15 @@ def resuming(kind, command: str) -> str:
     # rejoined, so the result is still the same valid PowerShell.
     tokens = _ps_tokens(command)
     roles = _roles(agent, [value for _text, value in tokens[1:]])
-    kept, resumes_any = [tokens[0][0]], False
+    kept = [tokens[0][0]]
     for i, ((text, value), (role, option)) in enumerate(zip(tokens[1:], roles)):
         if role == "word":
             continue  # the opening prompt: resuming would send it again
         if (role == "option" and option in agent.resume_by_id and "=" not in value
                 and roles[i + 1:i + 2] != [("value", option)]):
-            kept.append(agent.resume_latest)  # bare: the picker
-            resumes_any = True
-            continue
+            text = agent.resume_latest  # bare: the picker
         kept.append(text)
-        # `--fork-session` only qualifies a resume; alone it resumes nothing.
-        resumes_any = resumes_any or (role == "option" and option in agent.resume_tokens
-                                      and option != "--fork-session")
-    if not resumes_any:
+    if not _resume_options(agent, roles):
         kept.append(agent.resume_latest)
     return " ".join(kept)
 
@@ -415,10 +425,8 @@ def fresh(kind, invocation: str) -> str:
         return ""
     tokens = _ps_tokens(invocation)
     roles = _roles(agent, [value for _text, value in tokens[1:]])
-    resumes = {option for role, option in roles
-               if role == "option" and option in agent.resume_tokens}
-    # `--fork-session` only qualifies a resume; alone it resumes nothing.
-    if resumes & set(agent.resume_by_id) or not resumes - {"--fork-session"}:
+    found = _resume_options(agent, roles)
+    if not found or found & set(agent.resume_by_id):
         return ""
     # What is left takes no id: the latest conversation, its short form, and
     # the qualifier.
