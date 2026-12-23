@@ -136,10 +136,6 @@ class FakeProcess:
         self._raise_if("create_time")
         return self.created
 
-    def open_files(self):
-        self._raise_if("open_files")
-        return [types.SimpleNamespace(path=p) for p in self.files]
-
     def parent(self):
         # As psutil does: a parent pid younger than its child has been
         # handed out again, and names a stranger.
@@ -182,9 +178,10 @@ class FakeProcess:
 
 
 class FakeProcesses:
-    """One machine's processes, behind both readers production uses:
-    `win32.process_table()` and psutil (through `discover._ps()`), so the two
-    always agree - the start time a table holds is the one psutil reports.
+    """One machine's processes, behind the readers production uses:
+    `win32.process_table()`, `win32.append_files()` and psutil (through
+    `discover._ps()`), so they always agree - the start time a table holds is
+    the one psutil reports.
 
     `table()` and `psutil` read `procs` at the moment they are asked, so a
     process added or ended mid-test is seen from then on. A pid not in
@@ -222,19 +219,27 @@ class FakeProcesses:
         """The process exits."""
         self.procs.pop(pid, None)
 
+    def append_files(self, pid: int) -> list[str]:
+        proc = self.procs.get(pid)
+        if proc is None:
+            raise OSError(f"no process {pid}")
+        proc._raise_if("append_files")
+        return list(proc.files)
+
     def table(self) -> dict:
         return {p.pid: win32_mod.Proc(p.ppid, p.image, p.created)
                 for p in self.procs.values() if p.in_table}
 
 
 def install_processes(monkeypatch) -> FakeProcesses:
-    """A FakeProcesses behind `win32.process_table` and `discover._ps`: what
-    conftest's `fake_processes` fixture does, for a helper that is handed
-    only a monkeypatch."""
+    """A FakeProcesses behind `win32.process_table`, `win32.append_files` and
+    `discover._ps`: what conftest's `fake_processes` fixture does, for a
+    helper that is handed only a monkeypatch."""
     import reloaded.discover as discover_mod
 
     machine = FakeProcesses()
     monkeypatch.setattr(win32_mod, "process_table", machine.table)
+    monkeypatch.setattr(win32_mod, "append_files", machine.append_files)
     monkeypatch.setattr(discover_mod, "_ps", lambda: machine.psutil)
     return machine
 

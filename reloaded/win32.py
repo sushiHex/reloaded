@@ -12,6 +12,7 @@ from .layout import Monitor
 # SetProcessDpiAwarenessContext (1703), shcore's GetDpiForMonitor (8.1) and
 # dwmapi (Vista).
 _u32 = ctypes.WinDLL("user32", use_last_error=True)
+_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _shcore = ctypes.WinDLL("shcore", use_last_error=True)
 _dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
 
@@ -190,6 +191,23 @@ _MAX_TABLE_BYTES = 1 << 28  # far past any real machine; a bound, not a budget
 _FILETIME_EPOCH = 116444736000000000  # 1601-01-01 to 1970-01-01, in 100ns
 
 
+def _kernel_table(what: str, size: int, query):
+    """(buffer, bytes written) of a list the kernel fills in, asked for again
+    with room to spare until it fits. `query(buf, size, needed)` asks once;
+    `what` names it in the error."""
+    while True:
+        buf = ctypes.create_string_buffer(size)
+        needed = wintypes.ULONG()
+        status = query(buf, size, ctypes.byref(needed))
+        if status not in _TOO_SMALL or size >= _MAX_TABLE_BYTES:
+            break
+        # The list grows between the two calls.
+        size = min(max(size * 2, needed.value + (1 << 16)), _MAX_TABLE_BYTES)
+    if status < 0:
+        raise OSError(f"{what} failed: 0x{status & 0xFFFFFFFF:08X}")
+    return buf, min(needed.value, size)
+
+
 def process_table() -> dict[int, Proc]:
     """Every process on the machine: pid -> (parent pid, image name, created).
 
@@ -198,22 +216,13 @@ def process_table() -> dict[int, Proc]:
     126 of them, 3.3s of a 4.5s `status`. This is that same list, read once,
     with the creation times that tell a live parent from a reused pid.
     """
-    size = 1 << 21
-    while True:
-        buf = ctypes.create_string_buffer(size)
-        needed = wintypes.ULONG()
-        status = _ntdll.NtQuerySystemInformation(
-            _SYSTEM_PROCESS_INFORMATION_CLASS, buf, size, ctypes.byref(needed))
-        if status not in _TOO_SMALL or size >= _MAX_TABLE_BYTES:
-            break
-        # Processes start between the two calls, so ask for room to spare.
-        size = min(max(size * 2, needed.value + (1 << 16)), _MAX_TABLE_BYTES)
-    if status < 0:
-        raise OSError(f"NtQuerySystemInformation failed: 0x{status & 0xFFFFFFFF:08X}")
+    buf, written = _kernel_table(
+        "NtQuerySystemInformation", 1 << 21, lambda *args: _ntdll.NtQuerySystemInformation(
+            _SYSTEM_PROCESS_INFORMATION_CLASS, *args))
 
     table: dict[int, Proc] = {}
     base, offset = ctypes.addressof(buf), 0
-    end = base + min(needed.value, size)  # what was written, not what was allocated
+    end = base + written  # what was written, not what was allocated
     malformed = OSError("NtQuerySystemInformation returned a malformed process list")
     while True:
         if base + offset + ctypes.sizeof(_SYSTEM_PROCESS_INFORMATION) > end:
@@ -229,6 +238,88 @@ def process_table() -> dict[int, Proc]:
         if not info.NextEntryOffset:
             return table
         offset += info.NextEntryOffset
+
+
+class _PROCESS_HANDLE_TABLE_ENTRY_INFO(ctypes.Structure):
+    _fields_ = [
+        ("HandleValue", ctypes.c_void_p),
+        ("HandleCount", ctypes.c_size_t),
+        ("PointerCount", ctypes.c_size_t),
+        ("GrantedAccess", wintypes.ULONG),
+        ("ObjectTypeIndex", wintypes.ULONG),
+        ("HandleAttributes", wintypes.ULONG),
+        ("Reserved", wintypes.ULONG),
+    ]
+
+
+_ntdll.NtQueryInformationProcess.restype = ctypes.c_long
+_ntdll.NtQueryInformationProcess.argtypes = [
+    wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
+    ctypes.POINTER(wintypes.ULONG)]
+_k32.OpenProcess.restype = wintypes.HANDLE
+_k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+_k32.CloseHandle.argtypes = [wintypes.HANDLE]
+_k32.GetCurrentProcess.restype = wintypes.HANDLE
+_k32.DuplicateHandle.argtypes = [
+    wintypes.HANDLE, wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.HANDLE),
+    wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+_k32.GetFinalPathNameByHandleW.argtypes = [
+    wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+_PROCESS_HANDLE_INFORMATION_CLASS = 51
+_QUERY_AND_DUPLICATE = 0x0400 | 0x0040  # PROCESS_QUERY_INFORMATION | PROCESS_DUP_HANDLE
+_FILE_READ_ATTRIBUTES = 0x80
+_FILE_GENERIC_WRITE = 0x120116
+_FILE_WRITE_DATA = 0x2
+# As it was opened, which asks the filesystem nothing about the folders above.
+_FILE_NAME_OPENED = 0x8
+
+
+def append_files(pid: int) -> list[str]:
+    """The files process `pid` holds open for appending.
+
+    From that process's own handle table, by the access each handle was
+    granted: everything a writer gets except writing in place. That is what
+    an append mode asks for, and what no end of any pipe has (measured).
+
+    The access is the point, not a shortcut. Asking a pipe handle about
+    itself can block for good, which psutil's `open_files()` answers with a
+    thread per handle, killed after 100 ms. On a busy machine it kills threads
+    that were only slow, and after that the process could start no thread at
+    all (measured): captures hung until Task Scheduler ended them, and saved
+    nothing. The same ids took 2.5-4.7 s a session that way and 25 ms this way.
+    """
+    process = _k32.OpenProcess(_QUERY_AND_DUPLICATE, False, pid)
+    if not process:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        buf, _written = _kernel_table(
+            "NtQueryInformationProcess", 1 << 16, lambda *args: _ntdll.NtQueryInformationProcess(
+                process, _PROCESS_HANDLE_INFORMATION_CLASS, *args))
+        # A count and a reserved word, then the entries.
+        count = ctypes.c_size_t.from_buffer(buf).value
+        entries = (_PROCESS_HANDLE_TABLE_ENTRY_INFO * count).from_buffer(
+            buf, 2 * ctypes.sizeof(ctypes.c_size_t))
+        paths = [_path_of(process, entry.HandleValue) for entry in entries
+                 if entry.GrantedAccess & _FILE_GENERIC_WRITE
+                 == _FILE_GENERIC_WRITE & ~_FILE_WRITE_DATA]
+        return [path for path in dict.fromkeys(paths) if path]
+    finally:
+        _k32.CloseHandle(process)
+
+
+def _path_of(process, handle: int) -> str:
+    """The path of the file behind another process's `handle`, or "" when it
+    has none, as a pipe has, or was closed since it was listed."""
+    ours = wintypes.HANDLE()
+    if not _k32.DuplicateHandle(process, handle, _k32.GetCurrentProcess(), ctypes.byref(ours),
+                                _FILE_READ_ATTRIBUTES, False, 0):
+        return ""
+    try:
+        name = ctypes.create_unicode_buffer(1 << 15)  # the longest path Windows has
+        length = _k32.GetFinalPathNameByHandleW(ours, name, len(name), _FILE_NAME_OPENED)
+        return name.value if 0 < length < len(name) else ""
+    finally:
+        _k32.CloseHandle(ours)
 
 
 def _dpi_for_monitor(hmon) -> int:

@@ -52,6 +52,10 @@ RECONCILE_INTERVAL_MINUTES = 5
 # Must stay below the interval: under MultipleInstances=IgnoreNew, a run that
 # is never force-killed can block every later trigger indefinitely.
 RECONCILE_EXECUTION_TIME_LIMIT_MINUTES = 4
+# Normal CPU and I/O priority. The default, 7, is below both, and on a busy
+# machine that ran a capture past the time a window gets to list its tabs
+# (tabs.list_tab_items): its sessions read as missing, and nothing was saved.
+RECONCILE_PRIORITY = 5
 # Task Scheduler's XML schema rejects TimeSpan.MaxValue for a repetition
 # duration (verified: it errors as out-of-range); this is the standard
 # "effectively forever" stand-in.
@@ -241,6 +245,7 @@ try {{
         -RepetitionDuration (New-TimeSpan -Days {_REPETITION_DURATION_DAYS})
     $settings = New-ScheduledTaskSettingsSet `
         -ExecutionTimeLimit (New-TimeSpan -Minutes {RECONCILE_EXECUTION_TIME_LIMIT_MINUTES}) `
+        -Priority {RECONCILE_PRIORITY} `
         -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     Register-ScheduledTask -TaskPath '\\' -TaskName {name} -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
 }} catch {{

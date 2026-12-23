@@ -102,8 +102,10 @@ and the tab for startup errors or prompts.
 
 The logon entry uses `wscript.exe` and `pyw.exe` to avoid opening a helper console.
 The reconcile task has a four-minute execution limit, ignores overlapping runs,
-and is allowed on battery power. It only captures: it does not reopen sessions
-that you close during the day.
+and is allowed on battery power. It runs at normal priority, because at Task
+Scheduler's lower default a capture on a busy machine is too slow to save; run
+`install-tasks` again for a task registered before that. It only captures: it
+does not reopen sessions that you close during the day.
 
 `capture` keeps an existing layout when it finds no sessions. Consequently,
 closing everything does not necessarily clear what the next sign-in will restore.

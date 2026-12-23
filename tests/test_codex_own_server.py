@@ -8,7 +8,6 @@ tab's own again (agents.CODEX.own_server_flag).
 from __future__ import annotations
 
 import json
-import types
 
 import pytest
 
@@ -16,6 +15,7 @@ import reloaded.agents as agents_mod
 import reloaded.deploy as deploy_mod
 import reloaded.discover as discover_mod
 import reloaded.relaunch as relaunch_mod
+import reloaded.win32 as win32_mod
 
 
 # ── own_server ───────────────────────────────────────────────────────────
@@ -84,16 +84,10 @@ def _rollout(tmp_path, name, thread_id, source="cli"):
     return str(path)
 
 
-def _holding(monkeypatch, paths):
-    files = [types.SimpleNamespace(path=p) for p in paths]
-    proc = types.SimpleNamespace(open_files=lambda: files)
-    monkeypatch.setattr(discover_mod, "_ps", lambda: types.SimpleNamespace(Process=lambda pid: proc))
-
-
-def test_the_threads_a_codex_writes_are_its_root_rollouts(tmp_path, monkeypatch):
+def test_the_threads_a_codex_writes_are_its_root_rollouts(tmp_path, fake_processes):
     """A subagent's rollout is held beside its root's (measured), and is not
     the tab's conversation."""
-    _holding(monkeypatch, [
+    fake_processes.add(1, "codex.exe", files=[
         _rollout(tmp_path, "root", "T-root"),
         _rollout(tmp_path, "sub", "T-sub", {"subagent": {"thread_spawn": {}}}),
         str(tmp_path / "not-a-rollout.log")])
@@ -101,17 +95,19 @@ def test_the_threads_a_codex_writes_are_its_root_rollouts(tmp_path, monkeypatch)
     assert discover_mod.held_threads(1, "codex") == ["T-root"]
 
 
-def test_unreadable_handles_or_files_hold_nothing(tmp_path, monkeypatch):
+def test_unreadable_handles_or_files_hold_nothing(tmp_path, fake_processes):
     bad = tmp_path / "rollout-x.jsonl"
     bad.write_text("not json\n", encoding="utf-8")
-    _holding(monkeypatch, [str(bad), str(tmp_path / "rollout-gone.jsonl")])
-    assert discover_mod.held_threads(1, "codex") == []
+    odd = tmp_path / "rollout-y.jsonl"
+    odd.write_text('{"type": "other", "payload": {"id": "T-odd"}}\n', encoding="utf-8")
+    # Beside one that reads: which of the two the tab shows is not known.
+    root = _rollout(tmp_path, "root", "T-root")
+    for unread in (bad, odd, tmp_path / "rollout-gone.jsonl"):
+        fake_processes.add(1, "codex.exe", files=[root, str(unread)])
+        assert discover_mod.held_threads(1, "codex") == []
 
-    def _denied():
-        raise PermissionError("denied")
-    proc = types.SimpleNamespace(open_files=_denied)
-    monkeypatch.setattr(discover_mod, "_ps", lambda: types.SimpleNamespace(Process=lambda pid: proc))
-    assert discover_mod.held_threads(1, "codex") == []
+    fake_processes.add(2, "codex.exe", fail={"append_files": PermissionError("denied")})
+    assert discover_mod.held_threads(2, "codex") == []
 
 
 # ── restart --self names the thread ──────────────────────────────────────
@@ -172,9 +168,8 @@ def test_claude_still_needs_its_own_pid_beside_the_id(monkeypatch):
 
 
 def test_a_kind_that_holds_no_record_is_not_asked(monkeypatch):
-    """Claude Code keeps no transcript open; reading every Claude session's
-    handles would cost each capture ~150 ms a session for nothing."""
-    monkeypatch.setattr(discover_mod, "_ps", lambda: pytest.fail("read open files"))
+    """Claude Code keeps no transcript open, so its handles say nothing."""
+    monkeypatch.setattr(win32_mod, "append_files", lambda pid: pytest.fail("read handles"))
 
     assert discover_mod.held_threads(1, "claude") == []
 
