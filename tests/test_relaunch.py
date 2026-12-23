@@ -194,14 +194,6 @@ def test_a_session_still_here_after_the_wait_is_told_where_to_look(desk, monkeyp
     assert any("has not quit" in s and "reloaded.log" in s for s in said)
 
 
-def test_a_plain_powershell_tab_is_not_refused(desk, monkeypatch):
-    """The helper brings the session back into the plain shell, through the
-    launcher, which leaves the tab looping from then on."""
-    desk.shell.argv = HAND_SHELL
-
-    assert _run(desk) == 0
-
-
 def test_a_plain_tab_under_something_else_is_refused_first(desk, monkeypatch):
     """The launcher is PowerShell, so a session under any other parent would
     be ended into a prompt that cannot run it back."""

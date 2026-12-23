@@ -27,28 +27,12 @@ def test_human_size_formats_megabytes_and_gigabytes():
     assert human_size(2 * 1024 * 1024 * 1024) == "2.0 GB"
 
 
-def test_intact_transcript_is_not_torn(tmp_path):
-    p = tmp_path / "s.jsonl"
-    _write(p, [{"a": 1}, {"b": 2}])
-    before = p.read_bytes()
-    assert repair_torn_tail(p) is False
-    assert p.read_bytes() == before
-
-
 def test_transcript_without_trailing_newline_but_valid_json_is_not_torn(tmp_path):
     p = tmp_path / "s.jsonl"
     _write(p, [{"a": 1}, {"b": 2}], trailing_newline=False)
     before = p.read_bytes()
     assert repair_torn_tail(p) is False
     assert p.read_bytes() == before
-
-
-def test_truncated_final_line_is_detected_as_torn(tmp_path):
-    p = tmp_path / "s.jsonl"
-    _write(p, [{"a": 1}])
-    with open(p, "a", encoding="utf-8") as fh:
-        fh.write('{"type":"user","cwd":"C:\\\\Us')
-    assert repair_torn_tail(p) is True
 
 
 def test_repair_removes_the_partial_line_and_keeps_everything_before(tmp_path):

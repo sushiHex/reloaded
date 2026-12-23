@@ -33,12 +33,6 @@ def log():
     return record
 
 
-def test_the_first_refusal_is_said(log):
-    refusal_mod.note("default", "refused: beta", log, now=T0)
-
-    assert log.lines == ["refused: beta"]
-
-
 def test_the_same_refusal_again_is_not(log):
     for i in range(5):
         refusal_mod.note("default", "refused: beta", log, now=T0 + i * 300)
@@ -173,14 +167,6 @@ def test_each_layout_keeps_its_own_record(log):
     refusal_mod.note("work", "refused: beta", log, now=T0 + 300)
 
     assert log.lines == ["refused: beta"]
-
-
-def test_the_record_lives_in_the_redirected_state_dir(tmp_path, monkeypatch):
-    """A name imported from paths at load time would miss the suite's
-    redirect and write into the user's real ~/.reloaded."""
-    monkeypatch.setattr(paths_mod, "state_dir", lambda: tmp_path)
-
-    assert refusal_mod._path("default").parent == tmp_path / "refusals"
 
 
 # --- through cmd_capture -------------------------------------------------

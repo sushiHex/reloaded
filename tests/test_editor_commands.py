@@ -18,7 +18,7 @@ def _two_windows():
     return make_layout([
         make_window([0, 0, 800, 600], [Tab(cwd=r"C:\repos\a", title="a"),
                                        Tab(cwd=r"C:\repos\b", title="b")]),
-        make_window([0, 0, 800, 600], [Tab(cwd=r"C:\repos\c", title="c")]),
+        make_window([800, 0, 640, 480], [Tab(cwd=r"C:\repos\c", title="c")]),
     ])
 
 

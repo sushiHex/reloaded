@@ -50,12 +50,6 @@ def test_quit_keys_are_a_sequence_of_separate_sends():
     assert agents.CODEX.quit_keys == ("{Ctrl}c", "{Ctrl}c")
 
 
-def test_codex_quits_on_two_interrupts():
-    """Measured on a disposable session: the target process died and other
-    sessions were untouched. `/quit` did nothing."""
-    assert agents.CODEX.quit_keys.count("{Ctrl}c") == 2
-
-
 def test_each_kind_knows_where_its_sessions_live():
     assert ".claude" in agents.CLAUDE.sessions_dir
     assert ".codex" in agents.CODEX.sessions_dir

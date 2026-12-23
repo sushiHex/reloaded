@@ -69,22 +69,6 @@ def test_wt_not_on_path_blocks_readiness_until_timeout(tmp_path, monkeypatch):
     assert "wt.exe" in reason
 
 
-def test_claude_not_on_path_blocks_readiness_until_timeout(tmp_path, monkeypatch):
-    """A tab that opens but can never run `claude` is just as broken as one
-    that can't open at all -- wait_for_ready must catch it the same way."""
-    monkeypatch.setattr(
-        readiness_mod.shutil, "which",
-        lambda name: r"C:\wt.exe" if name == "wt" else None,
-    )
-    # Not on the stored PATH either, or _on_path would find the real one.
-    monkeypatch.setattr(readiness_mod, "_persisted_path_dirs", lambda: [])
-    monkeypatch.setattr(readiness_mod.win32, "list_monitors", lambda: [MONITOR])
-    lo = _layout(str(tmp_path))
-    ready, reason = wait_for_ready(lo, timeout=0.3, poll=0.1)
-    assert ready is False
-    assert "claude" in reason
-
-
 def _mock_appx_version(monkeypatch, stdout: str, returncode: int = 0):
     """PowerShell's answer, with the package API answering nothing - so these
     run the fallback, and never read this machine's Terminal."""

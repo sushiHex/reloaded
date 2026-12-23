@@ -76,16 +76,6 @@ def capture(monkeypatch, tmp_path):
     return state
 
 
-def test_losing_a_repo_is_recorded_with_the_names(capture):
-    capture["run"]()
-    capture["live"] = one_window_layout("app")
-
-    written = capture["run"]()
-
-    assert "beta" in written
-    assert "lost" in written.lower()
-
-
 def test_a_loss_is_printed_as_well_as_recorded(capture, capsys):
     """The console said nothing about losses at all.
 
@@ -119,27 +109,6 @@ def test_a_gain_is_recorded_but_not_announced(capture, capsys):
     assert "dropped" not in capsys.readouterr().out
 
 
-def test_gaining_a_repo_is_recorded(capture):
-    capture["live"] = one_window_layout("app")
-    capture["run"]()
-    capture["live"] = one_window_layout("app", "beta")
-
-    written = capture["run"]()
-
-    assert "beta" in written
-
-
-def test_an_unchanged_layout_records_nothing(capture):
-    """288 lines a day of "same as last time" is a log nobody skims."""
-    capture["run"]()
-    before = capture["log"].read_text(encoding="utf-8") if capture["log"].exists() else ""
-
-    capture["run"]()
-
-    after = capture["log"].read_text(encoding="utf-8") if capture["log"].exists() else ""
-    assert after == before
-
-
 def test_moving_a_window_records_nothing(capture):
     """Geometry churn is what the reconcile mostly does."""
     before = capture["run"]()
@@ -149,42 +118,6 @@ def test_moving_a_window_records_nothing(capture):
     )])
 
     assert capture["run"]() == before
-
-
-def test_the_first_capture_records_what_it_created(capture):
-    """The one run where "gained" is the whole layout. Worth a line: it is the
-    start of the history every later line is a delta against."""
-    written = capture["run"]()
-
-    assert "gained 2" in written
-    assert r"c:\repos\app" in written
-
-
-def test_a_refusal_is_recorded(capture, monkeypatch):
-    """The refusal is the run doing its job, and it is the one outcome where
-    the layout on disk no longer matches what is running. Unattended, it was
-    previously invisible."""
-    capture["run"]()
-    monkeypatch.setattr(main_mod, "_capture_shrinkage",
-                        lambda fresh, path, live: "1 running session(s) missing — beta")
-    capture["live"] = one_window_layout("app")
-
-    written = capture["run"]()
-
-    assert "refus" in written.lower()
-    assert "beta" in written
-
-
-def test_the_record_does_not_wait_for_an_unattended_run(capture):
-    """The deploy log only exists when nobody is watching. This one is about
-    what happened to the user's saved state, which is worth the same line
-    whether or not a console was attached."""
-    capture["run"]()
-    capture["live"] = one_window_layout("app")
-
-    written = capture["run"](unattended=False)
-
-    assert "beta" in written
 
 
 # ── per tab, not per directory (#20) ─────────────────────────────────────

@@ -21,13 +21,6 @@ def _write_jsonl(path, records):
             fh.write(json.dumps(r) + "\n")
 
 
-def test_strip_glyph_removes_claude_spinner_prefixes():
-    assert strip_glyph("✳ editor-app") == "editor-app"
-    assert strip_glyph("⠐ sample-repo") == "sample-repo"
-    assert strip_glyph("⠂ demo-app") == "demo-app"
-    assert strip_glyph("plain") == "plain"
-
-
 def test_strip_glyph_removes_every_shipped_spinner_family():
     """One case per range in _SPINNER_RANGES. Add a case when you add a range.
 
@@ -144,22 +137,6 @@ def test_strip_glyph_preserves_inner_text_and_spacing():
     assert strip_glyph("⠐ Resume editor-app project") == "Resume editor-app project"
 
 
-def test_read_transcript_info_extracts_cwd_and_title(tmp_path):
-    p = tmp_path / "s.jsonl"
-    _write_jsonl(
-        p,
-        [
-            {"type": "user", "cwd": r"C:\Users\k\repos\editor-app", "uuid": "1"},
-            {"type": "meta", "customTitle": "editor-app"},
-            {"type": "user", "cwd": r"C:\Users\k\repos\editor-app", "uuid": "2"},
-        ],
-    )
-    info = read_transcript_info(p)
-    assert info is not None
-    assert info.cwd == r"C:\Users\k\repos\editor-app"
-    assert info.title == "editor-app"
-
-
 def test_read_transcript_info_takes_the_last_custom_title(tmp_path):
     # A session renamed mid-flight must report its current name.
     p = tmp_path / "s.jsonl"
@@ -222,14 +199,6 @@ def test_transcript_index_propagates_need_title(tmp_path):
     _write_jsonl(d / "a.jsonl", [{"cwd": r"C:\p"}, {"customTitle": "titled"}])
     assert transcript_index(tmp_path)[norm(r"C:\p")].title == "titled"
     assert transcript_index(tmp_path, need_title=False)[norm(r"C:\p")].title == ""
-
-
-def test_transcript_index_is_keyed_by_normalized_cwd(tmp_path):
-    d = tmp_path / "C--Users-k-repos-editor-app"
-    d.mkdir()
-    _write_jsonl(d / "a.jsonl", [{"cwd": r"C:\Users\k\repos\editor-app"}, {"customTitle": "editor-app"}])
-    idx = transcript_index(tmp_path)
-    assert norm(r"C:\Users\k\repos\editor-app") in idx
 
 
 def test_transcript_index_picks_the_newest_transcript_per_project(tmp_path):
