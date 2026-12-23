@@ -29,13 +29,15 @@ No formatter or linter is configured. CI (`.github/workflows/ci.yml`) is `window
 
 ## The blast door (`tests/conftest.py`)
 
-An autouse fixture blocks everything that can touch the real desktop. This is not defensive ceremony: a rename of `send_exit_keystrokes` left several tests stubbing a dead name, the real sender ran, and six live Claude Code sessions died in 31 seconds.
+An autouse fixture blocks everything that can touch the real desktop, or the user's own data. This is not defensive ceremony: a rename of `send_exit_keystrokes` left several tests stubbing a dead name, the real sender ran, and six live Claude Code sessions died in 31 seconds.
 
-The guard sits on what cannot be renamed away — the `uiautomation` module itself (replaced with a poisoned stand-in), `win32.set_foreground`, the four `user32` calls that *change* a window (`PostMessageW`, `SetWindowPlacement`, `ShowWindow`, `SetForegroundWindow`), and `subprocess.Popen` for `wt`/`claude`/`codex`/`wscript`/`pyw`, or for a command line naming an agent's program by its path, which is how a shell is told to start one. `is_foreground` is pinned to `True` so the suite does not depend on what the developer is looking at.
+The guard sits on what cannot be renamed away — the `uiautomation` module itself (replaced with a poisoned stand-in), `win32.set_foreground`, the four `user32` calls that *change* a window (`PostMessageW`, `SetWindowPlacement`, `ShowWindow`, `SetForegroundWindow`), and `subprocess.Popen` for `wt`/`claude`/`codex`/`wscript`/`pyw`, for a command line naming an agent's program by its path, which is how a shell is told to start one, and for a script calling a scheduled-task cmdlet it does not define itself: the five-minute capture is the user's own task. `is_foreground` is pinned to `True`, and the machine has no processes (`real_processes` gives a test the real ones), so the suite does not depend on what the developer has open.
+
+The user's data is out of reach rather than refused. `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `APPDATA`, which holds the Startup folder, are set before `reloaded` is imported to a path under a file, where nothing exists and nothing can be made; `paths.state_dir` is a temporary directory. A test that wants one points at its own.
 
 A test that needs one of these substitutes its own fake (monkeypatch inside a test wins over the fixture). Never weaken the fixture to make a test pass, and never stub by name where the guard is at the module or syscall boundary. `tests/test_the_blast_door.py` falls into the guard on purpose to prove it still holds, and is marked `trips_the_blast_door` for it.
 
-A refusal alone can be swallowed: production code that reads the tab strip catches its errors (an unreadable strip reads as "no tabs"), so a test could reach the poisoned `uiautomation` and still pass. Every access to the poison is therefore recorded, and the autouse fixture fails any unmarked test that tripped it. A test that fails that way needs its own stub for what it reached.
+A refusal alone can be swallowed: production code that reads the tab strip catches its errors (an unreadable strip reads as "no tabs"), so a test could reach the poisoned `uiautomation` and still pass. Every refusal, of anything above, is therefore recorded, and the autouse fixture fails any unmarked test that has one. A test that fails that way needs its own stub for what it reached.
 
 ## Architecture
 

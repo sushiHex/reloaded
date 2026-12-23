@@ -23,6 +23,7 @@ import os
 import pathlib
 import re
 import shutil
+import site
 import subprocess
 import sys
 import types
@@ -31,11 +32,42 @@ import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+# The user's conversations, and the Startup folder, are nowhere: under a file,
+# where nothing can be read and nothing made, so a test that wants one points
+# at its own. Set before reloaded is imported, which reads the agents' homes
+# once. A Python the suite starts finds its user packages through APPDATA
+# unless told otherwise.
+os.environ.setdefault("PYTHONUSERBASE", site.getuserbase())
+for _name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "APPDATA"):
+    os.environ[_name] = os.path.join(os.path.abspath(__file__), "nowhere", _name)
+
+import reloaded.discover as discover_mod  # noqa: E402
+import reloaded.tasks as tasks_mod  # noqa: E402
+import reloaded.win32 as win32_mod  # noqa: E402
+from fakes import install_processes  # noqa: E402
 from reloaded.agents import AGENTS  # noqa: E402
 from reloaded.layout import LAYOUT_VERSION, Layout, Monitor, Tab, Window  # noqa: E402
 
-# Every uiautomation attribute reached for during the current test.
+# Should a script ever get past _guarded_popen, the task it changes is not the
+# user's. Before any test module imports the name.
+tasks_mod.TASK_RECONCILE = "Reloaded-Tests"
+
+# What reads the machine's own processes: (module, name, the real one).
+_PROCESS_READERS = [(mod, name, getattr(mod, name)) for mod, name in (
+    (win32_mod, "process_table"), (win32_mod, "append_files"), (discover_mod, "_ps"))]
+
+# Everything the blast door refused during the current test.
 _TRIPS: list = []
+
+
+def _refuse(what: str, why: str):
+    """Refuse `what`, on the record. A refusal alone can go unseen: where
+    production catches `Exception` it becomes an answer - an unreadable tab
+    strip reads as no tabs - and a test could pass on one it never set up. The
+    fixture below fails any test that has a refusal on the record."""
+    _TRIPS.append(what)
+    raise AssertionError(f"{what}: reached for real during a test. {why}")
+
 
 # What no test may start for real. The agents come from agents.AGENTS, the one
 # place kinds differ, so a third kind is blocked the day it is added rather
@@ -45,6 +77,10 @@ _AGENTS = {os.path.splitext(exe.lower())[0]
 _FORBIDDEN = {"wt", "wscript", "pyw"} | _AGENTS
 _AGENT_BY_PATH = re.compile(
     rf"[\\/](?:{'|'.join(sorted(_AGENTS))})\.(?:exe|com|cmd|bat|ps1)\b", re.IGNORECASE)
+# Task Scheduler, by any cmdlet of its module. Naming the module goes past a
+# function of the cmdlet's name, so that spelling is never a fake's.
+_SCHEDULER = re.compile(r"(?:ScheduledTasks\\)?\b\w+-ScheduledTask\w*|\bschtasks\b", re.IGNORECASE)
+_FAKED = re.compile(r"\bfunction\s+(\w+-ScheduledTask\w*)", re.IGNORECASE)
 
 
 class _PoisonedUIAutomation:
@@ -56,35 +92,20 @@ class _PoisonedUIAutomation:
     module, and it cannot be renamed away. A test that genuinely exercises the
     keystroke path substitutes its own fake into sys.modules, which takes
     precedence over this.
-
-    Every refusal is also recorded in `trips`, because a refusal alone can go
-    unseen: the tab readers catch `Exception` and read a failure as "no tabs",
-    so a test that reached for the real module could pass on that answer
-    without anyone noticing. The fixture below fails any test that tripped.
-
-    The record is one list shared by every instance and emptied as each test
-    starts, so an instance some earlier test left a reference to still counts
-    against the test that trips it.
     """
 
-    def __init__(self):
-        self.trips = _TRIPS
-
     def __getattr__(self, name):
-        self.trips.append(name)
-        raise AssertionError(
-            f"uiautomation.{name} was called for real during a test. "
-            "SendKeys goes to whatever window has focus, so this types into "
-            "the user's live sessions. Substitute a fake uiautomation module "
-            "with monkeypatch.setitem(sys.modules, 'uiautomation', fake)."
-        )
+        _refuse(f"uiautomation.{name}",
+                "SendKeys goes to whatever window has focus, so this types into "
+                "the user's live sessions. Substitute a fake uiautomation module "
+                "with monkeypatch.setitem(sys.modules, 'uiautomation', fake).")
 
 
 def pytest_configure(config):
     config.addinivalue_line(
         "markers",
-        "trips_the_blast_door: the test reaches the poisoned uiautomation on "
-        "purpose, so its trips are not a failure")
+        "trips_the_blast_door: the test reaches what the blast door refuses "
+        "on purpose, so its trips are not a failure")
 
 
 @pytest.fixture(autouse=True)
@@ -95,8 +116,7 @@ def _no_real_desktop_effects(monkeypatch, request, tmp_path_factory):
 
     `uiautomation` - everything that synthesizes input goes through it, and
     SendKeys targets whatever has focus rather than anything the caller named.
-    No fake argument can make that safe. Every refusal is recorded, and the
-    test fails afterwards if anything reached it - see _PoisonedUIAutomation.
+    No fake argument can make that safe.
 
     the four user32 calls that CHANGE a window - close it, move it, show it,
     focus it. Everything else win32.py calls only reads. Blocking the syscalls
@@ -109,13 +129,19 @@ def _no_real_desktop_effects(monkeypatch, request, tmp_path_factory):
     four; the wrapper is blocked by name as well, purely so the common mistake
     gets the clearer message.
 
-    `subprocess.Popen` of a terminal, an agent, or relaunch's helper; ending a
-    real process through psutil; and the kernel32 calls that attach to or type
-    into a real console. Each is explained where it is blocked, below.
+    `subprocess.Popen` of a terminal, an agent, relaunch's helper, or a script
+    that changes Task Scheduler; ending a real process through psutil; and the
+    kernel32 calls that attach to or type into a real console. Each is
+    explained where it is blocked, below.
 
-    Three answers are pinned rather than blocked - `win32.is_foreground`,
-    `discover.sessions` and `discover.running` - because they read the real
-    desktop and would make the suite depend on what the developer has open.
+    Every refusal is recorded, and the test fails afterwards if it has one -
+    see _refuse.
+
+    The machine's processes, and three answers - `win32.is_foreground`,
+    `discover.sessions` and `discover.running` - are pinned rather than
+    blocked, because they would make the suite depend on what the developer
+    has open. So are the agents' homes and the Startup folder, at the top of
+    this file.
 
     Not blocked: select_tab, close_tab. Those act on the UIA element they are
     handed, so a test passing a fake acts on the fake. Blocking them would put
@@ -128,14 +154,10 @@ def _no_real_desktop_effects(monkeypatch, request, tmp_path_factory):
     _TRIPS.clear()
     monkeypatch.setitem(sys.modules, "uiautomation", _PoisonedUIAutomation())
 
-    import reloaded.win32 as win32_mod
-
     def _blocked_foreground(hwnd):
-        raise AssertionError(
-            "win32.set_foreground() was called for real during a test. It moves "
-            "the desktop's focus, which is what makes a stray SendKeys land on "
-            "a live session. Stub it."
-        )
+        _refuse("win32.set_foreground",
+                "It moves the desktop's focus, which is what makes a stray "
+                "SendKeys land on a live session. Stub it.")
 
     monkeypatch.setattr(win32_mod, "set_foreground", _blocked_foreground)
 
@@ -146,12 +168,12 @@ def _no_real_desktop_effects(monkeypatch, request, tmp_path_factory):
     # they asked for has focus; a test about LOSING focus says so itself.
     monkeypatch.setattr(win32_mod, "is_foreground", lambda hwnd: True)
 
-    # Also a deterministic answer rather than a block: discover.sessions walks
-    # the real process table and the real desktop's tabs, so `up` under test
-    # would skip or launch by whatever agents the developer has open. A test
-    # about sessions supplies its own.
-    import reloaded.discover as discover_mod
-
+    # Also deterministic answers rather than blocks: a machine with no
+    # processes, and no sessions on it. Discovery walks the process table and
+    # the desktop's tabs, so `up` under test would skip or launch by whatever
+    # agents the developer has open. A test about either supplies its own: a
+    # machine from fake_processes, or the real one from real_processes.
+    install_processes(monkeypatch)
     monkeypatch.setattr(discover_mod, "sessions", lambda: [])
     # Empty, so every directory falls back to the `live_sessions` a test
     # supplies - see discover.claim_running.
@@ -183,21 +205,28 @@ def _no_real_desktop_effects(monkeypatch, request, tmp_path_factory):
         by_path = _AGENT_BY_PATH.search(stubs.sub("", line))
         name = os.path.basename(by_path.group() if by_path else words[0]).lower()
         if by_path or os.path.splitext(name)[0] in _FORBIDDEN:
-            raise AssertionError(
-                f"a test tried to launch {name!r} for real. That opens a "
-                "window on the user's desktop, or starts an agent. Stub the "
-                "function that spawns it - deploy.open_tab, deploy.execute, "
-                "or whatever called Popen."
-            )
+            _refuse(f"Popen({name!r})",
+                    "That opens a window on the user's desktop, or starts an "
+                    "agent. Stub the function that spawns it - deploy.open_tab, "
+                    "deploy.execute, or whatever called Popen.")
         # Any process bootstrapped from relaunch, not one function name: the
         # helper is started through an intermediate, and a name-based guard
         # is the kind a rename walks straight past.
         if "reloaded.relaunch import" in line:
-            raise AssertionError(
-                "a test tried to start relaunch's helper for real. It is "
-                "detached, outlives the suite, and types /exit into the "
-                "session it watches. Stub relaunch._spawn_helper."
-            )
+            _refuse("relaunch's helper",
+                    "It is detached, outlives the suite, and types /exit into "
+                    "the session it watches. Stub relaunch._spawn_helper.")
+        # The five-minute capture is a scheduled task, and `install-tasks`
+        # replaces it. Allowed where the script defines every such cmdlet it
+        # names, which is how test_tasks.py runs one over a fake scheduler:
+        # PowerShell resolves a function ahead of a cmdlet.
+        real = ({m.lower() for m in _SCHEDULER.findall(line)}
+                - {m.lower() for m in _FAKED.findall(line)})
+        if real:
+            _refuse(f"Task Scheduler ({', '.join(sorted(real))})",
+                    "It replaces or removes the user's own five-minute capture. "
+                    "Stub pwsh.run, or run the script over test_tasks.py's "
+                    "fake cmdlets.")
         return _real_popen(argv, *a, **kw)
 
     monkeypatch.setattr(subprocess, "Popen", _guarded_popen)
@@ -208,11 +237,9 @@ def _no_real_desktop_effects(monkeypatch, request, tmp_path_factory):
     import psutil
 
     def _blocked_end(self, *a, **k):
-        raise AssertionError(
-            f"a test tried to end real pid {self.pid}. Under a test that is as "
-            "likely as not the agent session running the suite. Use a fake "
-            "process object."
-        )
+        _refuse(f"ending pid {self.pid}",
+                "It is as likely as not the agent session running the suite. "
+                "Use a fake process object.")
 
     monkeypatch.setattr(psutil.Process, "terminate", _blocked_end)
     monkeypatch.setattr(psutil.Process, "kill", _blocked_end)
@@ -221,40 +248,35 @@ def _no_real_desktop_effects(monkeypatch, request, tmp_path_factory):
 
     for name in ("AttachConsole", "FreeConsole", "WriteConsoleInputW"):
         def _blocked_console(*a, _name=name, **k):
-            raise AssertionError(
-                f"kernel32.{_name} was called for real during a test - it "
-                "attaches to, or types into, a real console. Stub "
-                "relaunch.type_into_console and relaunch.send_keys."
-            )
+            _refuse(f"kernel32.{_name}",
+                    "It attaches to, or types into, a real console. Stub "
+                    "relaunch.type_into_console and relaunch.send_keys.")
 
         monkeypatch.setattr(relaunch_mod._k32, name, _blocked_console)
 
     for name, effect in (
-        ("PostMessageW", "posts WM_CLOSE - it closes a real window and every session in it"),
+        ("PostMessageW", "closes a real window, and every session in it"),
         ("SetWindowPlacement", "moves and resizes a real window"),
         ("ShowWindow", "minimizes, maximizes or restores a real window"),
         ("SetForegroundWindow", "moves the desktop's focus"),
     ):
         def _blocked(*a, _name=name, _effect=effect, **k):
-            raise AssertionError(
-                f"user32.{_name} was called for real during a test - it {_effect}. "
-                f"Stub it: monkeypatch.setattr(win32_mod._u32, {_name!r}, fake)."
-            )
+            _refuse(f"user32.{_name}",
+                    f"It {_effect}. Stub it: "
+                    f"monkeypatch.setattr(win32_mod._u32, {_name!r}, fake).")
 
         monkeypatch.setattr(win32_mod._u32, name, _blocked)
 
-    yield
+    yield _TRIPS
 
-    # A refusal raised inside production code can be swallowed there - the tab
-    # readers turn any exception into "no tabs" - and the test then passes on
-    # an answer it never chose. The record survives the swallowing.
     if _TRIPS and not request.node.get_closest_marker("trips_the_blast_door"):
         pytest.fail(
-            f"the test reached the real uiautomation ({', '.join(_TRIPS)}). "
-            "The refusal may have been caught and read as an answer - an "
+            f"the test reached the real thing: {', '.join(_TRIPS)}. The "
+            "refusal may have been caught and read as an answer - an "
             "unreadable tab strip reads as no tabs - so the test passed on "
-            "something it did not set up. Stub what it reads: "
-            "tabs.list_tab_items, or a fake uiautomation module.",
+            "something it did not set up. Stub what it reaches: "
+            "tabs.list_tab_items or a fake uiautomation module for the tab "
+            "strip, pwsh.run for the scheduler.",
             pytrace=False)
 
 
@@ -357,9 +379,15 @@ def fake_processes(monkeypatch):
     for real against processes the test adds: `fake_processes.add(pid,
     image, ppid=..., created=..., argv=..., cwd=...)`. Ending one (`end`)
     makes it gone to both readers."""
-    from fakes import install_processes
-
     return install_processes(monkeypatch)
+
+
+@pytest.fixture
+def real_processes(monkeypatch):
+    """The machine's own processes again, for a test of what reads them, or
+    of a process the test itself started."""
+    for mod, name, real in _PROCESS_READERS:
+        monkeypatch.setattr(mod, name, real)
 
 
 @pytest.fixture
@@ -375,8 +403,6 @@ def fake_desktop(monkeypatch, fake_clock):
     last set_foreground put it, and SendKeys lands on that window's selected
     tab. Brings fake_clock with it, since the real sender pauses between
     keys."""
-    import reloaded.win32 as win32_mod
-
     from fakes import FakeDesktop
 
     desk = FakeDesktop(clock=fake_clock)
@@ -456,15 +482,11 @@ def cli_args(**kw) -> types.SimpleNamespace:
 
 def sessions_at(live: dict, kind: str = "claude") -> list:
     """discover.Session for each {cwd: pid}, all of `kind`, outside any tab."""
-    import reloaded.discover as discover_mod
-
     return [discover_mod.Session(pid, cwd, kind, 0.0, None) for cwd, pid in live.items()]
 
 
 def census_of(live: dict, kind: str = "claude"):
     """The discover.Census of `sessions_at(live, kind)`."""
-    import reloaded.discover as discover_mod
-
     return discover_mod.Census.of(sessions_at(live, kind))
 
 

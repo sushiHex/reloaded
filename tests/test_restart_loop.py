@@ -342,7 +342,8 @@ def test_a_park_that_cannot_be_recorded_leaves_the_tab_unparked(run_launcher):
     assert runs == 2, proc.stderr
 
 
-def test_a_parked_tab_is_open_exactly_while_its_shell_runs(run_launcher, tmp_path):
+def test_a_parked_tab_is_open_exactly_while_its_shell_runs(run_launcher, tmp_path,
+                                                           real_processes):
     """The record names its shell by pid and PowerShell's StartTime;
     parked.is_open checks them against the kernel's process list. Measured
     here rather than assumed: the two clocks have to agree."""
