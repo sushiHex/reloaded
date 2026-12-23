@@ -201,22 +201,28 @@ def _agents_above(pid: int, depth: int) -> Iterator[tuple[int, str, object]]:
 def held_threads(pid: int, kind: str) -> list[str]:
     """The conversations session `pid` is writing, for a kind whose sessions
     hold their record open (agents.Agent.held_record_prefix): the ids of the
-    root-thread rollouts it has open. [] when it holds none or cannot be read.
+    root-thread rollouts it has open. [] when it holds none, or one of them
+    cannot be read: what is left could be a conversation it has moved on from.
 
     Only a Codex on its own server holds its rollouts; on the shared daemon
     the daemon holds every attached tab's (measured, 0.162.1). A subagent's
     rollout is held beside its root's and says so in its first line's
     `source`. A thread that has had no prompt yet has no rollout.
+
+    Found among the files the session holds open for appending, which is how
+    Codex opens a rollout (measured, 0.180.0). Should that change, this
+    answers [], and a tab comes back to what its own command line names.
     """
     from . import agents as agents_mod
+    from . import win32
 
     prefix = agents_mod.for_kind(kind).held_record_prefix
     if not prefix:
         return []
     try:
-        paths = [f.path for f in _ps().Process(pid).open_files()
-                 if os.path.basename(f.path).startswith(prefix)
-                 and f.path.endswith(".jsonl")]
+        paths = [path for path in win32.append_files(pid)
+                 if os.path.basename(path).startswith(prefix)
+                 and path.endswith(".jsonl")]
     except Exception:
         return []
     ids = []
@@ -225,16 +231,13 @@ def held_threads(pid: int, kind: str) -> list[str]:
             with open(path, encoding="utf-8") as fh:
                 meta = json.loads(fh.readline())
         except (OSError, ValueError):
-            continue
-        if not isinstance(meta, dict) or meta.get("type") != "session_meta":
-            continue
-        payload = meta.get("payload")
-        if not isinstance(payload, dict):
-            continue
+            return []
+        payload = meta.get("payload") if isinstance(meta, dict) else None
+        if (not isinstance(payload, dict) or meta.get("type") != "session_meta"
+                or not isinstance(payload.get("id"), str)):
+            return []
         source = payload.get("source")
-        if isinstance(source, dict) and "subagent" in source:
-            continue
-        if isinstance(payload.get("id"), str):
+        if not (isinstance(source, dict) and "subagent" in source):
             ids.append(payload["id"])
     return ids
 

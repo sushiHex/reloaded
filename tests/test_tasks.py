@@ -367,6 +367,9 @@ def test_install_registers_the_reconcile_task_with_battery_and_timeout_settings(
     assert f"-Minutes {RECONCILE_EXECUTION_TIME_LIMIT_MINUTES}" in script
     assert f"-Minutes {RECONCILE_INTERVAL_MINUTES}" in script
     assert "-MultipleInstances IgnoreNew" in script
+    # The default is below normal, where a capture on a busy machine is too
+    # slow to read every window's tabs, and saves nothing.
+    assert "-Priority 5" in script
     assert "pyw.exe" in script
     assert TASK_RECONCILE in script
 
