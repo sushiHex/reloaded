@@ -224,7 +224,7 @@ def test_capturing_nothing_while_sessions_run_is_recorded_once(capture):
 
     assert len(written) == 1
     assert "captured nothing" in written[0]
-    assert "2 repo(s)" in written[0] and "beta" in written[0]
+    assert "2 session(s) are running — app, beta" in written[0]
 
 
 def test_capturing_nothing_with_nothing_running_is_not_a_refusal(capture):

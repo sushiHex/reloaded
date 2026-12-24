@@ -78,9 +78,10 @@ wait for Claude Code. Missing directories are reported and skipped rather than
 holding up every launch.
 
 Before opening any tab, it runs `codex update` once, in the PowerShell its tabs
-use, if the layout has a Codex tab and no Codex session is running. The restore
-waits up to 120 seconds for it and logs whether it succeeded; a slower update
-finishes in the background, reporting only to `~/.reloaded/update-codex.log`.
+use, if the layout has a Codex tab that is not parked and no Codex session is
+running. The restore waits up to 120 seconds for it and logs whether it
+succeeded; a slower update finishes in the background, reporting only to
+`~/.reloaded/update-codex.log`.
 Either way the tabs open, on whichever version is installed by then. Claude Code
 updates itself.
 

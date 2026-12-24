@@ -5,9 +5,12 @@ import os
 import subprocess
 import time
 import uuid
+from collections import Counter
 from dataclasses import dataclass, field, replace
 
 from . import agents as agents_mod
+from . import discover
+from . import parked as parked_mod
 from . import pwsh
 from . import tabs as tabs_mod
 from . import win32
@@ -15,7 +18,7 @@ from .discover import LOOP_VERSION, TranscriptInfo
 from .layout import Layout, Monitor, Tab, clamp_rect, session_key, window_id
 from .paths import (norm, parked_record, restore_marker, shell_marker_parts,
                     tab_title)
-from .transcript import SIZE_WARN_BYTES, human_size
+from .transcript import SIZE_WARN_BYTES, guards_for, human_size
 
 STAGGER_SECONDS = 4
 
@@ -52,14 +55,15 @@ def park_write(cwd: str, kind: str) -> str:
     failure says so and leaves the tab unparked: a tab that reads as parked
     with no record is one a restore would start, taking the conversation
     back."""
-    path = pwsh.escape(str(parked_record(cwd, kind)))
+    path = str(parked_record(cwd, kind))
+    record, tmp = pwsh.literal(path), pwsh.literal(path + ".tmp")
     return ("try { $rlCmd=$rlInv; if ($rlAgent) { $rlCmd=$rlAgent }; "
-            f"$rlRec=[ordered]@{{cwd='{pwsh.escape(cwd)}'; agent='{pwsh.escape(kind)}'; "
+            f"$rlRec=[ordered]@{{cwd={pwsh.literal(cwd)}; agent={pwsh.literal(kind)}; "
             "command=$rlCmd; shell_pid=$PID; "
             "shell_created=[DateTimeOffset]::new((Get-Process -Id $PID).StartTime)"
             ".ToUnixTimeMilliseconds()}; "
-            f"[IO.File]::WriteAllText('{path}.tmp', ($rlRec | ConvertTo-Json -Compress)); "
-            f"Move-Item -LiteralPath '{path}.tmp' -Destination '{path}' -Force -ErrorAction Stop; "
+            f"[IO.File]::WriteAllText({tmp}, ($rlRec | ConvertTo-Json -Compress)); "
+            f"Move-Item -LiteralPath {tmp} -Destination {record} -Force -ErrorAction Stop; "
             "$rlParked=$true } catch { "
             "Write-Host \"[reloaded] could not park this tab: $_\" -ForegroundColor Red }")
 
@@ -68,9 +72,9 @@ def park_remove(cwd: str, kind: str) -> str:
     """Statements that remove the tab's record and clear `$rlParked` - only
     once it is gone: one left behind would keep the tab parked for every
     restore, while its session runs."""
-    path = pwsh.escape(str(parked_record(cwd, kind)))
-    return (f"try {{ [IO.File]::Delete('{path}') }} catch {{}}; "
-            f"if ([IO.File]::Exists('{path}')) {{ "
+    record = pwsh.literal(str(parked_record(cwd, kind)))
+    return (f"try {{ [IO.File]::Delete({record}) }} catch {{}}; "
+            f"if ([IO.File]::Exists({record})) {{ "
             "Write-Host '[reloaded] could not unpark this tab: its record would not delete.' "
             "-ForegroundColor Red } else { $rlParked=$false }")
 
@@ -111,7 +115,7 @@ def updated_test(binary: str) -> str:
     too, and the tab says so; Ctrl+C or a second quit leaves it.
     """
     return ("$rlUp=$false; if ((-not $rlRan) -or ($rlRan -ceq $rlAgent)) { "
-            f"$rlBin=Get-Command '{pwsh.escape(binary)}' -CommandType Application "
+            f"$rlBin=Get-Command {pwsh.literal(binary)} -CommandType Application "
             "-ErrorAction SilentlyContinue | Select-Object -First 1; "
             "if ($rlBin) { try { $rlT=[IO.File]::GetLastWriteTimeUtc($rlBin.Source); "
             "$rlC=[IO.File]::GetCreationTimeUtc($rlBin.Source); "
@@ -135,7 +139,7 @@ def ended_prompt(name: str, binary: str, cwd: str, kind: str) -> str:
     closed tab's place in its window is gone - Windows Terminal cannot put a
     tab back at an index - and quitting to restart quickly is common. `down`
     does not need the self-close: teardown closes a tab whose session it saw
-    exit through the tab's own button (teardown.close_dead_tabs).
+    exit through the tab's own button (teardown._close_if_emptied).
 
     `down` is the exception: it leaves the word `stop` in the shell's marker
     before quitting the session, and the loop closes the tab when it finds it
@@ -176,8 +180,8 @@ def ended_prompt(name: str, binary: str, cwd: str, kind: str) -> str:
               "elsewhere, such as Codex's remote control. Enter takes it back here.")
     again = f"[reloaded] {binary} was updated; starting {name} again."
     ask = (":rlAsk while ($true) { "
-           f"if ($rlParked) {{ Write-Host '{pwsh.escape(parked)}' -ForegroundColor Cyan }} "
-           f"else {{ Write-Host '{pwsh.escape(say)}' -ForegroundColor DarkGray }}; "
+           f"if ($rlParked) {{ Write-Host {pwsh.literal(parked)} -ForegroundColor Cyan }} "
+           f"else {{ Write-Host {pwsh.literal(say)} -ForegroundColor DarkGray }}; "
            "$rlAns=Read-Host; "
            "if ($null -eq $rlAns) { break rlTab } "
            f"elseif ($rlParked) {{ if ($rlAns -eq '') {{ {park_remove(cwd, kind)}; "
@@ -187,7 +191,7 @@ def ended_prompt(name: str, binary: str, cwd: str, kind: str) -> str:
            "break rlAsk } }")
     return (f"if ($rlParked -or -not $rlStart) {{ $rlUp=$false }} "
             f"else {{ {updated_test(binary)} }}; "
-            f"if ($rlUp) {{ Write-Host '{pwsh.escape(again)}' -ForegroundColor DarkGray; "
+            f"if ($rlUp) {{ Write-Host {pwsh.literal(again)} -ForegroundColor DarkGray; "
             f"$rlNext=$rlRan }} else {{ {ask} }}")
 
 
@@ -327,11 +331,8 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
     """
 
     kind = agents_mod.for_kind(agent)
-    invocation = agents_mod.resuming(agent, command) or kind.launch
-    invocation = agents_mod.own_server(
-        agent, agents_mod.resuming_exactly(agent, invocation, session_id))
     # The agent command alone, for a park to record (park_write).
-    agent_command = invocation
+    agent_command = invocation = agents_mod.launching(agent, command, session_id)
     none_found = agents_mod.nothing_to_resume(agent, cwd)
     fresh = agents_mod.fresh(agent, invocation) if none_found else ""
     if fresh:
@@ -341,9 +342,9 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
 
     if size_bytes >= SIZE_WARN_BYTES:
         warn = f"[reloaded] {name} - transcript {human_size(size_bytes)}, consider /compact"
-        parts.append(f"Write-Host '{pwsh.escape(warn)}' -ForegroundColor Yellow")
+        parts.append(f"Write-Host {pwsh.literal(warn)} -ForegroundColor Yellow")
     else:
-        parts.append(f"Write-Host '{pwsh.escape('[reloaded] ' + name)}' -ForegroundColor DarkGray")
+        parts.append(f"Write-Host {pwsh.literal('[reloaded] ' + name)} -ForegroundColor DarkGray")
 
     if delay > 0:
         parts.append(f"Start-Sleep {delay}")
@@ -352,7 +353,7 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
     # this one is it now.
     head, tail = map(pwsh.literal, shell_marker_parts())
     parts.append(f"$rlOwn={head} + $PID + {tail}; $rlNext=$null; "
-                 f"$rlInv='{pwsh.escape(agent_command)}'; $rlRan=$null; $rlAgent=$null; "
+                 f"$rlInv={pwsh.literal(agent_command)}; $rlRan=$null; $rlAgent=$null; "
                  "$rlParked=$false")
     if parked:
         parts.append(park_write(cwd, agent))
@@ -421,25 +422,19 @@ def new_tab_args(cwd: str, command: str,
     ]
 
 
-def wt_argv_single_tab(cwd: str, size_bytes: int = 0,
-                       agent: str = agents_mod.DEFAULT_KIND, command: str = "") -> list[str]:
-    """Open one repo as a tab in the current window (`-w 0`)."""
-    return ["wt", "-w", "0"] + new_tab_args(
-        cwd, launcher_command(cwd, 0, size_bytes, agent, command), agent)
-
-
-def open_tab(cwd: str, size_bytes: int = 0, agent: str = agents_mod.DEFAULT_KIND,
-             command: str = "", *, launch: bool = True) -> list[str]:
-    """Open one repo as a tab in Windows Terminal's most recently used window,
-    and return the `wt` argv that does it - without running it when `launch`
-    is False, for a dry run that shows what would be.
+def open_tab(tab: Tab, size_bytes: int = 0, *, launch: bool = True) -> list[str]:
+    """Open `tab` in Windows Terminal's most recently used window, its session
+    started even if it was saved parked, and return the `wt` argv that does it
+    - without running it when `launch` is False, for a dry run that shows what
+    would be.
 
     The one way a single tab is opened outside a layout: `reloaded open`, and
     `restart <repo>`'s fallback when a tab closed instead of relaunching.
     `-w 0` is the MRU window, or a new one if there is none, so where the tab
     lands is best-effort - see __main__._launch_single_tab.
     """
-    argv = wt_argv_single_tab(cwd, size_bytes, agent, command)
+    argv = ["wt", "-w", "0"] + new_tab_args(tab.cwd, launcher_command(
+        tab.cwd, 0, size_bytes, tab.agent, tab.command, tab.session_id), tab.agent)
     if launch:
         subprocess.Popen(argv, close_fds=True)
     return argv
@@ -523,80 +518,70 @@ class LaunchResult:
     rest_error: str = ""
 
 
-def plan_deploy(
-    lo: Layout,
-    live: dict[str, int],
-    monitors: list[Monitor],
-    sizes: dict[str, int],
-    running=None,
-    records=None,
-) -> list[PlanEntry]:
-    """Compute exactly what would be launched, without launching it.
+def tab_states(lo: Layout, running: Counter) -> list[list[tuple[str, Tab]]]:
+    """What `up` does with each saved tab, by window and in order: a state,
+    and the tab as it would be launched. The one answer `up` acts on and
+    `status` reports.
 
-    Tabs whose session is already running are skipped, which makes deploy
-    idempotent and therefore safe to re-run after a partial failure.
-    `running` (discover.running) makes that per session: a directory's Codex
-    tab is not skipped because its Claude one is up, and two saved Claude tabs
-    there are not both answered by one live one. Without it, a live directory
-    counts as running every kind.
+    - "running": its session is live, so it is skipped - which makes deploy
+      idempotent and therefore safe to re-run after a partial failure.
+    - "launch".
+    - "missing": its directory is gone. readiness.wait_for_ready deliberately
+      never blocks on this - a deleted repo's directory would never come back -
+      so this is where a stale pinned tab is dropped.
+    - "parked": parked, and open already: skipped like a running session.
+    - "reopen": parked, and closed: opened waiting, with the command its
+      record says it takes back.
+
+    `running` (discover.running) is per session: a directory's Codex tab is
+    not running because its Claude one is, and two saved Claude tabs there are
+    not both answered by one live one. It is spent: what it still counts
+    afterwards is live and in no saved tab.
     """
-    from . import discover, parked as parked_mod
-
-    plan: list[PlanEntry] = []
-    index = 0
-    remaining = None if running is None else running.copy()
-    if records is None:
-        records = parked_mod.load_all()
-    held = parked_mod.by_key(records)
+    held = parked_mod.by_key(parked_mod.load_all())
     table = win32.process_table() if held else {}
     # One record is one tab: of a directory's saved tabs of its kind, the one
     # saved parked, else the first. Its siblings are ordinary sessions.
     owner: dict = {}
     for prefer_parked in (True, False):
-        for window in lo.windows:
-            for tab in window.tabs:
-                key = session_key(tab)
-                if key in held and key not in owner and (tab.parked or not prefer_parked):
-                    owner[key] = id(tab)
-
-    for position, window in enumerate(lo.windows):
-        to_launch: list[Tab] = []
-        skipped: list[Tab] = []
-        missing: list[Tab] = []
-        for tab in window.tabs:
-            # Parked: what decides is its record, not the layout's flag, which
-            # is only as fresh as the last capture. Open already, it is
-            # skipped like a running session; closed, it opens waiting, with
-            # the command the record says it takes back.
+        for tab in lo.tabs():
             key = session_key(tab)
-            record = held.get(key) if owner.get(key) == id(tab) else None
-            if record is None and tab.parked:
-                # Saved parked, and taken back or unparked since: a session.
-                tab = replace(tab, parked=False)
-            if record is not None:
-                if parked_mod.is_open(record, table):
-                    skipped.append(tab)
-                elif os.path.isdir(tab.cwd):
-                    to_launch.append(replace(
-                        tab, parked=True, command=record.command or tab.command,
-                        session_id="" if record.command else tab.session_id))
-                else:
-                    missing.append(tab)
-                continue
-            if remaining is not None:
-                up = discover.claim_running(remaining, live, tab.cwd, tab.agent)
-            else:
-                up = norm(tab.cwd) in live
-            if up:
-                skipped.append(tab)
-            elif not os.path.isdir(tab.cwd):
-                # readiness.wait_for_ready deliberately never blocks on this —
-                # a deleted repo's directory would never come back, so this is
-                # the actual point where a stale pinned tab is dropped.
-                missing.append(tab)
-            else:
-                to_launch.append(tab)
+            if key in held and key not in owner and (tab.parked or not prefer_parked):
+                owner[key] = id(tab)
 
+    def state(tab: Tab) -> tuple[str, Tab]:
+        # Parked: what decides is its record, not the layout's flag, which is
+        # only as fresh as the last capture.
+        key = session_key(tab)
+        record = held.get(key) if owner.get(key) == id(tab) else None
+        if record is not None and parked_mod.is_open(record, table):
+            return "parked", tab
+        if record is None and discover.claim_running(running, key):
+            return "running", tab
+        if not os.path.isdir(tab.cwd):
+            return "missing", tab
+        if record is None:
+            return "launch", replace(tab, parked=False)
+        return "reopen", replace(
+            tab, parked=True, command=record.command or tab.command,
+            session_id="" if record.command else tab.session_id)
+
+    return [[state(tab) for tab in window.tabs] for window in lo.windows]
+
+
+def plan_deploy(
+    lo: Layout,
+    running: Counter,
+    monitors: list[Monitor],
+    sizes: dict[str, int],
+) -> list[PlanEntry]:
+    """Compute exactly what would be launched (tab_states), without launching
+    it. `running` is discover.running's."""
+    plan: list[PlanEntry] = []
+    index = 0
+    states = tab_states(lo, Counter(running))
+    for position, (window, tabs) in enumerate(zip(lo.windows, states)):
+        to_launch = [tab for state, tab in tabs if state in ("launch", "reopen")]
         if not to_launch:
             continue
 
@@ -620,8 +605,8 @@ def plan_deploy(
                 state=window.state,
                 rect=rect,
                 tabs=to_launch,
-                skipped=skipped,
-                missing=missing,
+                skipped=[tab for state, tab in tabs if state in ("running", "parked")],
+                missing=[tab for state, tab in tabs if state == "missing"],
                 delays=delays,
                 argv=argv,
                 rest_argv=rest_argv,
@@ -630,33 +615,31 @@ def plan_deploy(
     return plan
 
 
-def _pick_window(candidates: set[int], wanted_names: set[str], get_titles) -> int | None:
-    """Choose which candidate HWND is the one this entry just launched.
+def _pick_window(candidates: set[int], title: str) -> int | None:
+    """Which candidate HWND was just launched, with one tab titled `title`.
 
-    With one candidate there is nothing to decide. With more than one — another
-    WT window opened by the user, or restored by WT itself, during the same
-    poll window — pick whichever's visible tabs overlap the most with the repo
-    names this entry launched. `get_titles` may raise (a window can close mid
-    check, or UIA can be transiently unavailable); such a candidate scores 0
-    rather than aborting the pick. Ties fall back to the lowest HWND, matching
-    prior behavior when no candidate can be distinguished at all.
+    With one candidate there is nothing to decide. With more - another WT
+    window opened by the user, or restored by WT itself, during the same poll
+    window - the first showing that title, and the lowest HWND where none
+    does. One whose titles cannot be read (it closed mid check, or UIA is
+    transiently unavailable) does not show it.
     """
-    if len(candidates) <= 1:
-        return next(iter(candidates), None)
-
-    def score(hwnd: int) -> int:
+    def shows_it(hwnd: int) -> bool:
         try:
-            return len(set(get_titles(hwnd)) & wanted_names)
+            return title in tabs_mod.tab_titles(hwnd)
         except Exception:
-            return 0
+            return False
 
-    return max(sorted(candidates), key=score)
+    ordered = sorted(candidates)
+    if len(ordered) <= 1:
+        return ordered[0] if ordered else None
+    return next(filter(shows_it, ordered), ordered[0])
 
 
-def launch_window(argv: list[str], tabs: list[Tab], timeout: float = 20.0, settle: float = 0.5) -> int | None:
+def launch_window(argv: list[str], tab: Tab, timeout: float = 20.0) -> int | None:
     """Spawn one wt window and return its HWND.
 
-    Takes just the two fields it needs (the command and the tabs it launches,
+    Takes just the two things it needs (the command and the tab it launches,
     for disambiguation) rather than a whole PlanEntry — the narrower
     signature is what makes it obvious this function has no business reading
     an entry's rect or state.
@@ -674,7 +657,6 @@ def launch_window(argv: list[str], tabs: list[Tab], timeout: float = 20.0, settl
         # mid-loop over the rest of the plan.
         return None
 
-    wanted_names = {agents_mod.tab_label(t.agent, t.cwd) for t in tabs}
     deadline = time.time() + timeout
     while time.time() < deadline:
         time.sleep(0.25)
@@ -682,9 +664,9 @@ def launch_window(argv: list[str], tabs: list[Tab], timeout: float = 20.0, settl
         if not new:
             continue
         if len(new) > 1:
-            time.sleep(settle)  # let tabs render before reading titles to disambiguate
+            time.sleep(0.5)  # let tabs render before reading titles to disambiguate
             new = set(win32.list_wt_windows()) - before  # a sibling may have closed meanwhile
-        return _pick_window(new, wanted_names, tabs_mod.tab_titles)
+        return _pick_window(new, agents_mod.tab_label(tab.agent, tab.cwd))
     return None
 
 
@@ -697,8 +679,6 @@ def transcripts_to_repair(plan: list[PlanEntry], index: dict[str, TranscriptInfo
     repairing it on that tab's behalf would truncate a file for a session that
     is not going to read it.
     """
-    from .transcript import guards_for
-
     wanted = {
         norm(t.cwd)
         for entry in plan for t in entry.tabs
@@ -805,8 +785,8 @@ def execute(plan: list[PlanEntry]) -> list[LaunchResult]:
         # rather than failed, with nothing checking again later.
         spawned_at = time.monotonic() - started_at
         # Identified by its first tab alone: the others are not in it yet, and
-        # scoring on them could pick another window that shows their names.
-        hwnd = launch_window(entry.argv, entry.tabs[:1])
+        # looking for them could pick another window that shows their names.
+        hwnd = launch_window(entry.argv, entry.tabs[0])
         # Refreshed per spawn, not once at the top. `launch_window` polls for
         # up to twenty seconds before giving up on an HWND, so four slow
         # windows outlast a deadline computed from in-shell delays alone - and

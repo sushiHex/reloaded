@@ -18,7 +18,7 @@ SHELL = main_mod.discover_mod.Shell(4242, "pwsh.exe", 1.0, "pwsh -Command $rlV=2
 
 def _holdout(shell=SHELL):
     return main_mod._Restarting(
-        hwnd=1, item=object(), cwd=CWD, pid=111,
+        hwnd=1, window_tabs=1, cwd=CWD, pid=111,
         agent="claude", command="", size_bytes=0, shell=shell)
 
 
@@ -45,7 +45,7 @@ def test_an_expired_marker_is_not_described_as_armed(capsys):
 
     out = capsys.readouterr().out
     assert "still armed" not in out
-    assert "closes the tab" in out, "it never says what quitting now does"
+    assert "waits for Enter" in out, "it never says what quitting now does"
 
 
 def test_a_missing_marker_is_not_described_as_armed(capsys):

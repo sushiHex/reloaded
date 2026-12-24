@@ -60,8 +60,9 @@ only while it still names the process that started then
 directory is not a target. Restart's completion wait is still keyed by
 directory. `status` notes any directory hosting more than one agent, since
 `restart` refuses one and `down` acts on the first tab that resolves there. A
-restored layout records an agent kind and command, not a separate
-conversation ID. See
+saved tab records its agent kind and command, and a conversation ID only where
+its process showed which one it was writing: a Codex on its own server
+(`discover.held_threads`). See
 [Codex session identity](codex-session-identity.md) for the investigation and
 limits of reconstructing identities from rollout files.
 

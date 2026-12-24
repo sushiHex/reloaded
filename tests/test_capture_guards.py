@@ -4,16 +4,21 @@ Each test names the failure it prevents, not the code shape it asserts.
 """
 from __future__ import annotations
 
+import json
 import threading
 import time
+from collections import Counter
 
+import pytest
 
+import reloaded.__main__ as main_mod
 import reloaded.tabs as tabs_mod
-from reloaded.__main__ import _capture_shrinkage, _unresolved_live_repos
+from reloaded.__main__ import _capture_shrinkage, _unresolved_sessions
 from reloaded.capture import merge_pinned
-from reloaded.layout import Layout, Tab, Window
-from reloaded.paths import norm
-from conftest import census_of
+from reloaded.discover import Census
+from reloaded.layout import Layout, save, Tab, Window
+from reloaded.paths import norm, parked_record
+from conftest import census_of, make_layout, make_window
 
 CWD_A = "C:\\repos\\alpha"
 CWD_B = "C:\\repos\\beta"
@@ -38,20 +43,52 @@ def _lo(*cwds_per_window, pinned=()):
 # ── the capture must not quietly shrink the layout ──────────────────────
 
 
-def test_a_still_running_session_missing_from_a_capture_blocks_the_save(tmp_path):
-    """A UIA timeout drops a whole window, and the reconcile task then wrote
-    that over a good layout. The session is still live, so it did not go
-    away - the capture failed to see it."""
+def _tabs(names):
+    """A tab in a directory of each name: "alpha" is a Claude one, "alpha
+    codex" a Codex one and "alpha parked" a parked Codex one."""
+    return [Tab(cwd=rf"C:\repos\{name}", title=name, parked=kind == "parked",
+                agent="codex" if kind else "claude")
+            for name, _space, kind in (n.partition(" ") for n in names)]
+
+
+@pytest.mark.parametrize("saved, captured, running, lost", [
+    # A window whose tab read timed out: beta did not go away, the capture
+    # failed to see it - and the reconcile wrote that over a good layout.
+    (["alpha", "beta"], ["alpha"], ["alpha", "beta"], "beta"),
+    # Beta was closed. Refusing every shrink would wedge the reconcile against
+    # a layout that could only ever grow.
+    (["alpha", "beta"], ["alpha"], ["alpha"], ""),
+    # By directory, or as a set, the tab that was kept stood in for the other.
+    (["alpha", "alpha codex"], ["alpha"], ["alpha", "alpha codex"], "alpha"),
+    (["alpha", "alpha"], ["alpha"], ["alpha", "alpha"], "alpha"),
+    (["alpha", "alpha codex"], ["alpha"], ["alpha"], ""),
+    (["alpha", "alpha"], ["alpha"], ["alpha"], ""),
+    # A captured parked tab answers for no live session.
+    (["alpha codex", "alpha parked"], ["alpha parked"], ["alpha codex"], "alpha"),
+    # Nor is a tab that was and is parked a session the capture lost: the one
+    # running there is one the layout never had.
+    (["alpha parked"], ["alpha parked"], ["alpha codex"], ""),
+    # Taken back since, it is a session again.
+    (["alpha parked"], [], ["alpha codex"], "alpha"),
+    (list("abcdefgh"), [], list("abcdefgh"), "a, b, c, d, e, f (+2 more)"),
+])
+def test_a_save_is_refused_for_a_session_still_running(tmp_path, saved, captured, running, lost):
     path = tmp_path / "layout.json"
-    from reloaded.layout import save
+    save(make_layout([make_window([0, 0, 100, 100], _tabs(saved))]), path)
+    fresh = make_layout([make_window([0, 0, 100, 100], _tabs(captured))])
+    for tab in fresh.tabs():
+        if tab.parked:
+            parked_record(tab.cwd, tab.agent).write_text(
+                json.dumps({"cwd": tab.cwd, "agent": tab.agent}), encoding="utf-8")
+    live = {}
+    for pid, tab in enumerate(_tabs(running), 1):
+        live.setdefault(norm(tab.cwd), []).append((pid, tab.agent))
 
-    save(_lo([CWD_A, CWD_B]), path)
+    detail = _capture_shrinkage(fresh, path, Census(live))
 
-    fresh = _lo([CWD_A])
-    live = {norm(CWD_A): 1, norm(CWD_B): 2}
-
-    detail = _capture_shrinkage(fresh, path, census_of(live))
-    assert "beta" in detail, detail
+    count, _said, names = detail.partition(" running session(s) missing from this capture — ")
+    assert names == lost
+    assert count == ("" if not lost else "8" if "more" in lost else "1")
 
 
 def test_a_session_the_captures_own_walk_could_not_read_still_blocks(tmp_path,
@@ -60,11 +97,6 @@ def test_a_session_the_captures_own_walk_could_not_read_still_blocks(tmp_path,
     could not be read during it is missing from both, and judged by that walk
     alone it reads as closed and is saved away. A capture that dropped a
     saved tab is judged again against a walk of its own."""
-    from collections import Counter
-
-    import reloaded.__main__ as main_mod
-    from reloaded.layout import save
-
     path = tmp_path / "layout.json"
     save(_lo([CWD_A, CWD_B]), path)
     monkeypatch.setattr(main_mod.discover_mod, "running", lambda: Counter(
@@ -76,11 +108,6 @@ def test_a_session_the_captures_own_walk_could_not_read_still_blocks(tmp_path,
 
 
 def test_a_capture_that_kept_every_saved_tab_walks_nothing_more(tmp_path, monkeypatch):
-    import pytest
-
-    import reloaded.__main__ as main_mod
-    from reloaded.layout import save
-
     path = tmp_path / "layout.json"
     save(_lo([CWD_A]), path)
     monkeypatch.setattr(main_mod.discover_mod, "running",
@@ -88,20 +115,6 @@ def test_a_capture_that_kept_every_saved_tab_walks_nothing_more(tmp_path, monkey
 
     assert _capture_shrinkage(_lo([CWD_A, CWD_B]), path,
                               census_of({norm(CWD_A): 1, norm(CWD_B): 2})) == ""
-
-
-def test_a_session_the_user_closed_does_not_block_the_save(tmp_path):
-    """The mirror case. Refusing every shrink would wedge the reconcile task
-    against a layout that could only ever grow."""
-    path = tmp_path / "layout.json"
-    from reloaded.layout import save
-
-    save(_lo([CWD_A, CWD_B]), path)
-
-    fresh = _lo([CWD_A])
-    live = {norm(CWD_A): 1}  # beta genuinely exited
-
-    assert _capture_shrinkage(fresh, path, census_of(live)) == ""
 
 
 def test_no_saved_layout_never_blocks_a_first_capture(tmp_path):
@@ -112,16 +125,19 @@ def test_no_saved_layout_never_blocks_a_first_capture(tmp_path):
 # ── an unrecognised title must be visible, not silent ───────────────────
 
 
-def test_a_live_session_with_no_matching_tab_is_named():
+def test_every_session_with_no_tab_of_its_own_is_named():
     """strip_glyph leaves an unfamiliar spinner attached, so the tab resolves
     to nothing and is dropped. Safe, but silent - which is how the last stale
-    frame list went unnoticed."""
-    out = _unresolved_live_repos(_lo([CWD_A]), {norm(CWD_A): 1, norm(CWD_B): 2})
-    assert out == ["beta"]
+    frame list went unnoticed. Per session: alpha's captured Claude tab does
+    not answer for its Codex one, nor for a second Claude; nor does a parked
+    tab, whose session is not running."""
+    fresh = _lo([CWD_A])
+    fresh.windows[0].tabs.append(Tab(cwd=CWD_B, title="beta", parked=True))
+    running = Counter({(norm(CWD_A), "claude"): 2, (norm(CWD_A), "codex"): 1,
+                       (norm(CWD_B), "claude"): 1})
 
-
-def test_nothing_is_reported_when_every_session_was_captured():
-    assert _unresolved_live_repos(_lo([CWD_A]), {norm(CWD_A): 1}) == []
+    assert _unresolved_sessions(fresh, running) == ["alpha", "alpha", "beta"]
+    assert _unresolved_sessions(fresh, Counter({(norm(CWD_A), "claude"): 1})) == []
 
 
 # ── a pin outlives the session it launched ──────────────────────────────

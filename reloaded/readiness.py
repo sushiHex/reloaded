@@ -11,13 +11,14 @@ import shutil
 import subprocess
 import time
 
+from . import agents as agents_mod
 from . import pwsh, win32
 from .layout import Layout
 from .paths import update_log
 
-# --pos=x,y and -w -1 verified present at this version; older releases are
-# unverified, not necessarily broken — this is a "probably fine below this"
-# warning, not a hard requirement enforced anywhere.
+# --pos=x,y verified present at this version; older releases are unverified,
+# not necessarily broken — this is a "probably fine below this" warning, not a
+# hard requirement enforced anywhere.
 MIN_WT_VERSION = (1, 24, 0, 0)
 
 
@@ -36,12 +37,7 @@ def _missing_repos(lo: Layout) -> list[str]:
     Reported for visibility only; deploy.py skips a tab whose directory is
     still missing when it actually launches.
     """
-    missing = []
-    for w in lo.windows:
-        for t in w.tabs:
-            if not os.path.isdir(t.cwd):
-                missing.append(t.cwd)
-    return sorted(set(missing))
+    return sorted({t.cwd for t in lo.tabs() if not os.path.isdir(t.cwd)})
 
 
 def _persisted_path_dirs() -> list[str]:
@@ -117,12 +113,7 @@ def required_binaries(lo: Layout) -> list[str]:
     whole timeout for a binary it never uses, then report that as the reason
     it was not ready - which sends people looking in the wrong place.
     """
-    from . import agents as agents_mod
-
-    return sorted({
-        agents_mod.for_kind(t.agent).binary
-        for w in lo.windows for t in w.tabs
-    })
+    return sorted({agents_mod.for_kind(t.agent).binary for t in lo.tabs()})
 
 
 def wait_for_ready(lo: Layout, timeout: float = 120.0, poll: float = 2.0) -> tuple[bool, str]:
@@ -192,8 +183,6 @@ def update_agents(lo: Layout, running, say) -> None:
     as it does typed in a tab. `-Command` exits 1 for a program that failed
     or could not be started, whatever its own code was.
     """
-    from . import agents as agents_mod
-
     for kind in sorted({t.agent for w in lo.windows for t in w.tabs if not t.parked}):
         agent = agents_mod.for_kind(kind)
         if not agent.update_args:
@@ -308,8 +297,8 @@ def check_wt_version() -> tuple[bool, str]:
     """One-shot version check — not part of wait_for_ready's retry loop,
     since an old Windows Terminal will not become new by waiting.
 
-    The window-restore mechanism (`--pos=x,y`, `-w -1`) was verified only
-    against 1.24.11911.0. On an older release these flags may be
+    The window-restore mechanism (`--pos=x,y`) was verified only against
+    1.24.11911.0. On an older release it, or a window named with `-w`, may be
     unrecognized, and the failure mode is untested: wt could error and open
     nothing, or silently route tabs into an existing window instead of a new
     one. This is a warning, not a block — refusing to run without a

@@ -5,6 +5,7 @@ import datetime
 import hashlib
 import os
 import pathlib
+import time
 import uuid
 
 
@@ -62,10 +63,34 @@ def write_atomic(path, data: bytes) -> None:
         tmp.write_bytes(data)
         os.replace(tmp, p)
     finally:
+        discard(tmp)
+
+
+def discard(path) -> None:
+    """Delete a file, where it matters to nobody if it will not go."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def discard_older(files, seconds: float) -> list:
+    """Delete each of `files` last written more than `seconds` ago, and return
+    those that went.
+
+    Judged as each is deleted, not when listed: a file written again in
+    between is a new one. One that cannot be read or deleted is left.
+    """
+    cutoff = time.time() - seconds
+    gone = []
+    for path in files:
         try:
-            tmp.unlink(missing_ok=True)
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+                gone.append(path)
         except OSError:
             pass
+    return gone
 
 
 def state_dir() -> pathlib.Path:
@@ -75,10 +100,15 @@ def state_dir() -> pathlib.Path:
     return d
 
 
-def layout_path(name: str = "default") -> pathlib.Path:
-    d = state_dir() / "layouts"
+def state_subdir(name: str) -> pathlib.Path:
+    """One directory of the state directory. Created on demand."""
+    d = state_dir() / name
     d.mkdir(parents=True, exist_ok=True)
-    return d / f"{name}.json"
+    return d
+
+
+def layout_path(name: str = "default") -> pathlib.Path:
+    return state_subdir("layouts") / f"{name}.json"
 
 
 def log_path() -> pathlib.Path:
@@ -90,9 +120,14 @@ def update_log(kind: str) -> pathlib.Path:
     return state_dir() / f"update-{kind}.log"
 
 
+def log_time(ts: float) -> str:
+    """`ts`, in epoch seconds, as every line of the log gives a time."""
+    return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def stamped(message: str) -> str:
     """A line for the log: every writer stamps it the same way."""
-    return f"{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}  {message}"
+    return f"{log_time(time.time())}  {message}"
 
 
 def restore_marker() -> pathlib.Path:
@@ -108,9 +143,7 @@ def restore_marker() -> pathlib.Path:
 def restart_marker_dir() -> pathlib.Path:
     """Where restart markers live. Swept by directory, so it has a name of its
     own rather than being reached through some arbitrary marker's parent."""
-    d = state_dir() / "restart"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    return state_subdir("restart")
 
 
 def _digest(cwd: str) -> str:
@@ -134,15 +167,7 @@ def relaunch_script_path(shell_pid: int) -> pathlib.Path:
     one file, and one would run the other's. Digits only, so the line typed
     to run it is short and literal.
     """
-    d = state_dir() / "relaunch"
-    d.mkdir(parents=True, exist_ok=True)
-    return d / f"shell-{shell_pid}.ps1"
-
-
-def _attempts_dir() -> pathlib.Path:
-    d = state_dir() / "attempts"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    return state_subdir("relaunch") / f"shell-{shell_pid}.ps1"
 
 
 def relaunch_attempt(cwd: str, dispatched: float) -> pathlib.Path:
@@ -153,13 +178,13 @@ def relaunch_attempt(cwd: str, dispatched: float) -> pathlib.Path:
     dated by its name rather than by contents someone could half-write, and
     never shared by two attempts, however close together.
     """
-    return _attempts_dir() / (f"{_digest(cwd)}.{int(dispatched * 1000)}."
-                              f"{uuid.uuid4().hex}.attempt")
+    return state_subdir("attempts") / (f"{_digest(cwd)}.{int(dispatched * 1000)}."
+                                       f"{uuid.uuid4().hex}.attempt")
 
 
 def relaunch_attempts(cwd: str) -> list[pathlib.Path]:
     """Every unread record of a `/relaunch` in `cwd`, oldest first."""
-    return sorted(_attempts_dir().glob(f"{_digest(cwd)}.*.attempt"),
+    return sorted(state_subdir("attempts").glob(f"{_digest(cwd)}.*.attempt"),
                   key=lambda p: p.name.split(".")[1])
 
 
@@ -187,10 +212,7 @@ def shell_marker(pid: int) -> pathlib.Path:
 def parked_dir(create: bool = True) -> pathlib.Path:
     """Where parked tabs' records live (parked.py). Created for a launcher,
     whose shell writes into it; a reader has nothing to read without it."""
-    d = state_dir() / "parked"
-    if create:
-        d.mkdir(parents=True, exist_ok=True)
-    return d
+    return state_subdir("parked") if create else state_dir() / "parked"
 
 
 def parked_record(cwd: str, kind: str, create: bool = True) -> pathlib.Path:

@@ -119,7 +119,7 @@ def test_a_capture_is_taken_from_the_snapshot_it_returns(monkeypatch, tmp_path):
 
     assert got["sessions"] is found
     assert got["title_map"] is titles is title_map
-    assert got["live"] == census.live() == {r"c:\repos\app-a": 1}
+    assert census.live() == {r"c:\repos\app-a": 1}
 
 
 def test_a_capture_walks_the_processes_once(tmp_path, monkeypatch):

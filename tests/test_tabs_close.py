@@ -7,9 +7,7 @@ Ctrl+D would not close, with three live sessions in the same window untouched.
 """
 from __future__ import annotations
 
-from conftest import target
 import reloaded.tabs as tabs_mod
-import reloaded.teardown as teardown_mod
 
 
 class _Invoke:
@@ -112,70 +110,3 @@ def test_the_named_one_wins_when_there_are_several():
 
     assert tabs_mod.close_tab(_Item(new, close)) is True
     assert (new._pattern.invoked, close._pattern.invoked) == (0, 1)
-
-
-# ── its consumer ─────────────────────────────────────────────────────────
-
-
-CWD_A = r"C:\repos\alpha"
-
-
-def _plan(item, total_tabs=2):
-    return teardown_mod.WindowPlan(
-        hwnd=1, total_tabs=total_tabs,
-        targets=[target("alpha", CWD_A, 111, item)],
-    )
-
-
-def test_a_tab_whose_session_ended_but_did_not_close_is_closed():
-    """A session started by hand leaves a plain interactive shell sitting at a
-    prompt. The window survives, so WM_CLOSE is wrong; only this tab must go."""
-    button = _Button()
-
-    teardown_mod.close_dead_tabs(
-        [_plan(_Item(button))],
-        exited=[("alpha", CWD_A)],
-        still_open=lambda item: True,
-        log=lambda *_: None,
-    )
-
-    assert button._pattern.invoked == 1
-
-
-def test_a_tab_that_closed_itself_is_left_alone():
-    """Its shell ran `exit` and the tab is already gone. Invoking a button on
-    a dead UIA element is a needless exception."""
-    button = _Button()
-
-    teardown_mod.close_dead_tabs(
-        [_plan(_Item(button))],
-        exited=[("alpha", CWD_A)],
-        still_open=lambda item: False,
-        log=lambda *_: None,
-    )
-
-    assert button._pattern.invoked == 0
-
-
-def test_a_session_that_never_exited_keeps_its_tab():
-    """It is still running. Closing its tab would kill it."""
-    button = _Button()
-
-    teardown_mod.close_dead_tabs(
-        [_plan(_Item(button))],
-        exited=[],
-        still_open=lambda item: True,
-        log=lambda *_: None,
-    )
-
-    assert button._pattern.invoked == 0
-
-
-def test_the_number_closed_is_reported():
-    """execute_down subtracts these from the window's remaining tab count."""
-    assert teardown_mod.close_dead_tabs(
-        [_plan(_Item(_Button()))],
-        exited=[("alpha", CWD_A)],
-        still_open=lambda item: True,
-        log=lambda *_: None,
-    ) == 1

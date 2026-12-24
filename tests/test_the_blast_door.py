@@ -251,7 +251,7 @@ def test_writing_into_a_real_console_is_refused():
     with pytest.raises(AssertionError, match="real console"):
         relaunch_mod.type_into_console(1, "exit")
     with pytest.raises(AssertionError, match="real console"):
-        relaunch_mod.send_keys(1, ("/exit", "{Enter}"))
+        relaunch_mod.send_keys(1, ("/exit", "{Enter}"), 1.0)
 
 
 def test_the_helper_as_relaunch_really_starts_it_is_refused():

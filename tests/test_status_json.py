@@ -8,7 +8,6 @@ unsaved sessions of one kind in one directory.
 """
 from __future__ import annotations
 
-import concurrent.futures
 import json
 import re
 
@@ -92,19 +91,6 @@ def test_each_saved_tab_is_judged_by_its_own_agent(desktop, capsys):
     assert {"path": norm(BETA), "agent": "claude"} in doc["not_in_layout"]
 
 
-def test_a_running_session_is_running_even_where_its_directory_is_gone(
-        desktop, capsys, monkeypatch):
-    """Claimed before the directory is checked, as deploy.plan_deploy does: a
-    session that is live is not one `up` would skip as missing."""
-    monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: r"C:\repos" not in str(p))
-
-    _rc, doc = _doc(capsys)
-
-    assert [t["state"] for t in doc["tabs"]] == ["running", "running",
-                                                  "missing", "missing"]
-    assert doc["would_launch"] == 0
-
-
 def test_a_tab_whose_directory_is_gone_is_not_counted_as_a_launch(desktop, capsys):
     """`up` skips it (deploy.plan_deploy), so counting it would promise a
     launch that does not happen."""
@@ -159,15 +145,12 @@ def test_a_change_of_monitors_is_named(desktop, capsys, monkeypatch):
 
 
 def test_no_layout_is_still_one_json_document_and_a_failure(monkeypatch, capsys):
-    """Without a layout there is nothing to diff, and no terminal query.
-
-    Guarded at the executor rather than at the query: the query runs on a
-    worker thread, where a failing stub raises into a future nobody reads.
-    """
+    """Without a layout there is nothing to diff, and no terminal query: it
+    takes a PowerShell start, and nothing would read the answer."""
     monkeypatch.setattr(main_mod.discover_mod, "census", lambda: discover_mod.Census(
         {norm(APP): [(11, "claude")]}))
-    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor",
-                        lambda *a, **k: pytest.fail("a terminal query with no layout"))
+    monkeypatch.setattr(main_mod.readiness_mod, "check_wt_version",
+                        lambda: pytest.fail("a terminal query with no layout"))
 
     rc, doc = _doc(capsys)
 

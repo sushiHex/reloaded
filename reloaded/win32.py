@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import time
 from ctypes import wintypes
 from typing import NamedTuple
 
@@ -535,8 +536,6 @@ CLOSE_POLL_SECONDS = 0.1
 
 def _survives(hwnd: int) -> bool:
     """Whether the window is still there shortly after being asked to close."""
-    import time
-
     deadline = time.time() + CLOSE_SETTLE_SECONDS
     while time.time() < deadline:
         if not is_wt_window(hwnd):
@@ -559,10 +558,8 @@ class Placed(NamedTuple):
     why: str  # "" when ok
 
     def __bool__(self) -> bool:
-        # These two functions returned a bare bool until recently, so
-        # `if set_geometry(...)` is the shape every existing caller had. A
-        # NamedTuple is always truthy, which would have made that shape mean
-        # "always" - silently, and only on the failure path.
+        # A NamedTuple is always truthy: `if set_geometry(...)` would pass on
+        # a failure, silently.
         return self.ok
 
 

@@ -22,7 +22,7 @@ Once `install-tasks` has run from a checkout, the five-minute capture task and t
 
 ## Coding Style & Naming Conventions
 
-Use four-space indentation, snake_case functions/modules, PascalCase classes, and UPPER_CASE constants. Follow surrounding type hints, dataclasses, and module docstrings; keep Python 3.9 compatibility. No formatter or linter is configured. Centralize agent differences in `agents.py` and normalize Windows path comparisons through `paths.norm`. Read agent command lines only through `agents._roles`, which follows Claude Code's own parser; refresh its flag tables from `claude --help` when Claude's options change. Title tabs with `agents.tab_label`, whose invisible kind mark is the only thing telling a directory's Claude tab from its Codex one; read titles from the tab strip through `agents.title_kind`. Find a directory's Claude conversations only through `agents.conversations_dir`, which honors `CLAUDE_CONFIG_DIR`: the new-conversation fallback treats an empty folder as "no conversation".
+Use four-space indentation, snake_case functions/modules, PascalCase classes, and UPPER_CASE constants. Follow surrounding type hints, dataclasses, and module docstrings; keep Python 3.9 compatibility. No formatter or linter is configured. Centralize agent differences in `agents.py` and normalize Windows path comparisons through `paths.norm`. Read agent command lines only through `agents._roles`, which follows Claude Code's own parser; refresh its flag tables from `claude --help` when Claude's options change. Compose what a tab runs only with `agents.launching`. Title tabs with `agents.tab_label`, whose invisible kind mark is the only thing telling a directory's Claude tab from its Codex one; read titles from the tab strip through `agents.title_kind`. Find a directory's Claude conversations only through `agents.conversations_dir`, which honors `CLAUDE_CONFIG_DIR`: the new-conversation fallback treats an empty folder as "no conversation".
 
 ## Testing Guidelines
 
@@ -34,6 +34,6 @@ Follow history's Conventional Commit style: `fix(tabs): confirm tab focus`, `fea
 
 ## State & Compatibility
 
-Runtime layouts, logs, and restart markers live under `~/.reloaded/`. Keep local state out of commits. Preserve atomic layout writes and backward-compatible defaults; update `Layout.from_dict` when adding persisted fields.
+Runtime layouts, logs, and restart markers live under `~/.reloaded/`. Keep local state out of commits. Preserve atomic layout writes and backward-compatible defaults: `layout.py`'s dataclasses are the file format, so a new persisted field needs a default, and an entry in `layout._READERS` if JSON does not hold its type.
 
 A tab's loop keeps the PowerShell it was launched with. Send restart and stop requests only to the shell's own marker (`shell-<pid>.marker`), and raise `discover.LOOP_VERSION` whenever what is written there, or how the loop reads it, changes. Branch on `discover.Shell.loop`: a loop of another version is refused with advice to reopen the tab, and hand-started shells are brought back through `relaunch.bring_back_into_shell`.

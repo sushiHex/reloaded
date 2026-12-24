@@ -13,7 +13,7 @@ rather than force-closed.
 
 A tab does not close itself when its session ends: one this package launched
 waits for an Enter to start it again (deploy.ended_prompt), and one started by
-hand sits at its shell's prompt. So close_dead_tabs invokes the Close button of
+hand sits at its shell's prompt. So _close_if_emptied invokes the Close button of
 each tab whose session it saw exit, which is what keeps a window with one
 holdout from stranding the tabs that did exit. A tab's loop is told to close it
 itself (_write_stop), so a window may be gone before the close below runs; see
@@ -116,7 +116,6 @@ def plan_down(
     census: discover.Census | None = None,
     title_map: dict[str, str] | None = None,
     only: list[str] | None = None,
-    log=print,
 ) -> list[WindowPlan]:
     """Every WT window with at least one live agent tab, and which of its tabs
     those are. Read-only: selects, types, and closes nothing.
@@ -184,10 +183,10 @@ def plan_down(
             # occupies the window, and execute_down relies on that count to know
             # the window still holds something.
             if norm(cwd) in seen_cwds:
-                log(f"    [warn] a second tab also resolves to {cwd} - acting "
-                    "on the first only. Nothing connects a tab to a pid, so "
-                    "which one this is cannot be established; if the wrong "
-                    "session is left running, close the duplicate tab.")
+                print(f"    [warn] a second tab also resolves to {cwd} - acting "
+                      "on the first only. Nothing connects a tab to a pid, so "
+                      "which one this is cannot be established; if the wrong "
+                      "session is left running, close the duplicate tab.")
                 continue
             seen_cwds.add(norm(cwd))
             pid, kind = session
@@ -265,7 +264,7 @@ def _send_exit(hwnd: int, target: Target, *, dismiss_overlay: bool = True,
     keys = tabs.send_quit_keystrokes(target.agent.quit_keys,
                                      dismiss_overlay=dismiss_overlay,
                                      still_needed=still_needed)
-    return Sent(reached=True, keys=keys or 0, alive=alive)
+    return Sent(reached=True, keys=keys, alive=alive)
 
 
 def _still_has_tabs(hwnd: int) -> bool:
@@ -279,38 +278,6 @@ def _still_has_tabs(hwnd: int) -> bool:
         return bool(tabs.list_tab_items(hwnd))
     except Exception:
         return False
-
-
-def close_dead_tabs(plans, exited, still_open=None, log=print) -> int:
-    """Close tabs whose session ended but whose shell did not close itself.
-
-    Neither kind of tab closes itself: one reloaded launched waits for an
-    Enter (deploy.ended_prompt), one started by hand sits in a plain
-    interactive shell, and either leaves a dead prompt in the strip where a
-    session used to be. WM_CLOSE is the wrong tool for that: the window may
-    hold other live sessions.
-
-    Only tabs in `exited` are touched. A session that never exited is still
-    running, and closing its tab would kill it - the one thing a graceful
-    teardown must not do.
-
-    `still_open` decides whether a tab is even there any more; a tab that
-    already closed itself would otherwise mean invoking a button on a dead UIA
-    element. Returns how many were closed, so the caller can subtract them
-    from the window's remaining tab count.
-    """
-
-    ended = {cwd for _title, cwd in exited}
-    closed = 0
-    for t in targets(plans):
-        if t.cwd not in ended:
-            continue
-        if still_open is not None and not still_open(t.item):
-            continue
-        if tabs.close_tab(t.item):
-            log(f"    closed the empty tab left by {t.title}")
-            closed += 1
-    return closed
 
 
 def execute_down(
@@ -329,7 +296,7 @@ def execute_down(
     is exiting, so both its tab and its window have to outlive the exit. A
     single-session window otherwise satisfies ``len(targets) == total_tabs``
     and gets WM_CLOSE'd out from under the tab that is about to reappear in it
-    - and the tab itself gets closed by close_dead_tabs before anything can be
+    - and the tab itself gets closed by _close_if_emptied before anything can be
     typed into it.
 
     One flag, not two, because it is one fact: whether a session is coming back
@@ -495,10 +462,11 @@ def _close_if_emptied(plan: WindowPlan, gone: list[Target], close_emptied: bool,
     # started by hand does not - its shell is a plain interactive prompt - so
     # `down` used to leave a dead tab where a session had been. Closed through
     # the tab's own button rather than by typing at it, so it cannot reach a
-    # neighbour. `still_open` is left None: close_tab already reports False
-    # for an element that has gone away, which makes a separate liveness probe
-    # per tab pure cost.
-    close_dead_tabs([plan], [(t.title, t.cwd) for t in gone], still_open=None, log=log)
+    # neighbour; WM_CLOSE would take the window's live sessions with it.
+    # close_tab reports False for an element that has already gone.
+    for t in gone:
+        if tabs.close_tab(t.item):
+            log(f"    closed the empty tab left by {t.title}")
 
     every_tab_ours = len(plan.targets) == plan.total_tabs
     if len(gone) != len(plan.targets):
@@ -514,7 +482,7 @@ def _close_if_emptied(plan: WindowPlan, gone: list[Target], close_emptied: bool,
         # concurrent `up` - is in neither `targets` nor `total_tabs`, and
         # WM_CLOSE would take it and its session with the window. Every tab
         # this teardown accounted for has closed itself or been closed by
-        # close_dead_tabs above, so anything still there is something else.
+        # the loop above, so anything still there is something else.
         log(f"    [warn] window 0x{plan.hwnd:X} gained a tab during "
             "teardown - leaving it open rather than closing over it")
         return False
@@ -523,7 +491,7 @@ def _close_if_emptied(plan: WindowPlan, gone: list[Target], close_emptied: bool,
         log(f"    closed window 0x{plan.hwnd:X}")
         return True
     if not win32.is_wt_window(plan.hwnd):
-        # Its tabs closed - by close_dead_tabs, or by themselves at the stop -
+        # Its tabs closed - by the loop above, or by themselves at the stop -
         # and the last one took the window with it, so there was nothing left
         # for WM_CLOSE to reach.
         # Racing us to the same outcome is success, not a failure to report.

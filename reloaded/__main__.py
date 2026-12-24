@@ -26,9 +26,12 @@ from . import teardown as teardown_mod
 from . import transcript as transcript_mod
 from . import win32 as win32_mod
 from .paths import (
+    discard,
+    discard_older,
     layout_path,
     log_path,
     norm,
+    package_dir,
     resolve_repo,
     restart_marker_dir,
     shell_marker,
@@ -63,8 +66,8 @@ def _print_window_tree(lo) -> None:
 
 
 def _print_capture_summary(lo, path) -> None:
-    total = sum(len(w.tabs) for w in lo.windows)
-    print(f"Captured {len(lo.windows)} window(s), {total} session(s) -> {path}")
+    print(f"Captured {len(lo.windows)} window(s), {len(list(lo.tabs()))} session(s) "
+          f"-> {path}")
     _print_window_tree(lo)
 
 
@@ -130,13 +133,13 @@ def _restore_in_flight(args) -> bool:
 def _saved_layout(path):
     """The layout on disk, or None when there is no readable one.
 
-    An unreadable layout reads as empty rather than raising: this only exists
-    to describe a change afterwards, and a save must not fail because the file
-    it is about to replace could not be parsed.
+    An unreadable layout reads as empty rather than raising. Everything that
+    asks is comparing against it or falling back on it - a save must not fail
+    because the file it is about to replace could not be parsed.
     """
     try:
         return layout_mod.load(path)
-    except (OSError, ValueError, KeyError, TypeError):
+    except Exception:
         return None
 
 
@@ -203,11 +206,22 @@ def _save_layout(lo, path, layout: str, writer: str) -> None:
     _report_layout_change(before, lo, layout, writer)
 
 
-def _save_capture(lo, path, args, writer: str = "capture") -> None:
-    """A capture's save, which also ends any refusal the log is tracking."""
+def _save_capture(lo, path, args, writer: str = "capture") -> bool:
+    """Save and report a capture, and end any refusal the log is tracking.
+    False when a restore began while it was being taken.
+
+    Asked again, here: the entrance check was seconds ago, and the scans since
+    are exactly where a logon restore starts - an `up` that began inside them
+    wrote its marker after that check passed, and this snapshot was taken
+    while its sessions were still coming up.
+    """
+    if _restore_in_flight(args):
+        return False
     _save_layout(lo, path, args.layout, writer)
     refusal_mod.saved(args.layout, _record,
                       forced=bool(getattr(args, "force", False)))
+    _print_capture_summary(lo, path)
+    return True
 
 
 def _capture_layout(args):
@@ -228,7 +242,7 @@ def _capture_layout(args):
     found = discover_mod.sessions()
     census = discover_mod.Census.of(found)
     title_map = discover_mod.title_to_cwd(discover_mod.transcript_index())
-    lo = capture_mod.capture_live(args.repos_root, previous, live=census.live(),
+    lo = capture_mod.capture_live(args.repos_root, previous,
                                   title_map=title_map, sessions=found)
     return lo, path, census, title_map
 
@@ -257,7 +271,7 @@ def cmd_capture(args) -> int:
     if pruned:
         print(f"[reloaded] pruned {len(pruned)} stale .torn backup(s)")
 
-    unresolved = _unresolved_live_repos(lo, census.live())
+    unresolved = _unresolved_sessions(lo, census.running())
     if not lo.windows:
         if unresolved:
             # Every tab unreadable is the same failed read as some tabs
@@ -267,7 +281,7 @@ def cmd_capture(args) -> int:
             refusal_mod.note(
                 args.layout,
                 f"[reloaded] captured nothing, though {len(unresolved)} "
-                f"repo(s) have a running session — {', '.join(unresolved)}",
+                f"session(s) are running — {', '.join(unresolved)}",
                 _record)
         print("No agent sessions found — nothing captured, existing layout untouched.")
         return 1
@@ -289,20 +303,12 @@ def cmd_capture(args) -> int:
     ):
         return 1
 
-    # Again, here. The entrance check was seconds ago, and the scans between
-    # then and now are exactly where a logon restore starts - an `up` that
-    # began inside them wrote its marker after that check passed, and this
-    # snapshot was taken while its sessions were still coming up.
-    if _restore_in_flight(args):
-        return 1
-
-    _save_capture(lo, path, args)
-    _print_capture_summary(lo, path)
-    return 0
+    return 0 if _save_capture(lo, path, args) else 1
 
 
-def _unresolved_live_repos(fresh, live) -> list[str]:
-    """Running sessions that no captured tab accounts for.
+def _unresolved_sessions(fresh, running) -> list[str]:
+    """The directory names of the sessions in `running` (discover.running)
+    that no captured tab accounts for, one per session.
 
     strip_glyph only removes spinner frames it recognises, so an unfamiliar one
     stays attached, the title matches neither the transcript map nor a repo
@@ -312,12 +318,9 @@ def _unresolved_live_repos(fresh, live) -> list[str]:
     long enough to overwrite a good layout. Naming the sessions turns a silent
     drop into something a person can act on.
     """
-    captured = {norm(t.cwd) for w in fresh.windows for t in w.tabs}
-    return sorted(
-        tab_title(cwd)
-        for cwd in live
-        if norm(cwd) not in captured
-    )
+    unseen = running - Counter(layout_mod.session_key(t) for t in fresh.tabs()
+                               if not t.parked)
+    return sorted(tab_title(cwd) for cwd, _kind in unseen.elements())
 
 
 def _capture_shrinkage(fresh, path, census) -> str:
@@ -343,56 +346,33 @@ def _capture_shrinkage(fresh, path, census) -> str:
     census, and judged by that census alone it would read as closed and be
     saved away.
     """
-    try:
-        previous = layout_mod.load(path)
-    except Exception:
-        return ""
+    previous = _saved_layout(path)
     if previous is None or not previous.windows:
         return ""
 
     # Per session, not per directory: a capture that kept a directory's Claude
-    # tab and lost its Codex one has still lost a session. The fresh layout's
-    # tabs claim the live sessions first; a saved tab is lost if it still
-    # finds one of its own unclaimed.
-    # Counted, not a set: two saved Claude tabs in one directory need two
-    # captured to be matched.
+    # tab and lost its Codex one has still lost a session. Counted, not a set:
+    # two saved Claude tabs in one directory need two captured to be matched.
+    #
+    # A captured parked tab answers to no live session (parked.py): counted, it
+    # would stand in for a live sibling of its directory and kind that this
+    # capture lost. Nor does one saved parked and parked still - but one taken
+    # back since is a session again.
+    key_of = layout_mod.session_key
     held = parked_mod.by_key(parked_mod.load_all())
+    captured = Counter(key_of(t) for t in fresh.tabs() if not t.parked)
+    saved = [t for t in previous.tabs() if not (t.parked and key_of(t) in held)]
+    dropped = Counter(map(key_of, saved)) - captured
 
-    def lost_against(running, live) -> tuple[list, bool]:
-        """The saved tabs' directories still running in `running` but missing
-        from the capture, and whether any saved tab went uncaptured at all."""
-        unclaimed = Counter(running)
-        captured = Counter()
-        # A parked tab answers to no live session (parked.py): counted, it
-        # would stand in for a live sibling of its directory and kind that
-        # this capture lost.
-        for w in fresh.windows:
-            for t in w.tabs:
-                if t.parked:
-                    continue
-                discover_mod.claim_running(unclaimed, live, t.cwd, t.agent)
-                captured[layout_mod.session_key(t)] += 1
-        lost_cwds, dropped = set(), False
-        # Saved parked and parked still: one taken back since is a session
-        # again, and a live sibling of its directory and kind was never parked.
-        for w in previous.windows:
-            for t in w.tabs:
-                key = layout_mod.session_key(t)
-                if t.parked and key in held:
-                    continue
-                if captured[key] > 0:
-                    captured[key] -= 1
-                    continue
-                dropped = True
-                if discover_mod.claim_running(unclaimed, live, t.cwd, t.agent):
-                    lost_cwds.add(t.cwd)
-        return sorted(lost_cwds), dropped
+    def still_running(running) -> list:
+        """The dropped tabs' directories with a session in `running` that no
+        captured tab accounts for."""
+        lost = dropped & (running - captured)
+        return sorted({t.cwd for t in saved if key_of(t) in lost})
 
-    lost, dropped = lost_against(census.running(), census.live())
+    lost = still_running(census.running())
     if not lost and dropped:
-        # Its directory fallback read from the same walk, not the capture's.
-        again = discover_mod.running()
-        lost, _ = lost_against(again, {cwd: 0 for cwd, _kind in again})
+        lost = still_running(discover_mod.running())
     if not lost:
         return ""
 
@@ -526,17 +506,15 @@ def _deploy_layout(lo, args) -> int:
     launch, and place. Shared by `up` (loads the saved layout from disk) and
     `restart` (deploys a layout it just captured in the same run)."""
     say = _reporter(args)
-    live = discover_mod.live_sessions()
     monitors = win32_mod.list_monitors()
     # Built once and reused by both the size guard and the torn-tail repair —
     # this scan walks every transcript on the machine.
     index = discover_mod.transcript_index(need_title=False)
-    plan = deploy_mod.plan_deploy(lo, live, monitors, _transcript_sizes(index),
-                                  running=discover_mod.running())
+    before = discover_mod.census()
+    plan = deploy_mod.plan_deploy(lo, before.running(), monitors, _transcript_sizes(index))
 
     if not plan:
-        total = sum(len(w.tabs) for w in lo.windows)
-        say(f"All {total} session(s) already running — nothing to do.")
+        say(f"All {len(list(lo.tabs()))} session(s) already running — nothing to do.")
         return 0
 
     for entry in plan:
@@ -582,9 +560,7 @@ def _deploy_layout(lo, args) -> int:
             failures += 1
         elif not r.placed:
             say(f"[warn] window {r.window_id}: launched but geometry could "
-                f"not be applied — {r.why}" if r.why else
-                f"[warn] window {r.window_id}: launched but geometry could "
-                "not be applied")
+                f"not be applied — {r.why}")
             failures += 1
     unopened = 0
     for entry, r in zip(plan, results):
@@ -602,7 +578,7 @@ def _deploy_layout(lo, args) -> int:
         blank=True)
 
     elapsed = time.monotonic() - started_at
-    silent = _never_started(plan, results, discover_mod.live_sessions(), elapsed)
+    silent = _never_started(plan, results, discover_mod.census().since(before), elapsed)
     if silent:
         say(f"[reloaded] {len(silent)} tab(s) opened but no session started:",
             blank=True)
@@ -622,8 +598,14 @@ def _deploy_layout(lo, args) -> int:
     return 1 if failures else 0
 
 
-def _never_started(plan, results, live, elapsed: float) -> list[str]:
+def _never_started(plan, results, started, elapsed: float) -> list[str]:
     """Tabs THIS deploy opened whose turn has come and gone without a session.
+
+    `started` counts the sessions there are now and were not when it was
+    planned (discover.Census.since): per session, so that a directory's Codex
+    tab stuck at a prompt is not hidden by its Claude one, nor the second of
+    two alike by the first. It is spent, and only on tabs whose turn has come:
+    a session there is now is not that of a tab still waiting for its own.
 
     `elapsed` is how long ago the launches were spawned, and it is the whole
     point. The stagger is a `Start-Sleep` inside each launched shell, not
@@ -652,7 +634,7 @@ def _never_started(plan, results, live, elapsed: float) -> list[str]:
         if not t.parked  # opened waiting, on purpose
         and spawned_at is not None
         and spawned_at + delay + deploy_mod.SESSION_START_ALLOWANCE <= elapsed
-        and norm(t.cwd) not in live
+        and not discover_mod.claim_running(started, layout_mod.session_key(t))
     ]
 
 
@@ -670,7 +652,7 @@ def _spawn_offsets(plan, results):
     out = []
     for entry, result in zip(plan, results):
         for i, (tab, delay) in enumerate(zip(entry.tabs, entry.delays)):
-            if i == 0 or not entry.rest_argv:
+            if i == 0:
                 out.append((tab, delay, result.spawned_at))
             elif not result.rest_error:
                 out.append((tab, delay, result.rest_spawned_at))
@@ -719,9 +701,8 @@ def cmd_up(args) -> int:
         if not ready:
             _log("proceeding anyway — windows will be clamped onto available monitors")
 
-        # One-shot, not part of the retry loop above (an old WT will not
-        # become new by waiting) — only worth the ~3s PowerShell round trip
-        # for the unattended path, where nobody is watching it happen live.
+        # Only for the unattended path, where nobody is watching a window
+        # land in the wrong place.
         wt_ok, wt_detail = readiness_mod.check_wt_version()
         if not wt_ok:
             _log(f"[warn] {wt_detail} — window placement may not work correctly")
@@ -771,9 +752,9 @@ class _Restarting:
     launch command by forgetting an optional argument.
     """
 
-    # Where to type: the window, and the tab element inside it.
+    # The window its tab is in, and how many tabs that held.
     hwnd: int
-    item: object
+    window_tabs: int
     # What was running there.
     cwd: str
     pid: int
@@ -800,7 +781,7 @@ class _Restarting:
     def marker(self) -> pathlib.Path:
         """Where its restart request goes, and the only file it may delete:
         its shell's own marker, whatever that shell runs."""
-        return shell_marker(self.shell.pid if self.shell else 0)
+        return shell_marker(self.shell.pid)
 
 
 def _launch_single_tab(s: _Restarting) -> None:
@@ -816,7 +797,8 @@ def _launch_single_tab(s: _Restarting) -> None:
     strip rather than in its old slot - restoring the slot is what the in-place
     restart is for, and this path exists because that did not happen.
     """
-    deploy_mod.open_tab(s.cwd, s.size_bytes, s.agent, s.command)
+    deploy_mod.open_tab(layout_mod.Tab(s.cwd, agent=s.agent, command=s.command),
+                        s.size_bytes)
 
 
 def _live_tab_count(hwnd: int) -> int:
@@ -861,29 +843,15 @@ def _wait_for_session(cwd: str, *, not_pid: int | None = None) -> int | None:
 
 
 def _sweep_stale_markers() -> None:
-    """Drop restart markers left by an attempt that never reached its tab.
+    """Drop restart markers left by an attempt that never reached its tab, and
+    what a loop or a write that died left of one beside it (`.taken`, `.tmp`).
 
-    Markers are deliberately never deleted by the writer: the shell that reads
-    one does so moments after its session exits, and deleting eagerly would be
-    a race we lose. deploy's TTL already makes an old marker inert, so this is
-    housekeeping, not correctness.
+    Housekeeping: a tab already ignores a marker past its TTL. One a restart
+    running alongside this has armed again since it was listed is fresh, and
+    is left (paths.discard_older).
     """
-    cutoff = time.time() - deploy_mod.RESTART_MARKER_TTL_SECONDS
-    try:
-        # Markers, and what a loop or a write that died left of one beside it
-        # (`.taken`, `.tmp`).
-        markers = list(restart_marker_dir().glob("*.marker*"))
-    except OSError:
-        return
-    for m in markers:
-        # Judged as it is deleted, not when listed: a restart running alongside
-        # this one can re-arm a listed path in between, and deleting that fresh
-        # marker leaves the session it was meant to bring back at its prompt.
-        try:
-            if m.stat().st_mtime < cutoff:
-                m.unlink()
-        except OSError:
-            pass
+    discard_older(list(restart_marker_dir().glob("*.marker*")),
+                  deploy_mod.RESTART_MARKER_TTL_SECONDS)
 
 
 def cmd_restart_one(args, repos: list[str]) -> int:
@@ -915,15 +883,18 @@ def cmd_restart_one(args, repos: list[str]) -> int:
         print(refusal)
         return 1
 
-    if args.dry_run:
-        return _preview_restart(plans)
-
-    tabs_before = {plan.hwnd: plan.total_tabs for plan in plans}
     sessions = _snapshot_restarts(plans, args)
-    refusal = _cannot_bring_back([(s.cwd, s.shell) for s in sessions])
+    # Refused whole, before anything quits, for `_no_tab_to_type_into`'s
+    # reason.
+    refusal = [line for s in sessions
+               for line in relaunch_mod.cannot_bring_back(s.cwd, s.shell)]
     if refusal:
-        print(refusal)
+        print("\n".join(refusal))
         return 1
+
+    if args.dry_run:
+        return _preview_restart(sessions)
+
     _sweep_stale_markers()
     by_key = {s.key: s for s in sessions}
     armed = set()
@@ -935,10 +906,9 @@ def cmd_restart_one(args, repos: list[str]) -> int:
         # by its command line, which does not show the loop an earlier restart
         # put in a hand-started one. Written whole: a loop that read a
         # half-written one would take it for no request.
-        s = by_key.get(norm(cwd))
-        if s is not None:
-            write_atomic(s.marker, b"restart")
-            armed.add(s.key)
+        s = by_key[norm(cwd)]
+        write_atomic(s.marker, b"restart")
+        armed.add(s.key)
 
     _warn_about_empty_relaunches(sessions)
 
@@ -959,40 +929,16 @@ def cmd_restart_one(args, repos: list[str]) -> int:
             # It ended on its own before its turn, so nothing was asked of
             # it, and a marker gone says nothing: a loop is at its prompt,
             # a hand shell at its own.
-            came_back = (_relaunch_by_typing(s, tabs_before)
+            came_back = (_relaunch_by_typing(s)
                          if s.shell.loop == discover_mod.HAND
-                         else _await_relaunch(s, tabs_before))
+                         else _await_relaunch(s))
         elif relaunch_mod.taken_by_loop(s.marker,
                                         lambda line: print(f"    [warn] {line}")):
-            came_back = _await_relaunch(s, tabs_before)
+            came_back = _await_relaunch(s)
         else:
-            came_back = _relaunch_by_typing(s, tabs_before)
+            came_back = _relaunch_by_typing(s)
         failed = failed or not came_back
     return 1 if failed else 0
-
-
-def _cannot_bring_back(sessions) -> str:
-    """Why this batch cannot start, or "" if every session can be brought
-    back: `sessions` as (cwd, shell) while they still run.
-
-    Refused whole, before anything quits, for `_no_tab_to_type_into`'s
-    reason. A tab whose loop is RETIRED is told to be reopened (#104); a
-    session whose shell cannot be read, or that runs outside PowerShell with
-    no loop, has nowhere its launcher could be written once it has quit.
-    """
-    lines = []
-    for cwd, shell in sessions:
-        if shell is None:
-            lines.append(f"Cannot read the shell {cwd} runs in, so there is "
-                         "nothing to bring it back into. Nothing was restarted.")
-        elif shell.loop == discover_mod.RETIRED:
-            lines += relaunch_mod.retired(cwd)
-        elif (shell.loop == discover_mod.HAND
-              and shell.name.lower() not in relaunch_mod.SHELLS):
-            lines.append(f"{cwd} runs directly under {shell.name}, not a "
-                         "PowerShell prompt, so there is nothing to bring it "
-                         "back into. Restart it by hand. Nothing was restarted.")
-    return "\n".join(lines)
 
 
 def _nothing_running_there(cwds, live) -> str:
@@ -1098,18 +1044,12 @@ def _no_tab_to_type_into(cwds, plans) -> str:
     )
 
 
-def _preview_restart(plans) -> int:
+def _preview_restart(sessions) -> int:
     """`--dry-run`: what would happen, and the one consequence worth
-    previewing - or the refusal the real run would give, and 1."""
-    targets = list(teardown_mod.targets(plans))
-    shells = [discover_mod.shell_of(t.pid) for t in targets]
-    refusal = _cannot_bring_back([(t.cwd, sh) for t, sh in zip(targets, shells)])
-    if refusal:
-        print(refusal)
-        return 1
-    for t, shell in zip(targets, shells):
-        print(f"Would restart {t.cwd} (pid {t.pid}) in place, leaving its window open.")
-        if shell.loop == discover_mod.HAND:
+    previewing."""
+    for s in sessions:
+        print(f"Would restart {s.cwd} (pid {s.pid}) in place, leaving its window open.")
+        if s.shell.loop == discover_mod.HAND:
             # Restarting a hand-launched session rewrites what its tab runs,
             # permanently. A preview that reads the same for both kinds hides
             # that until after the fact.
@@ -1129,14 +1069,13 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
     than merely tidy.
     """
     sizes = _transcript_sizes(discover_mod.transcript_index(need_title=False))
-    saved = _recorded_launches(args)
+    recorded = _recorded_tabs(args)
 
     sessions = []
     for plan in plans:
         for t in plan.targets:
             key = norm(t.cwd)
-            saved_agent, saved_command = saved.get(
-                key, (agents_mod.DEFAULT_KIND, ""))
+            saved = recorded.get(key)
             # The kind is the target's, from the census that found it - the
             # same answer teardown quits it by. The command is read off its
             # process, and kept only if that process still reads as the same
@@ -1146,15 +1085,15 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
             kind, command = discover_mod.session_launch(t.pid)
             if kind != agent:
                 command = ""
-            if not command and agent == saved_agent:
+            if not command and saved is not None and agent == saved.agent:
                 # The layout lends its command line only to the agent it
                 # recorded it for. A repo that has changed CLI since the last
                 # capture would otherwise hand claude's flags to a Codex tab,
                 # and launcher_command trusts the command over the agent.
-                command = saved_command
+                command = saved.command
             sessions.append(_Restarting(
                 hwnd=plan.hwnd,
-                item=t.item,
+                window_tabs=plan.total_tabs,
                 cwd=t.cwd,
                 pid=t.pid,
                 agent=agent,
@@ -1183,8 +1122,7 @@ def _warn_about_empty_relaunches(sessions) -> None:
     # nothing gets `--continue` added at launch (agents.resuming), so only a
     # kind without that - Codex - is still warned about.
     empty = [s for s in sessions
-             if not agents_mod.resumes(s.agent,
-                                       agents_mod.resuming(s.agent, s.command))]
+             if not agents_mod.resumes(s.agent, agents_mod.launching(s.agent, s.command))]
     if not empty:
         return
     print(f"[warn] {len(empty)} session(s) will come back EMPTY — the command "
@@ -1223,8 +1161,8 @@ def _report_never_exited(s: _Restarting) -> bool:
         print(f"        its restart is still armed: it will restart if it "
               f"exits in the next {left:.0f}s")
     else:
-        print("        its restart is no longer armed — quitting it now "
-              "closes the tab, as an ordinary quit does")
+        print("        its restart is no longer armed — if it quits now, its "
+              "tab waits for Enter")
     return False
 
 
@@ -1242,7 +1180,7 @@ def _marker_life_left(s: _Restarting) -> float:
     return max(0.0, deploy_mod.RESTART_MARKER_TTL_SECONDS - age)
 
 
-def _relaunch_by_typing(s: _Restarting, tabs_before: dict[int, int]) -> bool:
+def _relaunch_by_typing(s: _Restarting) -> bool:
     """Nothing took its restart request: its shell is idle at a prompt in a
     tab nothing will close - started by hand, or a loop left with Ctrl+C.
 
@@ -1257,10 +1195,10 @@ def _relaunch_by_typing(s: _Restarting, tabs_before: dict[int, int]) -> bool:
             s.shell.pid, s.shell.created, s.cwd, s.agent, s.command,
             size_bytes=s.size_bytes, typist=relaunch_mod.type_from_outside)
     except relaunch_mod.AlreadyBack:
-        return _await_relaunch(s, tabs_before)
+        return _await_relaunch(s)
     except relaunch_mod.ShellGone as exc:
         # Gone with its tab: there is no slot left to restart into.
-        if _live_tab_count(s.hwnd) < tabs_before.get(s.hwnd, 0):
+        if _live_tab_count(s.hwnd) < s.window_tabs:
             return _reopen_in_a_new_tab(s)
         print(f"    [warn] could not bring {s.cwd} back ({exc}) — start it by hand")
         return False
@@ -1276,7 +1214,7 @@ def _relaunch_by_typing(s: _Restarting, tabs_before: dict[int, int]) -> bool:
     return True
 
 
-def _await_relaunch(s: _Restarting, tabs_before: dict[int, int]) -> bool:
+def _await_relaunch(s: _Restarting) -> bool:
     """Reloaded-launched: its own shell reads the marker and relaunches in place."""
     pid = _wait_for_session(s.cwd, not_pid=s.pid)
     if pid is not None:
@@ -1287,7 +1225,7 @@ def _await_relaunch(s: _Restarting, tabs_before: dict[int, int]) -> bool:
     # and its loop is at its prompt, below the error. Those need opposite
     # responses, so ask the window rather than inferring from the absent pid:
     # a second tab beside an error message is the worst of both.
-    if _live_tab_count(s.hwnd) >= tabs_before.get(s.hwnd, 0):
+    if _live_tab_count(s.hwnd) >= s.window_tabs:
         print(f"    [warn] {s.cwd} did not come back, but still has its tab — "
               "read the error in that window rather than opening another")
         return False
@@ -1304,10 +1242,7 @@ def _reopen_in_a_new_tab(s: _Restarting) -> bool:
     # Best effort. It is the closed shell's own, named by a pid the new tab's
     # shell does not have, so nothing there inherits it; and a later shell
     # given that pid would find it past its TTL, or swept.
-    try:
-        s.marker.unlink(missing_ok=True)
-    except OSError:
-        pass
+    discard(s.marker)
     _launch_single_tab(s)
     if _wait_for_session(s.cwd) is None:
         print(f"    [warn] {s.cwd} did not come back — start it by hand")
@@ -1392,11 +1327,11 @@ def cmd_restart(args) -> int:
         # reading of "nothing found" is "nothing is running". Say which
         # sessions are running but unreadable, or a wedged UIA looks like an
         # empty desktop.
-        for name in _unresolved_live_repos(lo, census.live()):
+        for name in _unresolved_sessions(lo, census.running()):
             print(f"    still running but unreadable: {name}")
         return 1
 
-    total = sum(len(w.tabs) for w in lo.windows)
+    total = len(list(lo.tabs()))
 
     # Before the save, and before anything is exited.
     #
@@ -1431,15 +1366,8 @@ def cmd_restart(args) -> int:
     if refused:
         return 1
 
-    # Again, here. The entrance check was seconds ago, and the scans between
-    # then and now are exactly where a logon restore starts - an `up` that
-    # began inside them wrote its marker after that check passed, and this
-    # snapshot was taken while its sessions were still coming up.
-    if _restore_in_flight(args):
+    if not _save_capture(lo, path, args, writer="restart"):
         return 1
-
-    _save_capture(lo, path, args, writer="restart")
-    _print_capture_summary(lo, path)
 
     try:
         plans = teardown_mod.plan_down(args.repos_root, census=census, title_map=title_map)
@@ -1497,14 +1425,13 @@ def cmd_down(args) -> int:
 
 
 def cmd_install_tasks(args) -> int:
-    package_dir = str(pathlib.Path(__file__).resolve().parents[1])
     # Resolved here, not passed through. A relative root is legal everywhere
     # else because `resolve_repo` reads it against the caller's directory, but
     # a scheduled task starts somewhere else entirely - `..\repos` baked into
     # the launcher means a different directory at every logon, and
     # `resolve_tab` then joins tab titles to a place that does not exist.
     repos_root = str(pathlib.Path(args.repos_root).expanduser().resolve())
-    return tasks_mod.install(package_dir, args.layout, repos_root)
+    return tasks_mod.install(package_dir(), args.layout, repos_root)
 
 
 def cmd_uninstall_tasks(args) -> int:
@@ -1532,13 +1459,15 @@ class _Status:
     readiness: tuple = (False, "")
     terminal: tuple = (False, "")
     # Per window, per tab, in layout order: "running", "launch", "missing" or
-    # "parked" (parked.py).
+    # "parked", open or not - what `up` would do (deploy.tab_states).
     states: list = field(default_factory=list)
     # (cwd, kind) of every live session no saved tab claimed, one per session.
     orphans: list = field(default_factory=list)
     # (cwd, kind) of every live session not on a server of its own - which
     # reloaded's next launch of it would change (agents.own_server).
     shared_server: list = field(default_factory=list)
+    # (record, whether its tab is open now) of every parked tab (parked.py).
+    parked: list = field(default_factory=list)
 
     @property
     def would_launch(self) -> int:
@@ -1557,21 +1486,14 @@ def cmd_status(args) -> int:
 
 
 def _collect_status(args) -> _Status:
-    import concurrent.futures
-
     path = layout_path(args.layout)
-    # A PowerShell package query, ~1.7s: started now, it runs during the sweep.
-    # Only with a layout to report on - without one, `status` returns before
-    # reading it, and the exiting process would still wait for the query.
-    has_layout = path.exists()
-    if has_layout:
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        wt_check = pool.submit(readiness_mod.check_wt_version)
-        pool.shutdown(wait=False)
     # One walk for every live-session answer below.
     s = _Status(path, discover_mod.census())
     s.shared_server = _on_shared_server(s.census)
-    if not has_layout:
+    records = parked_mod.load_all()
+    table = win32_mod.process_table() if records else {}
+    s.parked = [(r, parked_mod.is_open(r, table)) for r in records]
+    if not path.exists():
         return s
 
     s.layout = lo = layout_mod.load(path)
@@ -1582,30 +1504,11 @@ def _collect_status(args) -> _Status:
     # of this package's logic with no everyday path. timeout=0 makes this an
     # instant single check rather than the real (bounded) logon wait.
     s.readiness = readiness_mod.wait_for_ready(lo, timeout=0)
-    s.terminal = wt_check.result()
+    s.terminal = readiness_mod.check_wt_version()
 
-    # The same per-session answer `up` acts on, so the count is what it would
-    # really do: a directory's Codex tab is not "running" because its Claude
-    # one is.
     unclaimed = s.census.running()
-    live = s.census.live()
-    held = parked_mod.by_key(parked_mod.load_all())
-    for w in lo.windows:
-        states = []
-        for t in w.tabs:
-            # What deploy.plan_deploy decides by: the record, open or not.
-            if layout_mod.session_key(t) in held:
-                states.append("parked")
-            elif discover_mod.claim_running(unclaimed, live, t.cwd, t.agent):
-                states.append("running")
-            else:
-                # deploy.plan_deploy skips a tab whose directory is gone, so
-                # `up` would not launch it either.
-                states.append("launch" if os.path.isdir(t.cwd) else "missing")
-        s.states.append(states)
-    # What is left of `unclaimed` after the layout's tabs took theirs is live
-    # and unsaved - a directory's Codex session beside a saved Claude one
-    # included.
+    s.states = [["parked" if state == "reopen" else state for state, _tab in tabs]
+                for tabs in deploy_mod.tab_states(lo, unclaimed)]
     s.orphans = sorted(unclaimed.elements())
     return s
 
@@ -1626,14 +1529,6 @@ def _on_shared_server(census) -> list:
     return out
 
 
-def _parked_json() -> list:
-    """Every parked tab (parked.py), and whether its tab is open now."""
-    records = parked_mod.load_all()
-    table = win32_mod.process_table() if records else {}
-    return [{"path": r.cwd, "agent": r.agent, "open": parked_mod.is_open(r, table)}
-            for r in records]
-
-
 def _status_json(s: _Status) -> dict:
     """The schema documented in docs/usage.md. Live paths are normalized
     (paths.norm); saved ones are as the layout records them."""
@@ -1648,7 +1543,8 @@ def _status_json(s: _Status) -> dict:
         "shared": [{"path": cwd, "agents": kinds}
                    for cwd, kinds in sorted(s.census.crowded().items())],
         "shared_server": [{"path": cwd, "agent": kind} for cwd, kind in s.shared_server],
-        "parked": _parked_json(),
+        "parked": [{"path": r.cwd, "agent": r.agent, "open": is_open}
+                   for r, is_open in s.parked],
     }
     if s.layout is None:
         return doc
@@ -1674,11 +1570,9 @@ def _print_status(s: _Status) -> None:
     for cwd in sorted(live):
         print(f"    {cwd}")
 
-    # Here rather than in `capture`: this needs a process sweep of its own, and
-    # the reconcile runs capture every five minutes forever. `status` is the
-    # command someone runs to find out what is going on, which is also the
-    # moment this is worth knowing - the loss it describes happens at the next
-    # restore, not now.
+    # Here rather than in `capture`, which the reconcile runs every five
+    # minutes forever: `status` is what someone runs to find out what is going
+    # on.
     for cwd, kinds in sorted(s.census.crowded().items()):
         print(f"\n[note] {len(kinds)} agent sessions share {cwd} "
               f"({', '.join(kinds)}).")
@@ -1732,8 +1626,8 @@ def _print_status(s: _Status) -> None:
     print(f"\n`up` would launch {s.would_launch} session(s).")
 
 
-def _recorded_launches(args) -> dict[str, tuple[str, str]]:
-    """(agent, command) per repo, as the saved layout records them.
+def _recorded_tabs(args) -> dict:
+    """The saved layout's tab per repo, by normalized directory.
 
     The fallback for a session whose live process cannot be read. Empty when
     there is no layout, or none can be parsed - callers then fall back again,
@@ -1742,18 +1636,14 @@ def _recorded_launches(args) -> dict[str, tuple[str, str]]:
     Loaded once for the whole batch. The per-repo version of this re-read and
     re-parsed the entire layout file for every repo being restarted.
     """
-    try:
-        lo = layout_mod.load(layout_path(args.layout))
-    except Exception:
+    lo = _saved_layout(layout_path(args.layout))
+    if lo is None:
         return {}
-    # First match wins, not last. Capture dedups by cwd, but a hand-edited
-    # layout can hold two tabs for one repo, and a dict comprehension would
-    # quietly reverse which of them this reads - a behaviour change smuggled
-    # inside a refactor is worse than the duplicate itself.
-    out: dict[str, tuple[str, str]] = {}
-    for w in lo.windows:
-        for t in w.tabs:
-            out.setdefault(norm(t.cwd), (t.agent, t.command))
+    # First match wins, not last: a directory can have several tabs, and a dict
+    # comprehension would quietly read the last.
+    out: dict = {}
+    for t in lo.tabs():
+        out.setdefault(norm(t.cwd), t)
     return out
 
 
@@ -1777,13 +1667,11 @@ def cmd_open(args) -> int:
 
     sizes = _transcript_sizes(discover_mod.transcript_index(need_title=False))
     # Nothing is running to read the kind off, so the saved layout is the
-    # only record of what this repo runs. Absent from it, or no layout at
-    # all, means Claude Code - which is what every repo meant before a
-    # second kind existed.
-    agent, command = _recorded_launches(args).get(
-        norm(cwd), (agents_mod.DEFAULT_KIND, ""))
-    argv = deploy_mod.open_tab(cwd, sizes.get(norm(cwd), 0), agent, command,
-                               launch=not args.dry_run)
+    # only record of what this repo runs, and of which conversation. Absent
+    # from it, or no layout at all, means Claude Code - which is what every
+    # repo meant before a second kind existed.
+    tab = _recorded_tabs(args).get(norm(cwd)) or layout_mod.Tab(cwd)
+    argv = deploy_mod.open_tab(tab, sizes.get(norm(cwd), 0), launch=not args.dry_run)
 
     if args.dry_run:
         print(" ".join(repr(a) for a in argv))
@@ -1868,7 +1756,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     unpark = sub.add_parser(
         "unpark",
-        help="forget that a repo's tab is parked (type `park` at an ended tab's "
+        help="forget that a repo's tab is parked (press P at an ended tab's "
              "prompt to park it), without starting it")
     unpark.add_argument("repo", help="repo name under --repos-root, or an absolute path")
 

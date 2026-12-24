@@ -62,10 +62,10 @@ class Agent:
     sessions_dir: str
     # The flag that resumes one named conversation, and its short form, for a
     # kind whose sessions can be named. Empty for one that cannot, which is
-    # left resuming however it already does. See `resume_exactly`.
+    # left resuming however it already does. See `resuming_exactly`.
     resume_by_id: tuple = ()
     # For a kind that names its conversation with a subcommand instead -
-    # `codex resume <id>` - that subcommand. See `resume_exactly`.
+    # `codex resume <id>` - that subcommand. See `resuming_exactly`.
     resume_subcommand: str = ""
     # The variable a session hands the commands it runs naming its
     # conversation, and the one naming its own pid, where it hands one.
@@ -116,10 +116,6 @@ class Agent:
     # only a statement inside the tab reaches the agent: a sanitised `env=`
     # on the `wt` stub does not.
     launch_env: tuple = ()
-    # Whether a tab falls back to a new conversation where resuming the
-    # directory's latest found none (`nothing_to_resume`). Only for a kind
-    # whose `resume_latest` fails there instead of starting one itself.
-    fresh_fallback: bool = False
     # Arguments that have this kind's binary update itself and exit, run once
     # before a logon restore (readiness.update_agents). Empty for a kind that
     # keeps itself current without asking, as Claude Code does.
@@ -158,7 +154,7 @@ CLAUDE = Agent(
     quit_keys=("/exit", "{Enter}"),
     quit_label="/exit",
     # `--fork-session` only means anything beside a resume, where it makes it
-    # a new conversation: `resume_exactly` has to drop it with the rest.
+    # a new conversation: `resuming_exactly` has to drop it with the rest.
     resume_tokens=("--continue", "-c", "--resume", "-r", "--fork-session"),
     sessions_dir=os.path.join(_claude_home(), "projects"),
     repairs_transcripts=True,
@@ -205,7 +201,6 @@ CLAUDE = Agent(
         # auto-compaction.
         "$env:CLAUDE_CODE_RESUME_TOKEN_THRESHOLD='999999999'",
     ),
-    fresh_fallback=True,
 )
 
 CODEX = Agent(
@@ -228,7 +223,7 @@ CODEX = Agent(
     quit_keys=("{Ctrl}c", "{Ctrl}c"),
     quit_label="Ctrl+C",
     # `--last` and `--all` choose which conversation `resume` takes, so they
-    # go with it when `resume_exactly` names one.
+    # go with it when `resuming_exactly` names one.
     resume_tokens=("resume", "--last", "--all", "--include-non-interactive"),
     resume_subcommand="resume",
     # The root session's id, measured in a tool call's environment (0.162.1)
@@ -239,24 +234,25 @@ CODEX = Agent(
     # On its own server a Codex holds its thread's rollout open, its
     # subagents' beside it; on the shared daemon it holds none (measured).
     held_record_prefix="rollout-",
-    # From `codex --help` and `codex resume --help`, 0.162.1: the options
+    # From `codex --help` and `codex resume --help`, 0.180.0: the options
     # with no <value>, and the one whose value is <FILE>.... Every other
     # option takes one value. `--yolo` and `--not-so-yolo` are booleans the
     # help does not list (`codex --yolo --version` runs; `--full-auto` is
     # refused).
     bare_flags=(
-        "--all", "--approve-for-me", "--dangerously-bypass-approvals-and-sandbox",
+        "--all", "--approve-for-me", "--cloud", "--dangerously-bypass-approvals-and-sandbox",
         "--dangerously-bypass-hook-trust", "--help", "--include-non-interactive",
         "--last", "--no-alt-screen", "--no-daemon", "--not-so-yolo", "--oss",
         "--search", "--strict-config", "--version", "--worktree", "--yolo", "-V", "-h"),
     variadic_flags=("--image", "-i"),
-    # `codex --help`, 0.162.1. Of these only `resume` and `fork` run a
-    # session in the terminal, and take `--no-daemon` (their --help).
+    # `codex --help`, 0.162.1 and 0.180.0. Of these only `resume` and `fork`
+    # run a session in the terminal. `agents` browses the sessions there are,
+    # and since 0.180.0 takes `--no-daemon` as they do; it is not given it.
     subcommands=(
         "agents", "app", "app-server", "apply", "archive", "cloud", "completion",
         "debug", "delete", "doctor", "exec", "exec-server", "features", "fork",
-        "help", "login", "logout", "mcp", "migrate-rollouts", "plugin", "queue",
-        "remote-control", "resume", "review", "sandbox", "unarchive", "update"),
+        "help", "login", "logout", "mcp", "migrate-nfs-db", "migrate-rollouts",
+        "plugin", "queue", "remote-control", "resume", "review", "sandbox", "unarchive", "update"),
     session_subcommands=("fork", "resume"),
     sessions_dir=os.path.join(_codex_home(), "sessions"),
     title_mark="⁠",  # WORD JOINER
@@ -295,87 +291,74 @@ BY_PROCESS = {a.process: a.kind for a in AGENTS.values()}
 BY_BINARY = {a.binary: a.kind for a in AGENTS.values()}
 
 
+def launching(kind, command: str, session_id: str = "") -> str:
+    """What reloaded launches a session of `kind` with: the `command` it was
+    captured running, or the kind's own, made to bring a conversation back
+    (`resuming`) - `session_id` by name, where it is known
+    (`resuming_exactly`) - on a server of its own (`own_server`)."""
+    command = resuming(kind, command) or for_kind(kind).launch
+    return own_server(kind, resuming_exactly(kind, command, session_id))
+
+
 def resumes(kind, command: str) -> bool:
     """Whether `command` brings a conversation back, or starts an empty one.
-
-    An empty command means the kind's own default, and both defaults resume.
+    An empty command means the kind's own default.
 
     This matters because capture records what a session was actually running
-    and the relaunch replays it verbatim. Someone who started a tab by typing
-    plain `codex` gets plain `codex` back - a new thread, at the same
-    directory, with none of the conversation in it. `restart` then reports
-    success, having thrown the thing away that it exists to preserve.
+    and the relaunch replays it. Someone who started a tab by typing plain
+    `codex` gets plain `codex` back - a new thread, at the same directory,
+    with none of the conversation in it. `restart` then reports success,
+    having thrown the thing away that it exists to preserve.
 
     Not fixed by rewriting the command for a kind without `resume_latest`
     (Codex): there the warning before anything is exited is the answer. For
     Claude Code, `resuming` does rewrite it, at launch - a plain `claude`
     restored empty every time, and relaunches through its loop did too.
     """
-    if not command:
-        return True
-    lowered = f" {command.lower()} "
-    return any(f" {t} " in lowered or lowered.rstrip().endswith(f" {t}")
-               for t in for_kind(kind).resume_tokens)
-
-
-def resume_exactly(kind, argv: list, session_id: str | None) -> list:
-    """`argv` rewritten to resume conversation `session_id` and no other.
-
-    Only for `/relaunch`, and the exception to `resumes`' rule against
-    rewriting the user's command: there the intent is a guess, here it is not -
-    "restart this session" means this conversation. Whatever resume flag was
-    there goes, with its value, and `--resume <id>` takes its place: bare
-    `--resume` opens a picker and plain `claude` starts empty, and neither is a
-    restart.
-
-    The opening prompt goes too - after a `--`, or as a bare word no option
-    claims - because resuming would send it into the conversation again.
-
-    With no `argv` - it could not be read - the kind's default launch is
-    rewritten instead, so a known id is not lost to it.
-
-    Codex names its conversation with a subcommand: `codex resume <id>`,
-    the id straight after it, where no option can take it for a value. Its
-    `resume` is a bare word to `_roles`, and goes with the prompt.
-
-    Unchanged for a kind whose sessions cannot be named, or with no id.
-    """
     agent = for_kind(kind)
-    if not session_id or not (agent.resume_by_id or agent.resume_subcommand):
-        return list(argv)
-    argv = list(argv) or agent.launch.split()
-    return _resumed(agent, argv[0], argv[1:], _roles(agent, argv[1:]), session_id)
+    argv = [value for _text, value in _ps_tokens(command or agent.launch)]
+    return (bool(_resume_options(agent, _roles(agent, argv[1:])))
+            or subcommand(kind, argv) in agent.resume_tokens)
 
 
-def _resumed(agent: Agent, program: str, args: list, roles: list, session_id: str) -> list:
-    """`program` and `args` resuming `session_id`: a resume option goes with
-    the conversation it named, and a bare word - the opening prompt, or
-    Codex's subcommand and its id - goes too."""
-    kept = [arg for arg, (role, option) in zip(args, roles)
-            if role != "word" and option not in agent.resume_tokens]
-    if agent.resume_subcommand:
-        return [program, agent.resume_subcommand, session_id] + kept
-    return [program] + kept + [agent.resume_by_id[0], session_id]
+def _resume_options(agent: Agent, roles: list) -> set:
+    """The options among `roles` (`_roles`) that bring a conversation back.
+    `--fork-session` only qualifies one; alone it resumes nothing."""
+    return {option for role, option in roles if role == "option"
+            and option in agent.resume_tokens} - {"--fork-session"}
 
 
 _SESSION_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
 
 
 def resuming_exactly(kind, command: str, session_id: str) -> str:
-    """`command` - a PowerShell command line - made to resume `session_id`,
-    as `resume_exactly` rewrites an argv, keeping every kept argument as
-    written: the program too, which may be a full path (the smoke kit's fake
-    agents). Unchanged without an id, or with one that is not a plain id -
-    it is spliced into PowerShell unquoted."""
+    """`command` - a PowerShell command line - made to resume conversation
+    `session_id` and no other, keeping every kept argument as written: the
+    program too, which may be a full path (the smoke kit's fake agents).
+
+    Whatever resume flag was there goes, with its value, and `--resume <id>`
+    takes its place: bare `--resume` opens a picker and plain `claude` starts
+    empty, and neither is a restart. The opening prompt goes too - after a
+    `--`, or as a bare word no option claims - because resuming would send it
+    into the conversation again.
+
+    Codex names its conversation with a subcommand: `codex resume <id>`,
+    the id straight after it, where no option can take it for a value. Its
+    `resume` is a bare word to `_roles`, and goes with the prompt.
+
+    Unchanged without an id, or with one that is not a plain id - it is
+    spliced into PowerShell unquoted.
+    """
     if not session_id or not _SESSION_ID.fullmatch(session_id):
         return command
     agent = for_kind(kind)
-    if not (agent.resume_by_id or agent.resume_subcommand):
-        return command
-    tokens = _ps_tokens(command or agent.launch)
-    roles = _roles(agent, [value for *_x, value in tokens[1:]])
-    return " ".join(_resumed(agent, tokens[0][2], [text for _s, _e, text, _q, _v in tokens[1:]],
-                             roles, session_id))
+    (program, _value), *args = _ps_tokens(command or agent.launch)
+    kept = [text for (text, _value), (role, option)
+            in zip(args, _roles(agent, [value for _text, value in args]))
+            if role != "word" and option not in agent.resume_tokens]
+    if agent.resume_subcommand:
+        return " ".join([program, agent.resume_subcommand, session_id] + kept)
+    return " ".join([program] + kept + [agent.resume_by_id[0], session_id])
 
 
 def resuming(kind, command: str) -> str:
@@ -398,7 +381,7 @@ def resuming(kind, command: str) -> str:
     is a restore, and a restore that brings nothing back is not one. A command
     naming its conversation keeps that name.
 
-    The opening prompt goes, for the reason `resume_exactly` drops it: into a
+    The opening prompt goes, for the reason `resuming_exactly` drops it: into a
     resumed conversation it is sent again, and its work done twice. Options
     are read the same way - a bare word no option claims is the prompt.
     """
@@ -410,21 +393,16 @@ def resuming(kind, command: str) -> str:
     # option looked like prompt text and was dropped. The raw form is what is
     # rejoined, so the result is still the same valid PowerShell.
     tokens = _ps_tokens(command)
-    roles = _roles(agent, [value for *_x, value in tokens[1:]])
-    kept, resumes_any = [tokens[0][2]], False
-    for i, ((_s, _e, text, _q, value), (role, option)) in enumerate(zip(tokens[1:], roles)):
+    roles = _roles(agent, [value for _text, value in tokens[1:]])
+    kept = [tokens[0][0]]
+    for i, ((text, value), (role, option)) in enumerate(zip(tokens[1:], roles)):
         if role == "word":
             continue  # the opening prompt: resuming would send it again
         if (role == "option" and option in agent.resume_by_id and "=" not in value
                 and roles[i + 1:i + 2] != [("value", option)]):
-            kept.append(agent.resume_latest)  # bare: the picker
-            resumes_any = True
-            continue
+            text = agent.resume_latest  # bare: the picker
         kept.append(text)
-        # `--fork-session` only qualifies a resume; alone it resumes nothing.
-        resumes_any = resumes_any or (role == "option" and option in agent.resume_tokens
-                                      and option != "--fork-session")
-    if not resumes_any:
+    if not _resume_options(agent, roles):
         kept.append(agent.resume_latest)
     return " ".join(kept)
 
@@ -447,15 +425,13 @@ def fresh(kind, invocation: str) -> str:
     if not agent.resume_latest:
         return ""
     tokens = _ps_tokens(invocation)
-    roles = _roles(agent, [value for *_x, value in tokens[1:]])
-    resumes = {option for role, option in roles
-               if role == "option" and option in agent.resume_tokens}
-    # `--fork-session` only qualifies a resume; alone it resumes nothing.
-    if resumes & set(agent.resume_by_id) or not resumes - {"--fork-session"}:
+    roles = _roles(agent, [value for _text, value in tokens[1:]])
+    found = _resume_options(agent, roles)
+    if not found or found & set(agent.resume_by_id):
         return ""
     # What is left takes no id: the latest conversation, its short form, and
     # the qualifier.
-    return " ".join([tokens[0][2]] + [text for (_s, _e, text, _q, _v), (role, option)
+    return " ".join([tokens[0][0]] + [text for (text, _value), (role, option)
                                       in zip(tokens[1:], roles)
                                       if not (role == "option"
                                               and option in agent.resume_tokens)])
@@ -476,14 +452,14 @@ def own_server(kind, command: str) -> str:
     option. Left out where the command is already on its own server, names a
     remote one (looked for in every argument before `--`, so that a flag
     misread as taking a value cannot hide it), or runs a subcommand that is
-    no session (`codex agents` refuses the flag).
+    no session (`codex agents`).
     """
     agent = for_kind(kind)
     flag = agent.own_server_flag
     if not flag or not command:
         return command
     tokens = _ps_tokens(command)
-    values = [value for *_x, value in tokens[1:]]
+    values = [value for _text, value in tokens[1:]]
     before_end = values[:values.index("--")] if "--" in values else values
     named = {value.split("=", 1)[0] for value in before_end}
     if flag in named or named & set(agent.shared_server_options):
@@ -494,7 +470,7 @@ def own_server(kind, command: str) -> str:
     if word in agent.subcommands and word not in agent.session_subcommands:
         return command
     at = first + 2 if word in agent.session_subcommands else 1
-    texts = [text for _s, _e, text, _q, _v in tokens]
+    texts = [text for text, _value in tokens]
     return " ".join(texts[:at] + [flag] + texts[at:])
 
 
@@ -561,8 +537,8 @@ def conversations_dir(kind, cwd: str) -> str:
 
 def nothing_to_resume(kind, cwd: str) -> str:
     """The test, in the tab, that a resume of the latest conversation failed
-    for want of one (`fresh`) - or "" for a kind with no `fresh_fallback`, or
-    a directory whose folder of conversations is not known.
+    for want of one (`fresh`) - or "" where its folder of conversations is not
+    known.
 
     Measured on Claude Code 2.1.296: it exits 1, and the directory's folder
     (`conversations_dir`) holds no conversation. Both, because neither alone
@@ -573,17 +549,17 @@ def nothing_to_resume(kind, cwd: str) -> str:
     every pass, since a restart can come before the first conversation exists
     or after.
 
-    Not bounded by the startup grace. In a directory not yet trusted, Claude
-    asks first and looks for a conversation only once answered - measured,
-    exit 1 at 35s - which is how a brand-new repo first opens. A session that
-    was worked in has a conversation to show for it.
+    Not bounded by how long the session ran. In a directory not yet trusted,
+    Claude asks first and looks for a conversation only once answered -
+    measured, exit 1 at 35s - which is how a brand-new repo first opens. A
+    session that was worked in has a conversation to show for it.
     """
-    folder = conversations_dir(kind, cwd) if for_kind(kind).fresh_fallback else ""
+    folder = conversations_dir(kind, cwd)
     if not folder:
         return ""
     return (f"$LASTEXITCODE -eq 1 -and "
             # The first file answers it: stop listing there, however many.
-            f"-not (Get-ChildItem -LiteralPath '{pwsh.escape(folder)}' -Filter *.jsonl "
+            f"-not (Get-ChildItem -LiteralPath {pwsh.literal(folder)} -Filter *.jsonl "
             f"-ErrorAction SilentlyContinue | Select-Object -First 1)")
 
 
@@ -646,21 +622,21 @@ def format_command(argv: list) -> str:
 
 
 def _ps_tokens(command: str) -> list:
-    """(start, end, text, quoted, value) for each argument of a PowerShell
-    command line, in the form `format_command` writes: separated by
-    whitespace outside quotes; inside single quotes - any of the five
-    characters PowerShell reads as one - a doubled quote is a literal one.
-    `text` is the raw token, `value` what PowerShell passes."""
+    """(text, value) for each argument of a PowerShell command line, in the
+    form `format_command` writes: separated by whitespace outside quotes;
+    inside single quotes - any of the five characters PowerShell reads as one -
+    a doubled quote is a literal one. `text` is the raw token, `value` what
+    PowerShell passes."""
     tokens, i, n = [], 0, len(command)
     while i < n:
         if command[i].isspace():
             i += 1
             continue
-        start, quoted, value = i, False, []
+        start, value = i, []
         while i < n and not command[i].isspace():
             ch = command[i]
             if ch in _SINGLE or ch == '"':
-                quoted, closers = True, _SINGLE if ch in _SINGLE else '"'
+                closers = _SINGLE if ch in _SINGLE else '"'
                 i += 1
                 while i < n:
                     if command[i] in closers:
@@ -674,7 +650,7 @@ def _ps_tokens(command: str) -> list:
             else:
                 value.append(ch)
             i += 1
-        tokens.append((start, i, command[start:i], quoted, "".join(value)))
+        tokens.append((command[start:i], "".join(value)))
     return tokens
 
 

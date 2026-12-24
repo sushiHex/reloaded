@@ -15,25 +15,20 @@ SINGLE_QUOTES = "'‘’‚‛"
 # powershell is a console-subsystem program, so Windows gives it a console
 # unless told not to - and on Win11 that console is a visible Windows Terminal
 # window. `up --unattended` and the reconcile run under pythonw precisely so
-# nothing flashes on screen. getattr: the constant is Windows-only.
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
-
-def escape(s: str) -> str:
-    """`s` made safe inside a PowerShell single-quoted string.
-
-    A single-quoted string is literal all the way through - no variable
-    expansion, no subexpressions, no escapes - so the quote characters are the
-    only thing to handle, each doubled.
-    """
-    for quote in SINGLE_QUOTES:
-        s = s.replace(quote, quote * 2)
-    return s
+# nothing flashes on screen.
+NO_WINDOW = subprocess.CREATE_NO_WINDOW
 
 
 def literal(s: str) -> str:
-    """`s` as a complete PowerShell single-quoted string."""
-    return "'" + escape(s) + "'"
+    """`s` as a complete PowerShell single-quoted string.
+
+    One is literal all the way through - no variable expansion, no
+    subexpressions, no escapes - so the quote characters are the only thing to
+    handle, each doubled.
+    """
+    for quote in SINGLE_QUOTES:
+        s = s.replace(quote, quote * 2)
+    return f"'{s}'"
 
 
 @functools.lru_cache(maxsize=1)

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections import Counter
+
 import pytest
 
 import reloaded.deploy as deploy_mod
@@ -8,16 +10,16 @@ from reloaded.deploy import (
     LOOP_VERSION,
     LaunchResult,
     PlanEntry,
-    _pick_window,
     execute,
     launch_window,
     launcher_command,
+    open_tab,
     plan_deploy,
-    wt_argv_single_tab,
     wt_argvs,
 )
 from conftest import MONITORS, make_layout as _layout, make_window as _window
 
+from reloaded.agents import tab_label
 from reloaded.layout import LAYOUT_VERSION, Layout, Monitor, Tab, Window
 from reloaded.paths import norm, shell_marker, shell_marker_parts
 from reloaded.pwsh import literal
@@ -87,7 +89,7 @@ def test_launcher_ended_prompt_survives_wt_argument_escaping():
     """wt treats ';' inside an argument as a subcommand separator, so an
     unescaped statement would be torn into extra tabs rather than run."""
     cmd = launcher_command(r"C:\repos\editor-app", 0, 1024)
-    escaped = wt_argv_single_tab(r"C:\repos\editor-app", 1024)[-1]
+    escaped = open_tab(Tab(cwd=r"C:\repos\editor-app"), 1024, launch=False)[-1]
     assert "$rlAns=Read-Host" in escaped
     unescaped = [
         i for i, ch in enumerate(escaped) if ch == ";" and (i == 0 or escaped[i - 1] != "\\")
@@ -165,9 +167,9 @@ def test_each_planned_window_gets_its_own_name():
         _window([0, 0, 800, 600], [Tab(cwd=r"C:\repos\a", title="a")]),
         _window([900, 0, 800, 600], [Tab(cwd=r"C:\repos\b", title="b")]),
     ])
-    names = [entry.argv[2] for entry in plan_deploy(lo, {}, MONITORS, {})]
+    names = [entry.argv[2] for entry in plan_deploy(lo, Counter(), MONITORS, {})]
     assert len(set(names)) == 2
-    assert names != [entry.argv[2] for entry in plan_deploy(lo, {}, MONITORS, {})]
+    assert names != [entry.argv[2] for entry in plan_deploy(lo, Counter(), MONITORS, {})]
 
 
 def test_wt_argv_places_the_window_and_orders_tabs():
@@ -213,21 +215,12 @@ def test_wt_argv_uses_the_equals_form_for_pos_so_a_negative_x_is_not_misparsed()
     assert "--pos" not in argv, "must not appear as a separate token"
 
 
-def test_plan_skips_tabs_whose_session_is_already_running():
-    tabs = [Tab(cwd=r"C:\repos\demo-app", title="demo-app"), Tab(cwd=r"C:\repos\lb", title="lb")]
-    lo = _layout([_window([0, 0, 800, 600], tabs)])
-    live = {norm(r"C:\repos\demo-app"): 42}
-    plan = plan_deploy(lo, live, MONITORS, {})
-    assert len(plan) == 1
-    assert [t.title for t in plan[0].tabs] == ["lb"]
-    assert [t.title for t in plan[0].skipped] == ["demo-app"]
-
-
 def test_plan_omits_a_window_entirely_when_every_tab_is_live():
     tabs = [Tab(cwd=r"C:\repos\demo-app", title="demo-app")]
     lo = _layout([_window([0, 0, 800, 600], tabs)])
-    plan = plan_deploy(lo, {norm(r"C:\repos\demo-app"): 1}, MONITORS, {})
-    assert plan == []
+    running = Counter({(norm(r"C:\repos\demo-app"), "claude"): 1})
+    assert plan_deploy(lo, running, MONITORS, {}) == []
+    assert sum(running.values()) == 1, "the caller's count was spent"
 
 
 def test_plan_staggers_delays_globally_across_windows():
@@ -236,27 +229,9 @@ def test_plan_staggers_delays_globally_across_windows():
             Tab(cwd=r"C:\repos\a", title="a"), Tab(cwd=r"C:\repos\b", title="b")]),
         _window([900, 0, 800, 600], [Tab(cwd=r"C:\repos\c", title="c")]),
     ])
-    plan = plan_deploy(lo, {}, MONITORS, {})
+    plan = plan_deploy(lo, Counter(), MONITORS, {})
     assert plan[0].delays == [0, 4]
     assert plan[1].delays == [8], "the index must continue across windows, not reset"
-
-
-def test_plan_skips_a_tab_whose_directory_no_longer_exists(monkeypatch):
-    """readiness.wait_for_ready deliberately never blocks on a missing repo
-    (a pinned tab for a deleted repo would otherwise delay every boot by
-    120s), so plan_deploy is the actual place that must not try to launch it."""
-    monkeypatch.setattr(deploy_mod.os.path, "isdir", lambda p: p != r"C:\repos\gone")
-    tabs = [Tab(cwd=r"C:\repos\demo-app", title="demo-app"), Tab(cwd=r"C:\repos\gone", title="gone")]
-    lo = _layout([_window([0, 0, 800, 600], tabs)])
-    plan = plan_deploy(lo, {}, MONITORS, {})
-    assert [t.title for t in plan[0].tabs] == ["demo-app"]
-    assert [t.title for t in plan[0].missing] == ["gone"]
-
-
-def test_plan_omits_a_window_entirely_when_its_only_tab_is_missing(monkeypatch):
-    monkeypatch.setattr(deploy_mod.os.path, "isdir", lambda p: False)
-    lo = _layout([_window([0, 0, 800, 600], [Tab(cwd=r"C:\repos\gone", title="gone")])])
-    assert plan_deploy(lo, {}, MONITORS, {}) == []
 
 
 def test_plan_clamps_a_rect_whose_monitor_disappeared():
@@ -267,7 +242,7 @@ def test_plan_clamps_a_rect_whose_monitor_disappeared():
                         state="normal", dpi=96,
                         tabs=[Tab(cwd=r"C:\repos\a", title="a")])],
     )
-    plan = plan_deploy(lo, {}, MONITORS, {})  # only DISPLAY1 available now
+    plan = plan_deploy(lo, Counter(), MONITORS, {})  # only DISPLAY1 available now
     x, y, w, h = plan[0].rect
     assert x + w <= 2560, "must be pulled onto the surviving monitor"
 
@@ -301,7 +276,7 @@ def test_wt_argv_escapes_a_semicolon_in_a_repo_path():
 def test_single_tab_argv_targets_the_current_window_and_escapes():
     """`launch` builds its argv through the same primitive as `up`, so escaping
     cannot be forgotten at one call site and applied at the other."""
-    argv = wt_argv_single_tab(r"C:\repos\demo-app", 0)
+    argv = open_tab(Tab(cwd=r"C:\repos\demo-app"), launch=False)
     assert argv[:3] == ["wt", "-w", "0"], "must target the current window"
     assert argv[3] == "new-tab"
     command = argv[-1]
@@ -311,7 +286,7 @@ def test_single_tab_argv_targets_the_current_window_and_escapes():
 
 
 def test_single_tab_argv_shares_the_new_tab_shape_with_multi_tab():
-    single = wt_argv_single_tab(r"C:\repos\demo-app", 0)
+    single = open_tab(Tab(cwd=r"C:\repos\demo-app"), launch=False)
     multi = wt_argv([0, 0, 800, 600], [Tab(cwd=r"C:\repos\demo-app", title="demo-app")], [0], [0])
     # Everything from `new-tab` onward is produced by the same primitive.
     assert single[3:] == multi[4:]
@@ -322,37 +297,50 @@ def test_plan_entries_carry_a_position_derived_window_id():
         _window([0, 0, 800, 600], [Tab(cwd=r"C:\repos\a", title="a")]),
         _window([900, 0, 800, 600], [Tab(cwd=r"C:\repos\b", title="b")]),
     ])
-    plan = plan_deploy(lo, {}, MONITORS, {})
+    plan = plan_deploy(lo, Counter(), MONITORS, {})
     assert [e.id for e in plan] == ["w1", "w2"]
 
 
-def test_pick_window_returns_the_sole_candidate_without_checking_titles():
-    calls = []
-    assert _pick_window({42}, {"demo-app"}, lambda h: calls.append(h) or []) == 42
-    assert calls == [], "must not query titles when there is nothing to disambiguate"
+DEMO = tab_label("claude", r"C:\repos\demo-app")
 
 
-def test_pick_window_returns_none_when_there_are_no_candidates():
-    assert _pick_window(set(), {"demo-app"}, lambda h: []) is None
+@pytest.mark.parametrize("opened, expected", [
+    # The only new one, whatever it shows.
+    ({42: ["Windows PowerShell"]}, 42),
+    ({101: ["Windows PowerShell"], 202: ["x", DEMO]}, 202),
+    # It closed mid check, or UIA is briefly unavailable.
+    ({101: None, 202: [DEMO]}, 202),
+    # Told apart by nothing.
+    ({202: [], 101: ["x"]}, 101),
+    ({}, None),
+], ids=["alone", "by title", "unreadable", "lowest", "none"])
+def test_the_window_a_launch_opened_is_told_from_the_others(
+        fake_desktop, monkeypatch, opened, expected):
+    """Another opened by the user, or restored by Windows Terminal itself,
+    while it was looked for."""
+    fake_desktop.window(7, DEMO)  # open already
+    read = fake_desktop.uiautomation.ControlFromHandle
+
+    def readable(hwnd):
+        if opened[hwnd] is None:
+            raise OSError("uia")
+        return read(hwnd)
+
+    fake_desktop.uiautomation.ControlFromHandle = readable
+    monkeypatch.setattr(deploy_mod.subprocess, "Popen", lambda argv, **kw: [
+        fake_desktop.window(hwnd, *(titles or [])) for hwnd, titles in opened.items()])
+
+    assert launch_window(["wt"], Tab(cwd=r"C:\repos\demo-app")) == expected
 
 
-def test_pick_window_picks_the_candidate_whose_tabs_match_best():
-    titles = {101: ["Windows PowerShell"], 202: ["demo-app", "sample-bot"]}
-    assert _pick_window({101, 202}, {"demo-app"}, lambda h: titles[h]) == 202
+def test_a_window_that_closed_before_its_tabs_were_read_is_not_the_one(
+        fake_desktop, fake_clock, monkeypatch):
+    monkeypatch.setattr(deploy_mod.subprocess, "Popen", lambda argv, **kw: [
+        fake_desktop.window(hwnd, "x") for hwnd in (101, 202)])
+    # Both are seen at 0.25s, and read half a second later.
+    fake_clock.on_sleep(lambda clock: clock.now > 0.5 and fake_desktop.windows.pop(101, None))
 
-
-def test_pick_window_treats_a_title_lookup_failure_as_zero_score():
-    def get_titles(h):
-        if h == 101:
-            raise RuntimeError("window closed mid-check")
-        return titles[h]
-
-    titles = {202: ["demo-app"]}
-    assert _pick_window({101, 202}, {"demo-app"}, get_titles) == 202
-
-
-def test_pick_window_falls_back_to_lowest_hwnd_when_nothing_matches():
-    assert _pick_window({202, 101}, {"demo-app"}, lambda h: []) == 101
+    assert launch_window(["wt"], Tab(cwd=r"C:\repos\demo-app")) == 202
 
 
 def test_launch_window_returns_none_instead_of_raising_when_popen_fails(monkeypatch, tmp_path):
@@ -362,8 +350,7 @@ def test_launch_window_returns_none_instead_of_raising_when_popen_fails(monkeypa
         raise OSError("wt.exe not found")
 
     monkeypatch.setattr(deploy_mod.subprocess, "Popen", raising_popen)
-    tabs = [Tab(cwd=str(tmp_path), title="t")]
-    assert launch_window(["wt"], tabs, timeout=1) is None
+    assert launch_window(["wt"], Tab(cwd=str(tmp_path)), timeout=1) is None
 
 
 def test_new_tab_args_uses_whatever_shell_executable_resolves_to(monkeypatch):
@@ -376,14 +363,15 @@ def test_new_tab_args_uses_whatever_shell_executable_resolves_to(monkeypatch):
 def test_plan_passes_transcript_size_through_to_the_banner():
     big = 676 * 1024 * 1024
     lo = _layout([_window([0, 0, 800, 600], [Tab(cwd=r"C:\repos\demo-app", title="demo-app")])])
-    plan = plan_deploy(lo, {}, MONITORS, {norm(r"C:\repos\demo-app"): big})
+    plan = plan_deploy(lo, Counter(), MONITORS, {norm(r"C:\repos\demo-app"): big})
     assert "676 MB" in " ".join(plan[0].argv)
 
 
 def _entry(id_="w1", rect=None, state="normal"):
     return PlanEntry(
         id=id_, state=state, rect=rect or [0, 0, 100, 100],
-        tabs=[], skipped=[], missing=[], delays=[], argv=["wt"],
+        tabs=[Tab(cwd=r"C:\repos\a", title="a")], skipped=[], missing=[],
+        delays=[0], argv=["wt"],
     )
 
 
@@ -392,7 +380,7 @@ def test_the_rest_of_the_tabs_go_in_only_once_every_window_is_placed(monkeypatch
     a background tab is not resized until it is first shown."""
     events = []
     monkeypatch.setattr(deploy_mod, "launch_window",
-                        lambda argv, tabs: events.append(("window", argv[0])) or 100)
+                        lambda argv, tab: events.append(("window", argv[0])) or 100)
     monkeypatch.setattr(deploy_mod.win32, "set_geometry", lambda hwnd, rect, state:
                         events.append(("place",)) or deploy_mod.win32.Placed(True, ""))
     monkeypatch.setattr(deploy_mod.win32, "verify_and_fix_geometry", lambda hwnd, rect, state:
@@ -412,24 +400,24 @@ def test_the_rest_of_the_tabs_go_in_only_once_every_window_is_placed(monkeypatch
 
 
 def test_the_new_window_is_identified_by_its_first_tab_only(monkeypatch):
-    """The window holds only that tab when it is looked for. Scoring on the
+    """The window holds only that tab when it is looked for. Looking for the
     others could pick another window that happens to show their names."""
     seen = []
     monkeypatch.setattr(deploy_mod, "launch_window",
-                        lambda argv, tabs: seen.append([t.title for t in tabs]))
+                        lambda argv, tab: seen.append(tab.title))
     entry = _entry("w1")
     entry.tabs = [Tab(cwd=r"C:\repos\a", title="a"), Tab(cwd=r"C:\repos\b", title="b")]
 
     execute([entry])
 
-    assert seen == [["a"]]
+    assert seen == ["a"]
 
 
 def test_a_window_that_could_not_be_found_still_gets_the_rest_of_its_tabs(monkeypatch):
     """Added by the window's name, not its handle: its sessions start, just
     not necessarily at the right size."""
     rest = []
-    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tabs: None)
+    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tab: None)
     monkeypatch.setattr(deploy_mod.subprocess, "Popen",
                         lambda argv, **kw: rest.append(argv))
     entry = _entry("w1")
@@ -444,7 +432,7 @@ def test_the_first_tab_keeps_its_own_spawn_time(monkeypatch):
     """Timed from the later call that added the others, a first tab that never
     started would read as newly spawned - and the one check after `execute`
     would say nothing about it."""
-    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tabs: 100)
+    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tab: 100)
     monkeypatch.setattr(deploy_mod.win32, "set_geometry", lambda hwnd, rect, state:
                         deploy_mod.win32.Placed(True, ""))
     monkeypatch.setattr(deploy_mod.win32, "verify_and_fix_geometry", lambda hwnd, rect, state:
@@ -466,7 +454,7 @@ def test_the_rest_failing_to_spawn_is_recorded(monkeypatch):
     def _refused(argv, **kw):
         raise OSError("wt.exe not found")
 
-    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tabs: None)
+    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tab: None)
     monkeypatch.setattr(deploy_mod.subprocess, "Popen", _refused)
     entry = _entry("w1")
     entry.rest_argv = ["wt", "-w", "reloaded-w1-x"]
@@ -481,7 +469,7 @@ def test_execute_batches_the_settle_wait_once_not_per_window(monkeypatch):
     """N windows must pay GEOMETRY_SETTLE_SECONDS once total, not once each -
     the whole point of moving the wait out of win32.set_geometry."""
     hwnds = iter([100, 200, 300])
-    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tabs: next(hwnds))
+    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tab: next(hwnds))
     monkeypatch.setattr(deploy_mod.win32, "set_geometry", lambda hwnd, rect, state: deploy_mod.win32.Placed(True, ""))
     monkeypatch.setattr(
         deploy_mod.win32, "verify_and_fix_geometry", lambda hwnd, rect, state: deploy_mod.win32.Placed(True, "")
@@ -496,7 +484,7 @@ def test_execute_batches_the_settle_wait_once_not_per_window(monkeypatch):
 
 
 def test_execute_verifies_each_placed_window_with_its_own_target_after_the_wait(monkeypatch, fake_clock):
-    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tabs: 100)
+    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tab: 100)
     monkeypatch.setattr(deploy_mod.win32, "set_geometry", lambda hwnd, rect, state: deploy_mod.win32.Placed(True, ""))
     verify_calls = []
     monkeypatch.setattr(
@@ -514,7 +502,7 @@ def test_execute_verifies_each_placed_window_with_its_own_target_after_the_wait(
 
 
 def test_execute_skips_settle_and_verify_when_launch_fails(monkeypatch):
-    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tabs: None)
+    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tab: None)
 
     def boom(*a, **k):
         raise AssertionError("must not sleep/verify/place when nothing launched")
@@ -528,7 +516,7 @@ def test_execute_skips_settle_and_verify_when_launch_fails(monkeypatch):
 
 
 def test_execute_skips_settle_and_verify_when_initial_placement_fails(monkeypatch):
-    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tabs: 100)
+    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tab: 100)
     monkeypatch.setattr(deploy_mod.win32, "set_geometry", lambda hwnd, rect, state: deploy_mod.win32.Placed(False, "refused"))
 
     def boom(*a, **k):
@@ -553,7 +541,7 @@ def test_execute_final_placed_reflects_the_verify_step_not_just_the_initial_appl
     """Even when the initial set_geometry succeeds, the reported placed
     status is whatever verify_and_fix_geometry ultimately determines - it
     may have had to correct drift, or found the window gone by then."""
-    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tabs: 100)
+    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tab: 100)
     monkeypatch.setattr(deploy_mod.win32, "set_geometry", lambda hwnd, rect, state: deploy_mod.win32.Placed(True, ""))
     monkeypatch.setattr(
         deploy_mod.win32, "verify_and_fix_geometry", lambda hwnd, rect, state: deploy_mod.win32.Placed(False, "drift")

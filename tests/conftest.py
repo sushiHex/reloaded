@@ -137,11 +137,10 @@ def _no_real_desktop_effects(monkeypatch, request, tmp_path_factory):
     Every refusal is recorded, and the test fails afterwards if it has one -
     see _refuse.
 
-    The machine's processes, and three answers - `win32.is_foreground`,
-    `discover.sessions` and `discover.running` - are pinned rather than
-    blocked, because they would make the suite depend on what the developer
-    has open. So are the agents' homes and the Startup folder, at the top of
-    this file.
+    The machine's processes, `win32.is_foreground` and `discover.sessions`
+    are pinned rather than blocked, because they would make the suite depend
+    on what the developer has open. So are the agents' homes and the Startup
+    folder, at the top of this file.
 
     Not blocked: select_tab, close_tab. Those act on the UIA element they are
     handed, so a test passing a fake acts on the fake. Blocking them would put
@@ -175,11 +174,6 @@ def _no_real_desktop_effects(monkeypatch, request, tmp_path_factory):
     # machine from fake_processes, or the real one from real_processes.
     install_processes(monkeypatch)
     monkeypatch.setattr(discover_mod, "sessions", lambda: [])
-    # Empty, so every directory falls back to the `live_sessions` a test
-    # supplies - see discover.claim_running.
-    from collections import Counter
-
-    monkeypatch.setattr(discover_mod, "running", lambda: Counter())
 
     # Spawning is a desktop effect too, and this one got out. A test whose
     # wait loop fell through to the reopen fallback called Popen on `wt` for

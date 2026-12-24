@@ -22,9 +22,9 @@ def resolve_tab(
 ) -> tuple[str, bool] | None:
     """Resolve a tab title to a repo cwd.
 
-    Returns (cwd, low_confidence), or None when the tab is not a live Claude
-    session. Requiring a live session is what enforces "Claude tabs only" —
-    plain shells and dashboards resolve to nothing and are dropped. A title's
+    Returns (cwd, low_confidence), or None when the tab is not a live agent
+    session. Requiring one is what leaves everything else out: plain shells
+    and dashboards resolve to nothing and are dropped. A title's
     kind mark (agents.title_kind) is not part of the name it resolves by - but
     a recorded title is tried as it stands first, since a custom title could
     end in the same character, and one that is nothing but a mark names
@@ -57,11 +57,9 @@ def build_layout(
     windows_data: list[dict],
     monitors: list[Monitor],
     title_map: dict[str, str],
-    live: dict[str, int],
+    sessions: list,
     repos_root: str,
     now_iso: str,
-    kinds: dict[str, str] | None = None,
-    sessions: list | None = None,
     previous: Layout | None = None,
     parked: dict | None = None,
 ) -> Layout:
@@ -71,18 +69,16 @@ def build_layout(
     a directory running Claude in one tab and Codex in another saves both.
     Keyed on the directory instead, the second was dropped - measured after a
     logon, three such directories each came back with one tab. Titles now only
-    order a window's tabs. Without `sessions`, each live directory is one
-    session of the kind `kinds` names, placed by title alone, as before.
-    `previous` orders what the titles cannot (keep_saved_order).
+    order a window's tabs. `previous` orders what the titles cannot
+    (keep_saved_order).
 
     `parked` (shell pid -> parked.Record) names the sessions in `sessions`
     that are a parked tab's shell rather than an agent: placed the same way,
     saved as parked, with the command its record takes back.
     """
     parked = parked or {}
-    pool = sorted(sessions if sessions is not None else [
-        discover.Session(pid, cwd, (kinds or {}).get(cwd, agents.DEFAULT_KIND), 0.0, None)
-        for cwd, pid in live.items()], key=lambda s: s.started)
+    pool = sorted(sessions, key=lambda s: s.started)
+    live = {norm(s.cwd) for s in pool}
     # Once each, across the whole layout: two titles can resolve to one
     # session, and a duplicate would launch it twice against one transcript.
     taken: set[int] = set()
@@ -238,53 +234,33 @@ def merge_pinned(fresh: Layout, previous: Layout | None) -> Layout:
     # By session - directory and kind - not by directory: a directory can hold
     # a Claude and a Codex tab, and a pinned Codex tab is not present because
     # its Claude neighbour is.
-    present = {session_key(t) for w in fresh.windows for t in w.tabs}
-
-    # A pin survives the session it was launched into. A capture taken while a
-    # pinned repo is running sees an ordinary running tab, and skipping it here
-    # dropped `pinned` on the floor: the pin lasted exactly until its first
-    # successful launch, and the repo vanished for good the next time the
-    # session was closed. Re-mark instead of skip.
-    fresh_by_identity = {session_key(t): t for w in fresh.windows for t in w.tabs}
-    for old_window in previous.windows:
-        for tab in old_window.tabs:
-            if tab.pinned:
-                running = fresh_by_identity.get(session_key(tab))
-                if running is not None:
-                    running.pinned = True
-
+    here = {session_key(t): t for t in fresh.tabs()}
     for position, old_window in enumerate(previous.windows):
         for tab in old_window.tabs:
-            if not tab.pinned or session_key(tab) in present:
+            if not tab.pinned:
                 continue
-            # Match by position: window identity is positional, and a stored id
-            # would be stale for any window that shifted when another was removed.
-            if position < len(fresh.windows):
-                target = fresh.windows[position]
+            running = here.get(session_key(tab))
+            if running is not None:
+                # A pin survives the session it was launched into. A capture
+                # taken while a pinned repo is running sees an ordinary
+                # running tab, and skipping it here dropped `pinned` on the
+                # floor: the pin lasted exactly until its first successful
+                # launch, and the repo vanished for good the next time the
+                # session was closed.
+                running.pinned = True
             elif fresh.windows:
-                # The window this tab was pinned to no longer exists, so it
-                # lands in the first remaining window instead — possibly on
-                # a different monitor, silently.
-                target = fresh.windows[0]
-            else:
-                continue
-            target.tabs.append(
-                Tab(
-                    cwd=tab.cwd,
-                    title=tab.title,
-                    low_confidence=tab.low_confidence,
-                    pinned=True,
-                    # Carried across, not rebuilt. A pinned tab is by
-                    # definition not running, so nothing can re-derive these -
-                    # dropping them would silently revert a pinned Codex tab to
-                    # Claude, and the reconcile that rebuilds this runs every
-                    # five minutes.
-                    agent=tab.agent,
-                    command=tab.command,
-                    session_id=tab.session_id,
-                )
-            )
-            present.add(session_key(tab))
+                # Match by position: window identity is positional, and a
+                # stored id would be stale for any window that shifted when
+                # another was removed. Where its window no longer exists it
+                # lands in the first remaining one instead - possibly on a
+                # different monitor, silently.
+                window = fresh.windows[position if position < len(fresh.windows) else 0]
+                # Everything it was saved with: it is not running, so nothing
+                # can re-derive any of it, and the reconcile that rebuilds
+                # this runs every five minutes.
+                tab = replace(tab, parked=False)
+                window.tabs.append(tab)
+                here[session_key(tab)] = tab
     return fresh
 
 
@@ -292,24 +268,19 @@ def capture_live(
     repos_root: str,
     previous: Layout | None = None,
     *,
-    live: dict[str, int] | None = None,
     title_map: dict[str, str] | None = None,
     sessions: list | None = None,
 ) -> Layout:
     """Snapshot the current arrangement. Raises if the UIA scan fails.
 
-    ``live``/``title_map``/``sessions`` let a caller that already computed
-    them (restart reuses the same snapshot for both the capture and the
-    teardown plan right after it) pass them straight through instead of
-    paying for the process walk and the transcript-corpus walk a second time.
-    ``live`` is a view of ``sessions`` (discover.Census.of), so a caller
-    passes both from one walk.
+    ``title_map``/``sessions`` let a caller that already computed them
+    (restart reuses the same snapshot for both the capture and the teardown
+    plan right after it) pass them straight through instead of paying for the
+    process walk and the transcript-corpus walk a second time.
     """
     monitors = win32.list_monitors()
     # Every session, each placed in its window - not one per directory.
     found = discover.sessions() if sessions is None else sessions
-    if live is None:
-        live = discover.Census.of(found).live()
     if title_map is None:
         title_map = discover.title_to_cwd(discover.transcript_index())
 
@@ -349,13 +320,10 @@ def capture_live(
             discover.Session(r.shell_pid, r.cwd, r.agent, r.shell_created,
                              shells.get(r.shell_pid))
             for r in open_records.values()]
-        live = dict(live)
-        for r in open_records.values():
-            live.setdefault(norm(r.cwd), r.shell_pid)
 
     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    fresh = build_layout(windows_data, monitors, title_map, live, repos_root,
-                         now_iso, sessions=found, previous=previous, parked=open_records)
+    fresh = build_layout(windows_data, monitors, title_map, found, repos_root,
+                         now_iso, previous=previous, parked=open_records)
     return merge_pinned(carry_parked(fresh, previous, {r.key for r in records}), previous)
 
 
@@ -373,7 +341,7 @@ def carry_parked(fresh: Layout, previous: Layout | None, parked_keys: set) -> La
     if previous is None or not parked_keys:
         return fresh
 
-    present = {session_key(t) for w in fresh.windows for t in w.tabs}
+    present = {session_key(t) for t in fresh.tabs()}
     for old_window in previous.windows:
         target = None
         for slot, tab in enumerate(old_window.tabs):
@@ -384,9 +352,7 @@ def carry_parked(fresh: Layout, previous: Layout | None, parked_keys: set) -> La
                 others = [t for t in old_window.tabs if session_key(t) not in parked_keys]
                 target = matching_window(others, fresh.windows) if others else None
                 if target is None:
-                    target = Window(monitor=old_window.monitor, rect=list(old_window.rect),
-                                    state=old_window.state, dpi=old_window.dpi,
-                                    inset=list(old_window.inset), tabs=[])
+                    target = replace(old_window, tabs=[])
                     fresh.windows.append(target)
             target.tabs.insert(min(slot, len(target.tabs)), replace(tab, parked=True))
             present.add(key)

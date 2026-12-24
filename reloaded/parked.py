@@ -3,11 +3,11 @@
 Codex's remote control drives a conversation through Codex's shared
 background server, and a tab Reloaded launches runs its own and holds the
 conversation open - so to continue it from a phone, the tab's session has to
-quit. The tab stays (deploy.ended_prompt), and typing `park` there writes a
-record of it here. Capture then keeps the tab where it is although no session
-runs in it, and a restore reopens it waiting rather than starting the session
-and taking the conversation back. Enter in the tab removes the record and
-starts the session.
+quit. The tab stays (deploy.ended_prompt), and `P` there writes a record of
+it here. Capture then keeps the tab where it is although no session runs in
+it, and a restore reopens it waiting rather than starting the session and
+taking the conversation back. Enter in the tab removes the record and starts
+the session.
 
 The record is written by the tab's own shell, at the moment it is parked, and
 removed by it at the moment it is taken back - not inferred later from what

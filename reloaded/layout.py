@@ -4,27 +4,30 @@ from __future__ import annotations
 import json
 import pathlib
 from collections import Counter
-from dataclasses import asdict, dataclass, field
-from typing import Any
+from dataclasses import asdict, dataclass, field, fields
+from typing import Any, Iterator
 
 from .agents import DEFAULT_KIND
 from .paths import norm, write_atomic
 
 LAYOUT_VERSION = 1
 
+# These four are the saved layout, field for field: asdict() writes it, `_read`
+# loads it. A new field needs a default, for the layouts saved before it.
+
 
 @dataclass
 class Monitor:
     device: str
-    primary: bool
-    work: list[int]  # [left, top, right, bottom]
-    dpi: int
+    primary: bool = False
+    work: list[int] = field(default_factory=lambda: [0, 0, 0, 0])  # [left, top, right, bottom]
+    dpi: int = 96
 
 
 @dataclass
 class Tab:
     cwd: str
-    title: str
+    title: str = ""
     low_confidence: bool = False
     # A tab added by hand for a repo that is not currently open. The periodic
     # reconcile rebuilds the layout from live reality, so without this flag an
@@ -41,7 +44,7 @@ class Tab:
     command: str = ""
     # The conversation the tab was in at capture, for a kind whose sessions
     # say so (discover.held_threads) - "" where unknown or ambiguous. The
-    # launch resumes it by id (agents.resume_exactly): `--last`, the only
+    # launch resumes it by id (agents.resuming_exactly): `--last`, the only
     # other choice, gives two tabs in one directory the same conversation.
     session_id: str = ""
     # Parked when captured: its session was quit and handed off - to Codex's
@@ -64,10 +67,10 @@ class Tab:
 
 @dataclass
 class Window:
-    monitor: str
-    rect: list[int]  # [x, y, w, h]
-    state: str  # normal | maximized | minimized
-    dpi: int
+    monitor: str = ""
+    rect: list[int] = field(default_factory=lambda: [0, 0, 1168, 624])  # [x, y, w, h]
+    state: str = "normal"  # normal | maximized | minimized
+    dpi: int = 96
     tabs: list[Tab] = field(default_factory=list)
     # How far the visible window sits inside `rect`, as [left, top, right,
     # bottom] - see win32.frame_inset. `rect` covers the invisible resize
@@ -80,65 +83,43 @@ class Window:
 
 @dataclass
 class Layout:
-    version: int
-    saved_ts: str
-    monitors: list[Monitor]
-    windows: list[Window]
+    version: int = LAYOUT_VERSION
+    saved_ts: str = ""
+    monitors: list[Monitor] = field(default_factory=list)
+    windows: list[Window] = field(default_factory=list)
+
+    def tabs(self) -> Iterator[Tab]:
+        """Every tab of every window, in order."""
+        for window in self.windows:
+            yield from window.tabs
 
     def to_dict(self) -> dict[str, Any]:
-        # asdict() recurses through the nested dataclasses and copies the lists,
-        # so it stays correct when a field is added — a hand-written mapping
-        # would silently drop it.
         return asdict(self)
 
     @staticmethod
     def from_dict(d: dict[str, Any]) -> "Layout":
-        # Deliberately not the mirror of asdict(): every field carries a default
-        # so a layout written by an older version still loads.
-        #
-        # IF YOU ADD A FIELD to Tab/Window/Monitor, add it here too — asdict()
-        # will write it automatically, but a field missing from this function
-        # silently reverts to its default on every load. Guarded by
-        # test_every_field_survives_a_roundtrip.
-        return Layout(
-            version=int(d.get("version", LAYOUT_VERSION)),
-            saved_ts=str(d.get("saved_ts", "")),
-            monitors=[
-                Monitor(
-                    device=m["device"],
-                    primary=bool(m.get("primary", False)),
-                    work=list(m.get("work", [0, 0, 0, 0])),
-                    dpi=int(m.get("dpi", 96)),
-                )
-                for m in d.get("monitors", [])
-            ],
-            windows=[
-                Window(
-                    monitor=w.get("monitor", ""),
-                    rect=list(w.get("rect", [0, 0, 1168, 624])),
-                    state=w.get("state", "normal"),
-                    dpi=int(w.get("dpi", 96)),
-                    inset=list(w.get("inset", [0, 0, 0, 0])),
-                    tabs=[
-                        Tab(
-                            cwd=t["cwd"],
-                            title=t.get("title", ""),
-                            low_confidence=bool(t.get("low_confidence", False)),
-                            pinned=bool(t.get("pinned", False)),
-                            # Both absent from any layout written before a
-                            # second agent kind existed; Tab.__post_init__
-                            # turns an absent-or-null value into the default.
-                            agent=t.get("agent", DEFAULT_KIND),
-                            command=t.get("command", ""),
-                            session_id=t.get("session_id", ""),
-                            parked=bool(t.get("parked", False)),
-                        )
-                        for t in w.get("tabs", [])
-                    ],
-                )
-                for w in d.get("windows", [])
-            ],
-        )
+        return _read(Layout, d)
+
+
+# How a field is read from JSON, by the type it declares. Any other is taken
+# as the file holds it.
+_READERS = {
+    "int": int,
+    "bool": bool,
+    "list[int]": list,
+    "list[Monitor]": lambda found: [_read(Monitor, m) for m in found],
+    "list[Window]": lambda found: [_read(Window, w) for w in found],
+    "list[Tab]": lambda found: [_read(Tab, t) for t in found],
+}
+
+
+def _read(cls, d: dict[str, Any]):
+    """A `cls`, one of the dataclasses above, from what asdict() wrote of it.
+    A field the file does not hold has its default, and one this version does
+    not know is dropped, so an older or a newer version's layout loads."""
+    types = {f.name: f.type for f in fields(cls)}
+    return cls(**{name: _READERS.get(types[name], lambda found: found)(value)
+                  for name, value in d.items() if name in types})
 
 
 def window_id(index: int) -> str:
@@ -190,14 +171,8 @@ def tab_changes(before: Layout | None, after: Layout):
     because its process could not be read included. Geometry and window
     grouping change constantly and are none of these; order is `reordered`'s.
     """
-    # str() throughout: from_dict keeps whatever the file held, and this runs
-    # after the save has replaced it, where raising would abort the writer.
-    def tabs(lo) -> Counter:
-        return Counter((norm(str(t.cwd)), str(t.agent or DEFAULT_KIND),
-                        str(t.command or ""))
-                       for w in (lo.windows if lo is not None else ()) for t in w.tabs)
-
-    was, now = tabs(before), tabs(after)
+    was, now = (Counter(map(_launch_key, lo.tabs() if lo is not None else ()))
+                for lo in (before, after))
     lost, gained = sorted((was - now).elements()), sorted((now - was).elements())
     # A tab whose command differs is one of each under the same key: pair them.
     changed = []
@@ -211,9 +186,15 @@ def tab_changes(before: Layout | None, after: Layout):
 
 
 def session_key(t: Tab) -> tuple[str, str]:
-    """A tab's session as (normalized cwd, kind). str() for the same reason as
-    in tab_changes: a loaded layout holds whatever the file held."""
+    """A tab's session as (normalized cwd, kind). str(): a loaded layout holds
+    whatever the file held, and `tab_changes` runs after the save has replaced
+    it, where raising would abort the writer."""
     return norm(str(t.cwd)), str(t.agent or DEFAULT_KIND)
+
+
+def _launch_key(t: Tab) -> tuple[str, str, str]:
+    """A tab's session_key, and the command it launches."""
+    return session_key(t) + (str(t.command or ""),)
 
 
 def matching_window(tabs: list[Tab], windows: list[Window]) -> Window | None:
@@ -242,9 +223,6 @@ def reordered(before: Layout | None, after: Layout) -> list[list[tuple[str, str]
     themselves. Tabs are told apart by command too, so two conversations of
     one kind in one directory trading places is one.
     """
-    def keys(ts):
-        return [session_key(t) + (str(t.command or ""),) for t in ts]
-
     def in_order(a, b) -> int:
         row = [0] * (len(b) + 1)
         for x in a:
@@ -259,7 +237,7 @@ def reordered(before: Layout | None, after: Layout) -> list[list[tuple[str, str]
         old = matching_window(w.tabs, before.windows) if before is not None else None
         if old is None:
             continue
-        now, was = keys(w.tabs), keys(old.tabs)
+        now, was = [[_launch_key(t) for t in window.tabs] for window in (w, old)]
         if in_order(now, was) < sum((Counter(now) & Counter(was)).values()):
             moved.append([k[:2] for k in now])
     return moved
