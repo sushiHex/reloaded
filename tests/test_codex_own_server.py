@@ -51,7 +51,7 @@ def test_a_codex_launch_gets_a_server_of_its_own(command, expected):
      "codex --not-so-yolo --remote ws://h:1 resume --last"),
     ("codex --remote=ws://h:1", "codex --remote=ws://h:1"),
     ("codex fork --last", "codex fork --no-daemon --last"),
-    # Not a session: `codex agents` refuses the flag (`codex agents --help`).
+    # Not a session: `codex agents` browses the ones there are.
     ("codex agents", "codex agents"),
     ("codex exec 'do it'", "codex exec 'do it'"),
 ])
