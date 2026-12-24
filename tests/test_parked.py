@@ -1,5 +1,6 @@
-"""Parked tabs (parked.py): kept by capture, reopened waiting by deploy,
-skipped while open, and never standing in for a live session.
+"""Parked tabs (parked.py): kept by capture, reopened waiting by deploy, and
+never standing in for a live session. Which tab is parked, for `up` and
+`status` alike, is test_tab_states.py's.
 
 The tab's own shell writes and removes the records; that half runs in real
 PowerShell in test_restart_loop.py. These cover what reads them.
@@ -8,14 +9,13 @@ from __future__ import annotations
 
 import json
 import types
-
-import pytest
+from collections import Counter
 
 import reloaded.__main__ as main_mod
 from reloaded import capture as capture_mod, deploy as deploy_mod, discover as discover_mod
 from reloaded import parked as parked_mod
 from reloaded.layout import Tab, save
-from reloaded.paths import layout_path, norm, parked_dir, parked_record
+from reloaded.paths import norm, parked_dir, parked_record
 from reloaded.win32 import Proc
 
 from conftest import cli_args, make_layout, make_window, MONITORS
@@ -75,7 +75,7 @@ def _plan(tabs, table, monkeypatch):
     monkeypatch.setattr(deploy_mod.win32, "process_table", lambda: table)
     monkeypatch.setattr(deploy_mod.os.path, "isdir", lambda p: True)
     lo = make_layout([make_window([0, 0, 800, 600], tabs)])
-    return deploy_mod.plan_deploy(lo, {}, MONITORS, {}, running=discover_mod.Census({}).running())
+    return deploy_mod.plan_deploy(lo, Counter(), MONITORS, {})
 
 
 def test_a_closed_parked_tab_reopens_waiting_with_its_record_s_command(monkeypatch):
@@ -92,12 +92,6 @@ def test_a_closed_parked_tab_reopens_waiting_with_its_record_s_command(monkeypat
     assert "$rlParked=$true" in tab_command and RESUME in tab_command
 
 
-def test_an_open_parked_tab_is_skipped_like_a_running_one(monkeypatch):
-    pid, created = _park()
-    plan = _plan([Tab(cwd=APP, title="app", agent="codex")], _table(pid, created), monkeypatch)
-    assert plan == []
-
-
 def test_a_tab_saved_parked_but_since_unparked_starts_its_session(monkeypatch):
     """`unpark`, or Enter in the tab, removed the record before any capture
     rewrote the layout: the record decides, so the tab starts - rather than
@@ -107,15 +101,6 @@ def test_a_tab_saved_parked_but_since_unparked_starts_its_session(monkeypatch):
     assert not tab.parked
     # The run loop first: the session starts, not the prompt.
     assert entry.argv[-1].index(":rlRun") < entry.argv[-1].index("Read-Host")
-
-
-def test_one_record_parks_one_of_two_same_kind_tabs(monkeypatch):
-    """The one saved parked; its sibling is an ordinary session."""
-    _park()
-    [entry] = _plan([Tab(cwd=APP, title="app", agent="codex", command="codex resume a"),
-                     Tab(cwd=APP, title="app", agent="codex", parked=True)], {}, monkeypatch)
-    assert [t.parked for t in entry.tabs] == [False, True]
-    assert entry.tabs[0].command == "codex resume a"
 
 
 def test_a_parked_claude_tab_s_transcript_is_not_repaired():
@@ -139,7 +124,7 @@ def test_a_parked_tab_is_not_reported_as_failing_to_start():
     tab = Tab(cwd=APP, title="app", agent="codex", parked=True)
     entry = types.SimpleNamespace(tabs=[tab], delays=[0], rest_argv=[])
     result = types.SimpleNamespace(spawned_at=0.0, rest_spawned_at=None, rest_error="")
-    assert main_mod._never_started([entry], [result], {}, elapsed=600.0) == []
+    assert main_mod._never_started([entry], [result], Counter(), elapsed=600.0) == []
     assert main_mod._still_starting([entry], [result], elapsed=0.0) == []
 
 
@@ -155,11 +140,10 @@ def test_capture_keeps_an_open_parked_tab_in_its_place(monkeypatch):
     sessions = [discover_mod.Session(1, SITE, "codex", 1.0, 77),
                 discover_mod.Session(2, r"C:\repos\meta", "codex", 2.0, 77),
                 discover_mod.Session(pid, APP, "codex", created, 77)]
-    live = {norm(SITE): 1, norm(r"C:\repos\meta"): 2, norm(APP): pid}
     lo = capture_mod.build_layout(
         [{"hwnd": 77, "rect": [0, 0, 800, 600], "state": "normal", "monitor": "m", "dpi": 96,
           "titles": ["site⁠", "app⁠", "meta⁠"]}],
-        MONITORS, {}, live, r"C:\repos", "t", sessions=sessions, parked={pid: record})
+        MONITORS, {}, sessions, r"C:\repos", "t", parked={pid: record})
     tabs = lo.windows[0].tabs
     assert [t.title for t in tabs] == ["site", "app", "meta"]
     assert [t.parked for t in tabs] == [False, True, False]
@@ -211,7 +195,7 @@ def test_a_parked_tab_in_a_window_capture_could_not_read_is_kept(monkeypatch):
     monkeypatch.setattr(capture_mod.win32, "process_table", lambda: _table(pid, created))
     monkeypatch.setattr(capture_mod.win32, "tab_shells", lambda: {pid: 77})
     monkeypatch.setattr(capture_mod.discover, "sessions", lambda: [])
-    lo = capture_mod.capture_live(r"C:\repos", previous, live={}, title_map={})
+    lo = capture_mod.capture_live(r"C:\repos", previous, title_map={})
     assert [(t.title, t.parked) for w in lo.windows for t in w.tabs] == [("app", True)]
 
 
@@ -228,33 +212,3 @@ def test_a_parked_tab_does_not_stand_in_for_a_lost_live_sibling(tmp_path, monkey
         Tab(cwd=APP, title="app", agent="codex", parked=True)])])
     assert main_mod._capture_shrinkage(
         fresh, path, discover_mod.Census({norm(APP): [(9, "codex")]})) != ""
-
-
-# --- status -----------------------------------------------------------------
-
-@pytest.fixture
-def desktop(monkeypatch):
-    path = layout_path("default")
-    save(make_layout([make_window([0, 0, 800, 600], [
-        Tab(cwd=APP, title="app", agent="codex"), Tab(cwd=SITE, title="site", agent="codex")])]),
-        path)
-    monkeypatch.setattr(main_mod.discover_mod, "census",
-                        lambda: discover_mod.Census({norm(SITE): [(5, "codex")]}))
-    monkeypatch.setattr(main_mod.discover_mod, "session_command",
-                        lambda pid: "codex --no-daemon")
-    monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: True)
-    monkeypatch.setattr(main_mod.win32_mod, "list_monitors", lambda: MONITORS)
-    monkeypatch.setattr(main_mod.win32_mod, "process_table", lambda: {})
-    monkeypatch.setattr(main_mod.readiness_mod, "wait_for_ready", lambda lo, timeout: (True, "ok"))
-    monkeypatch.setattr(main_mod.readiness_mod, "check_wt_version", lambda: (True, "wt"))
-    return path
-
-
-def test_status_names_a_parked_tab(desktop, capsys):
-    _park()
-    args = cli_args(json=True)
-    main_mod.cmd_status(args)
-    doc = json.loads(capsys.readouterr().out)
-    assert [t["state"] for t in doc["tabs"]] == ["parked", "running"]
-    assert doc["parked"] == [{"path": APP, "agent": "codex", "open": False}]
-    assert doc["would_launch"] == 0
