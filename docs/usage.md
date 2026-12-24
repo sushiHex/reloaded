@@ -92,7 +92,7 @@ reads; it captures, launches and writes nothing.
 | `readiness`, `terminal` | `ok` and `detail`. `ok` is `false` exactly when the text prints a warning; an undeterminable Terminal version is `true`, with the detail saying so. |
 | `tabs` | Every saved tab in layout order: `window` (`w1`...), `title`, `path`, `agent`, and `state`: `running`, `launch`, `missing` (no live session, and its directory is not there, so `up` skips it), or `parked` (`up` reopens it waiting if its tab is closed, and skips it if open). |
 | `not_in_layout` | Live sessions no saved tab accounts for, one entry per session: `path`, `agent`. |
-| `would_launch` | How many tabs `up` would launch: those in state `launch`. |
+| `would_launch` | How many sessions `up` would start: the tabs in state `launch`. |
 
 Live paths are normalized (lowercase); saved paths are as the layout records
 them. Without a layout, only `schema`, `layout`, `live`, `shared`,
@@ -241,10 +241,9 @@ also exited and then not brought back.
 
 Prefer `reloaded restart <repo>` in that state: a named restart takes no
 capture and cannot rewrite the layout. `restart --force` accepts the capture
-anyway, as `capture --force` does. `restart --dry-run` reports the refusal
-instead of previewing a run that would stop, and exits non-zero to say so —
-the only dry run in the CLI that does, because it is the only one that can
-preview a refusal.
+anyway, as `capture --force` does. A `--dry-run`, of this or of a named
+restart, reports the refusal instead of previewing a run that would stop, and
+exits non-zero to say so.
 
 A named restart verifies a different process ID that stays for five seconds;
 seeing the original process still running does not count as a restart, and

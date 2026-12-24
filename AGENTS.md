@@ -34,6 +34,6 @@ Follow history's Conventional Commit style: `fix(tabs): confirm tab focus`, `fea
 
 ## State & Compatibility
 
-Runtime layouts, logs, and restart markers live under `~/.reloaded/`. Keep local state out of commits. Preserve atomic layout writes and backward-compatible defaults: `layout.py`'s dataclasses are the file format, so a new persisted field needs a default and nothing else.
+Runtime layouts, logs, and restart markers live under `~/.reloaded/`. Keep local state out of commits. Preserve atomic layout writes and backward-compatible defaults: `layout.py`'s dataclasses are the file format, so a new persisted field needs a default, and an entry in `layout._READERS` if JSON does not hold its type.
 
 A tab's loop keeps the PowerShell it was launched with. Send restart and stop requests only to the shell's own marker (`shell-<pid>.marker`), and raise `discover.LOOP_VERSION` whenever what is written there, or how the loop reads it, changes. Branch on `discover.Shell.loop`: a loop of another version is refused with advice to reopen the tab, and hand-started shells are brought back through `relaunch.bring_back_into_shell`.

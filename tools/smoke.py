@@ -33,7 +33,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from reloaded import agents, discover, layout, relaunch, tabs, win32  # noqa: E402
+from reloaded import agents, discover, layout, tabs, win32  # noqa: E402
 from reloaded.paths import layout_path, norm, tab_title, write_atomic  # noqa: E402
 
 HOME = pathlib.Path.home()
@@ -211,8 +211,15 @@ def end() -> None:
     """Stop every smoke agent with its process tree. Its tab stays, at the
     loop's prompt (deploy.ended_prompt), as any tab does when its session
     ends."""
+    import psutil
+
     for s in _sessions():
-        relaunch._end(s.pid, s.started)
+        root = psutil.Process(s.pid)
+        for p in root.children(recursive=True) + [root]:
+            try:
+                p.terminate()
+            except psutil.NoSuchProcess:
+                pass
         print(f"stopped {s.kind} {s.cwd} (pid {s.pid})")
 
 

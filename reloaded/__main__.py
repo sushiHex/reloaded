@@ -604,7 +604,8 @@ def _never_started(plan, results, started, elapsed: float) -> list[str]:
     `started` counts the sessions there are now and were not when it was
     planned, by layout.session_key: per session, so that a directory's Codex
     tab stuck at a prompt is not hidden by its Claude one, nor the second of
-    two alike by the first. It is spent.
+    two alike by the first. It is spent, and only on tabs whose turn has come:
+    a session there is now is not that of a tab still waiting for its own.
 
     `elapsed` is how long ago the launches were spawned, and it is the whole
     point. The stagger is a `Start-Sleep` inside each launched shell, not
@@ -631,9 +632,9 @@ def _never_started(plan, results, started, elapsed: float) -> list[str]:
         t.cwd
         for t, delay, spawned_at in _spawn_offsets(plan, results)
         if not t.parked  # opened waiting, on purpose
-        and not discover_mod.claim_running(started, layout_mod.session_key(t))
         and spawned_at is not None
         and spawned_at + delay + deploy_mod.SESSION_START_ALLOWANCE <= elapsed
+        and not discover_mod.claim_running(started, layout_mod.session_key(t))
     ]
 
 
