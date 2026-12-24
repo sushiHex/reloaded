@@ -39,6 +39,8 @@ import reloaded.agents as agents_mod
     ("codex", "codex resume 01a04603-b178-7272-ab41-c7c9474afa8a", True),
     ("claude", "claude --resume=01a04603-b178-7272-ab41-c7c9474afa8a", True),
     ("codex", "codex --no-daemon -m gpt resume --last", True),
+    # `--cloud` takes no value (0.180.0).
+    ("codex", "codex --cloud resume 01a04603-b178-7272-ab41-c7c9474afa8a", True),
     # The word, but not as the subcommand: a prompt, or an option's value.
     ("codex", "codex 'please resume the work'", False),
     ("codex", "codex resume-notes", False),

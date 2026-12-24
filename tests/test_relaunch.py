@@ -24,6 +24,7 @@ import reloaded.relaunch as relaunch_mod
 from reloaded.deploy import launcher_command
 
 CWD = r"C:\repos\app"
+ID = "0673eda5-2873-425b"
 
 
 # Built when asked, not at import: a launcher names the restart directory,
@@ -295,9 +296,8 @@ def popen(monkeypatch):
 
 
 def _spawn(tmp_path):
-    machine = FakeProcesses()
-    relaunch_mod._spawn_helper(machine.add(20, created=100.0),
-                               machine.add(10, "pwsh.exe", created=100.0),
+    relaunch_mod._spawn_helper(FakeProcesses().add(20, created=100.0),
+                               discover_mod.Shell(10, "pwsh.exe", 90.0, "pwsh"),
                                "claude", "claude", tmp_path / "m", CWD)
 
 
@@ -310,7 +310,8 @@ def test_the_helper_is_started_through_an_intermediate(popen, tmp_path):
 
     ((argv, _flags),) = popen
     assert argv[3] == relaunch_mod._INTERMEDIATE
-    assert "bring_back(*(20," in argv[-1], "the helper's command line is built here"
+    assert "bring_back(*(20, 100.0, 10, 90.0," in argv[-1], (
+        "the helper's command line is built here")
 
 
 def test_an_intermediate_that_fails_starts_nothing(popen, monkeypatch, tmp_path):
@@ -380,7 +381,7 @@ def test_the_helper_opens_no_window(popen, tmp_path):
 def test_its_children_are_ended_too(desk):
     """Ended by pid, a session does not get to shut its MCP servers down the
     way `/exit` would. Left alone they would outlive it."""
-    relaunch_mod._end(desk.session, 100.0)
+    relaunch_mod._end(desk.session.pid, 100.0)
 
     assert desk.session.ended
     assert desk.mcp.ended
@@ -391,7 +392,7 @@ def test_this_process_and_what_hangs_off_it_are_spared(desk):
     """From a pipx venv a spawned pid is a redirector, and the interpreter
     doing the work is its child. Spared by pid alone, that child was once
     ended with the session on every run, silently."""
-    relaunch_mod._end(desk.session, 100.0)
+    relaunch_mod._end(desk.session.pid, 100.0)
 
     assert not desk.me.ended
     assert not desk.bash.ended
@@ -399,23 +400,10 @@ def test_this_process_and_what_hangs_off_it_are_spared(desk):
     assert not desk.helper_child.ended
 
 
-def test_its_descendants_come_from_the_process_table(desk):
-    """psutil's children() is a second snapshot of the machine; the table
-    already read holds the same lines."""
-    def _asked(recursive=False):
-        raise AssertionError("asked psutil for the children")
-
-    desk.session.children = _asked
-
-    relaunch_mod._end(desk.session, 100.0)
-
-    assert desk.mcp.ended and desk.mcp_child.ended
-
-
 def test_a_descendant_whose_pid_was_handed_out_since_is_spared(desk):
     desk.mcp_child.create_time = lambda: 160.0  # the table still says 100
 
-    relaunch_mod._end(desk.session, 100.0)
+    relaunch_mod._end(desk.session.pid, 100.0)
 
     assert desk.mcp.ended
     assert not desk.mcp_child.ended
@@ -426,7 +414,7 @@ def test_a_session_whose_pid_names_another_process_takes_no_one_with_it(desk):
     neither it nor what hangs off it is ended."""
     desk.session.create_time = lambda: 160.0
 
-    relaunch_mod._end(desk.session, 100.0)
+    relaunch_mod._end(desk.session.pid, 100.0)
 
     assert not desk.session.ended
     assert not desk.mcp.ended and not desk.mcp_child.ended
@@ -435,7 +423,7 @@ def test_a_session_whose_pid_names_another_process_takes_no_one_with_it(desk):
 def test_a_table_entry_that_is_not_the_session_ends_nothing(desk, monkeypatch):
     """The session the caller waited on started at 50; the table and psutil
     agree on a process at its pid that started at 100 - a stranger."""
-    relaunch_mod._end(desk.session, 50.0)
+    relaunch_mod._end(desk.session.pid, 50.0)
 
     assert not desk.session.ended
     assert not desk.mcp.ended
@@ -448,7 +436,7 @@ def test_a_child_the_process_table_does_not_hold_is_spared(desk, fake_processes)
     late = fake_processes.add(80, "node.exe", ppid=desk.session.pid, created=100.0)
     late.in_table = False
 
-    relaunch_mod._end(desk.session, 100.0)
+    relaunch_mod._end(desk.session.pid, 100.0)
 
     assert not late.ended
     assert desk.mcp.ended
@@ -458,7 +446,7 @@ def test_the_fallback_works_from_outside_the_session(desk):
     """The helper that runs it is nobody's descendant by then."""
     desk.me.ppid = 0
 
-    relaunch_mod._end(desk.session, 100.0)
+    relaunch_mod._end(desk.session.pid, 100.0)
 
     assert desk.session.ended
     assert desk.mcp.ended
@@ -472,12 +460,11 @@ def test_the_relaunch_names_this_conversation(desk, monkeypatch):
     """Claude Code hands its children its pid and session id. Bare `--resume`
     opens a picker and plain `claude` starts empty; neither is a restart."""
     monkeypatch.setenv("CLAUDE_PID", str(desk.session.pid))
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "abc-123")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", ID)
 
     _run(desk)
 
-    assert desk.spawned == [
-        "claude --dangerously-skip-permissions --resume abc-123"]
+    assert desk.spawned == [f"claude --dangerously-skip-permissions --resume {ID}"]
 
 
 def test_another_sessions_id_is_not_used(desk, monkeypatch):
@@ -491,67 +478,30 @@ def test_another_sessions_id_is_not_used(desk, monkeypatch):
     assert "someone-else" not in desk.spawned[0]
 
 
-@pytest.mark.parametrize("argv, expected", [
-    (["claude", "--continue"], ["claude", "--resume", "id"]),
-    (["claude", "-c", "--model", "x"], ["claude", "--model", "x", "--resume", "id"]),
-    (["claude", "--resume"], ["claude", "--resume", "id"]),
-    (["claude", "--resume", "old"], ["claude", "--resume", "id"]),
-    (["claude", "-r", "old", "--verbose"], ["claude", "--verbose", "--resume", "id"]),
-    (["claude", "--resume=old"], ["claude", "--resume", "id"]),
-    (["claude"], ["claude", "--resume", "id"]),
+@pytest.mark.parametrize("command, expected", [
+    ("claude -c --model x", "claude --model x"),
+    ("claude --resume old", "claude"),
+    ("claude -r old --verbose", "claude --verbose"),
+    ("claude --resume=old", "claude"),
     # A fork is a new conversation, and that is not a restart.
-    (["claude", "-c", "--fork-session"], ["claude", "--resume", "id"]),
-    # After `--` is the opening prompt; resuming would send it again.
-    (["claude", "--verbose", "--", "fix it"], ["claude", "--verbose", "--resume", "id"]),
-    (["claude", "--", "-r", "x"], ["claude", "--resume", "id"]),
-    # A bare word no option claims is the opening prompt: resuming would send
-    # it again, into a session that may already have done it.
-    (["claude", "fix the tests"], ["claude", "--resume", "id"]),
-    (["claude", "--continue", "fix the tests"], ["claude", "--resume", "id"]),
-    (["claude", "--dangerously-skip-permissions", "fix"],
-     ["claude", "--dangerously-skip-permissions", "--resume", "id"]),
-    (["claude", "--model", "opus", "fix"], ["claude", "--model", "opus", "--resume", "id"]),
-    (["claude", "--model=opus", "fix"], ["claude", "--model=opus", "--resume", "id"]),
-    # ...but an option's values stay, all of them for a variadic one.
-    (["claude", "--add-dir", "a", "b", "--verbose"],
-     ["claude", "--add-dir", "a", "b", "--verbose", "--resume", "id"]),
+    ("claude -c --fork-session", "claude"),
+    # The opening prompt goes, and an option's values stay, all of them for
+    # a variadic one.
+    ("claude --model=opus fix", "claude --model=opus"),
+    ("claude --add-dir a b --verbose", "claude --add-dir a b --verbose"),
     # An option newer than the table keeps its value rather than lose it.
-    (["claude", "--brand-new", "x"], ["claude", "--brand-new", "x", "--resume", "id"]),
+    ("claude --brand-new x", "claude --brand-new x"),
     # A required value is the next argument whatever it looks like (#68).
-    (["claude", "--append-system-prompt", "-c"],
-     ["claude", "--append-system-prompt", "-c", "--resume", "id"]),
+    ("claude --append-system-prompt -c", "claude --append-system-prompt -c"),
     # An optional one is not taken when it looks like an option.
-    (["claude", "--debug", "-r", "old"], ["claude", "--debug", "--resume", "id"]),
+    ("claude --debug -r old", "claude --debug"),
     # Unreadable argv: the default launch, still aimed at this conversation.
-    ([], ["claude", "--dangerously-skip-permissions", "--resume", "id"]),
+    ("", "claude --dangerously-skip-permissions"),
 ])
-def test_whatever_resumed_before_is_replaced_by_the_id(argv, expected):
-    assert agents_mod.resume_exactly("claude", argv, "id") == expected
-
-
-@pytest.mark.parametrize("argv,expected", [
-    (["codex", "resume", "--last", "--dangerously-bypass-approvals-and-sandbox"],
-     ["codex", "resume", "id", "--dangerously-bypass-approvals-and-sandbox"]),
-    (["codex", "resume", "old", "--no-daemon"], ["codex", "resume", "id", "--no-daemon"]),
-    (["codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"],
-     ["codex", "resume", "id", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"]),
-    # The opening prompt goes: resumed, it would be sent again.
-    (["codex", "-m", "gpt", "fix the tests"], ["codex", "resume", "id", "-m", "gpt"]),
-    (["codex", "resume", "--all", "-c", "model=x"], ["codex", "resume", "id", "-c", "model=x"]),
-    # A variadic option keeps every value; the id sits where none can take it.
-    (["codex", "-i", "a.png", "b.png"], ["codex", "resume", "id", "-i", "a.png", "b.png"]),
-    ([], ["codex", "resume", "id", "--dangerously-bypass-approvals-and-sandbox"]),
-])
-def test_codex_names_its_thread_with_the_resume_subcommand(argv, expected):
-    """`codex resume <id>` (0.162.1). `--last` would take the directory's
-    newest thread, which in a directory with two is not this one."""
-    assert agents_mod.resume_exactly("codex", argv, "id") == expected
-
-
-def test_no_id_means_no_rewrite():
-    argv = ["claude", "--continue"]
-
-    assert agents_mod.resume_exactly("claude", argv, None) == argv
+def test_whatever_resumed_before_is_replaced_by_the_id(command, expected):
+    """test_resuming.py has the prompt's other spellings, and
+    test_codex_own_server.py Codex's `resume <id>`."""
+    assert agents_mod.launching("claude", command, ID) == f"{expected} --resume {ID}"
 
 
 # ── the helper ───────────────────────────────────────────────────────────
@@ -582,7 +532,7 @@ def helper(monkeypatch, tmp_path, fake_clock, fake_processes):
 
     fake_clock.on_sleep(_meanwhile)
 
-    def _send_keys(pid, keys, created=None):
+    def _send_keys(pid, keys, created):
         state["keys"].append((pid, created, tuple(keys)))
         if state["quits_on_keys"]:
             fake_processes.end(pid)
@@ -675,7 +625,7 @@ def test_the_keys_wait_until_the_helper_is_outside_the_session(helper, monkeypat
     _inside_until(helper, monkeypatch, moment=1.0)
     sent_at = []
     monkeypatch.setattr(relaunch_mod, "send_keys",
-                        lambda pid, keys, created=None: sent_at.append(helper["clock"].now))
+                        lambda pid, keys, created: sent_at.append(helper["clock"].now))
 
     _bring_back(helper)
 
@@ -750,7 +700,7 @@ def test_a_session_that_does_not_quit_is_ended(helper):
 
 
 def test_keys_that_cannot_be_written_fall_back_to_ending_it(helper, monkeypatch):
-    def _refused(pid, keys, created=None):
+    def _refused(pid, keys, created):
         raise OSError("AttachConsole failed (6)")
 
     monkeypatch.setattr(relaunch_mod, "send_keys", _refused)
@@ -909,30 +859,31 @@ def test_quit_keys_are_read_in_the_notation_agents_py_writes():
     assert [ch for ch, _vk, _state in _pressed("/exit")] == list("/exit")
 
 
-def test_quit_keys_go_in_one_at_a_time(monkeypatch, fake_clock):
+def test_quit_keys_go_in_one_at_a_time(monkeypatch, fake_clock, fake_processes):
     """Written in one burst, Claude Code reads `/exit` and its Enter as a
     paste, and the Enter becomes a newline in the prompt instead of sending
     it. Measured with a longer line; `/exit` is not left to chance."""
     events = []
+    fake_processes.add(20, created=1.0)
     monkeypatch.setattr(relaunch_mod, "_write_input",
                         lambda pid, records: events.append(("write", len(records))))
     fake_clock.on_sleep(lambda clock: events.append(("pause", clock.sleeps[-1])))
 
-    relaunch_mod.send_keys(20, ("/exit", "{Enter}"))
+    relaunch_mod.send_keys(20, ("/exit", "{Enter}"), 1.0)
 
     assert events == [("write", 10),
                       ("pause", relaunch_mod.KEY_PAUSE_SECONDS),
                       ("write", 2)]
 
 
-def test_quit_keys_stop_once_the_session_has_quit(monkeypatch, fake_clock):
+def test_quit_keys_stop_once_the_session_has_quit(monkeypatch, fake_clock, fake_processes):
     """An idle Codex quits on the first of its two Ctrl+C (measured,
     0.162.1). The second has no console left to go into, and its failure
     read as a quit that had not worked."""
+    fake_processes.add(20, "codex.exe", created=1.0)
     writes = []
     monkeypatch.setattr(relaunch_mod, "_write_input",
-                        lambda pid, records: writes.append(pid))
-    monkeypatch.setattr(relaunch_mod, "_alive", lambda pid, created: not writes)
+                        lambda pid, records: writes.append(pid) or fake_processes.end(pid))
 
     relaunch_mod.send_keys(20, ("{Ctrl}c", "{Ctrl}c"), 1.0)
 

@@ -13,7 +13,6 @@ import re
 import pytest
 
 import reloaded.__main__ as main_mod
-import reloaded.discover as discover_mod
 import reloaded.readiness as readiness_mod
 import reloaded.win32 as win32_mod
 from conftest import cli_args, make_layout, make_window, MONITORS
@@ -64,8 +63,6 @@ def machine(tmp_path, monkeypatch, fake_processes):
         parked_record(cwd, "codex").write_text(json.dumps({
             "cwd": cwd, "agent": "codex", "command": "codex resume --last",
             "shell_pid": shell, "shell_created": shell * 1000}), encoding="utf-8")
-    # conftest's stub answers "nothing"; this is what production does.
-    monkeypatch.setattr(discover_mod, "running", lambda: discover_mod.census().running())
     monkeypatch.setattr(win32_mod, "list_monitors", lambda: MONITORS)
     monkeypatch.setattr(readiness_mod, "check_wt_version", lambda: (True, "ok"))
     save(make_layout([make_window([0, 0, 800, 600], [

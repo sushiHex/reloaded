@@ -185,6 +185,10 @@ def test_a_kind_that_holds_no_record_is_not_asked(monkeypatch):
     # The program as written: a smoke fake's full path stays the fake.
     (r"C:\smoke\.fakes\codex.exe resume --last", rf"C:\smoke\.fakes\codex.exe resume {TID}"),
     ("codex -c 'model=\"x\"' 'fix it'", f"codex resume {TID} -c 'model=\"x\"'"),
+    # Whatever chose a conversation goes, and a variadic option keeps every
+    # value: the id sits where none can take it.
+    ("codex resume --all old --no-daemon", f"codex resume {TID} --no-daemon"),
+    ("codex -i a.png b.png", f"codex resume {TID} -i a.png b.png"),
     ("", f"codex resume {TID} --dangerously-bypass-approvals-and-sandbox"),
 ])
 def test_a_captured_thread_is_resumed_by_name(command, expected):

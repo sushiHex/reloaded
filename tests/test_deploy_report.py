@@ -171,25 +171,33 @@ def test_a_run_reports_to_the_log_or_the_console(monkeypatch, capsys, unattended
 
 @pytest.fixture
 def deploy(monkeypatch, capsys, fake_clock):
-    """An unattended `_deploy_layout` of `plan`, `took` seconds long, on a
-    machine running the sessions of `before`, and then also of `started`.
-    Returns what it logged; nothing may be printed."""
+    """An unattended `_deploy_layout` of `plan`, `took` seconds long, with
+    `meanwhile` happening to the machine during it. Returns what it logged;
+    nothing may be printed."""
     lines = []
     monkeypatch.setattr(main_mod, "_log", lines.append)
     monkeypatch.setattr(main_mod.win32_mod, "list_monitors", lambda: [])
     monkeypatch.setattr(main_mod.discover_mod, "transcript_index", lambda **k: {})
 
-    def run(plan, results=None, took=0.0, before=(), started=()):
-        up = list(before)
-        monkeypatch.setattr(main_mod.discover_mod, "running", lambda: _started(*up))
+    def run(plan, results=None, took=0.0, meanwhile=lambda: None):
         monkeypatch.setattr(deploy_mod, "plan_deploy", lambda *a, **k: plan)
         monkeypatch.setattr(deploy_mod, "execute", lambda p: (
-            fake_clock.sleep(took) or up.extend(started) or results or _opened(plan)))
+            fake_clock.sleep(took) or meanwhile() or results or _opened(plan)))
         code = main_mod._deploy_layout(make_layout([]), cli_args(unattended=True))
         assert capsys.readouterr().out == "", "printed where nobody can read it"
         return code, "\n".join(lines)
 
     return run
+
+
+@pytest.fixture
+def start(fake_processes):
+    """The sessions of `tabs` start, under the pids from `pid`."""
+    def start(pid, *tabs):
+        for n, tab in enumerate(tabs, pid):
+            fake_processes.add(n, f"{tab.agent}.exe", cwd=tab.cwd)
+
+    return start
 
 
 def test_a_deploy_logs_its_plan_and_what_is_still_coming(deploy):
@@ -215,20 +223,39 @@ def test_every_line_of_the_no_session_report_reaches_the_log(deploy):
     assert "still starting" not in log
 
 
-def test_a_session_answers_only_for_its_own_tab(deploy):
+def test_a_session_answers_only_for_its_own_tab(deploy, start):
     """Judged by directory, one Claude session there hid a Codex tab stuck at
     its trust prompt, and one running since before the deploy hid them all."""
     claude, codex, twin = (Tab(cwd=r"C:\repos\app", agent=k) for k in ("claude", "codex", "claude"))
     plan = [_window("w1", 0, 4, 8)]
     plan[0].tabs = [claude, codex, twin]
 
-    _code, log = deploy(plan, took=10_000, before=[claude, codex], started=[claude])
+    start(1, claude, codex)
+    _code, log = deploy(plan, took=10_000, meanwhile=lambda: start(10, claude))
 
     # The Codex one, and the second of the two Claude ones.
     assert "2 tab(s) opened but no session started" in log
 
 
-def test_a_session_is_not_credited_to_a_tab_still_waiting_its_turn(deploy):
+@pytest.mark.parametrize("pid", [10, 1], ids=["another pid", "its pid"])
+def test_a_session_that_closed_does_not_hide_one_that_started(deploy, start, fake_processes, pid):
+    """Of two saved Claude tabs in one directory one was running, and closed
+    while `up` opened the other. Counted by directory, nothing had started -
+    nor by pid alone, where the new one was handed the closed one's."""
+    plan = [_window("w1", 0)]
+    (tab,) = plan[0].tabs
+
+    def meanwhile():
+        fake_processes.end(1)
+        fake_processes.add(pid, cwd=tab.cwd, created=60.0)
+
+    start(1, tab)
+    _code, log = deploy(plan, took=10_000, meanwhile=meanwhile)
+
+    assert "no session started" not in log
+
+
+def test_a_session_is_not_credited_to_a_tab_still_waiting_its_turn(deploy, start):
     """w1's other tabs go in only once every window is placed, so its second
     comes after w2's first. The one session is w2's; given to the tab waiting
     in w1, it left w2's reported as never started."""
@@ -238,7 +265,7 @@ def test_a_session_is_not_credited_to_a_tab_still_waiting_its_turn(deploy):
     first.rest_spawned_at = 29.0
 
     _code, log = deploy(plan, [first, second], took=30.0,
-                        started=[plan[0].tabs[0], plan[1].tabs[0]])
+                        meanwhile=lambda: start(1, plan[0].tabs[0], plan[1].tabs[0]))
 
     assert "no session started" not in log
     assert "1 session(s) still starting" in log

@@ -21,6 +21,7 @@ import types
 
 import pytest
 
+import reloaded.discover as discover_mod
 import reloaded.paths as paths_mod
 import reloaded.relaunch as relaunch_mod
 
@@ -214,12 +215,12 @@ def spawn(monkeypatch, tmp_path, fake_processes):
     state = {"code": 0}
     monkeypatch.setattr(relaunch_mod.subprocess, "Popen", _popen)
 
-    shell = fake_processes.add(10, "pwsh.exe")
-    session = fake_processes.add(20, ppid=10, cwd=CWD)
+    shell = discover_mod.Shell(10, "pwsh.exe", 10.0, "pwsh")
+    session = fake_processes.add(20)
 
     def _run():
         relaunch_mod._spawn_helper(session, shell, "claude", "claude --resume id",
-                                   tmp_path / "m", r"C:\repos\app")
+                                   tmp_path / "m", CWD)
 
     return types.SimpleNamespace(run=_run, seen=seen, state=state, session=session)
 
@@ -276,7 +277,7 @@ def test_a_session_that_cannot_be_read_leaves_no_record(spawn):
     assert paths_mod.relaunch_attempts(CWD) == []
 
 
-def test_the_hold_is_inherited_by_a_real_process(fake_processes):
+def test_the_hold_is_inherited_by_a_real_process():
     """The fakes above cannot inherit anything. A real child - a plain
     interpreter that waits, since the blast door rightly refuses anything
     bootstrapped from relaunch - handed the record the way _detached hands
@@ -287,7 +288,7 @@ def test_the_hold_is_inherited_by_a_real_process(fake_processes):
     import subprocess
     import sys
 
-    record = relaunch_mod._open_record(fake_processes.add(20, cwd=CWD))
+    record = relaunch_mod._open_record(CWD)
     path = pathlib.Path(record.name)
     info = subprocess.STARTUPINFO()
     info.lpAttributeList = {
@@ -305,13 +306,20 @@ def test_the_hold_is_inherited_by_a_real_process(fake_processes):
     path.rename(path.with_suffix(".claimed"))
 
 
-def test_an_unreadable_directory_still_starts_the_helper(spawn):
-    """There is nowhere to file the record, and that is no reason to refuse
-    the restart."""
-    spawn.session.cwd_path = None
+@pytest.mark.parametrize("owner, name", [
+    (paths_mod, "relaunch_attempt"), (relaunch_mod.os, "set_handle_inheritable")])
+def test_a_record_that_cannot_be_kept_still_starts_the_helper(spawn, monkeypatch, owner, name):
+    """No file, or one the helper could not hold: that is no reason to refuse
+    the restart. Left behind unheld, it would be reported as a helper that
+    never answered."""
+    def _denied(*args):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(owner, name, _denied)
     spawn.run()
 
     (call,) = spawn.seen
+    assert call.records == []
     assert call.handles is None
     assert call.argv[4] == "0", "no lease to hand on"
     assert call.argv[-1].endswith("'C:\\\\repos\\\\app', ''))")
