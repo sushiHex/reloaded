@@ -135,6 +135,13 @@ def test_claude_s_background_processes_are_not_sessions(running, argv):
     assert discover_mod.census().found == {norm(REPOS + r"\beta"): [(15, "claude")]}
 
 
+def test_a_prompt_that_names_a_background_process_is_a_prompt(running):
+    running(13, "claude.exe", REPOS + r"\beta",
+            argv=["claude.exe", "--model", "sonnet", "daemon"])
+
+    assert discover_mod.live_sessions() == {norm(REPOS + r"\beta"): 13}
+
+
 # ── failures that must not drop a real session ───────────────────────────
 
 

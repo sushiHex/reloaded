@@ -172,9 +172,9 @@ a particular conversation. Capture saves the id of the conversation a tab is
 in (`session_id`) where its session says so, and the launch resumes it by id
 (`codex resume <id>`, `claude --resume <id>`) instead of the directory's
 newest; one that has gone fails on screen rather than being swapped for
-another. The only Claude Code session in a directory keeps `--continue` if it
-runs that: its tab opens the saved conversation by id once, and from then on
-Enter and `restart` follow the newest one there. A Codex says so by holding exactly one root thread open, which one on
+another. A Claude Code that runs `--continue` keeps doing so where it is the
+only one in its directory, running or parked: the newest conversation there is
+its own. A Codex says so by holding exactly one root thread open, which one on
 its own server does. A Claude Code says so in the record it keeps of its
 process, which follows `/clear`; one that nothing has been sent in yet has
 nothing to resume, and is saved without an id.
@@ -243,7 +243,8 @@ skips sessions that stayed alive. If that capture loses a repository that is
 still running — a window that read as empty rather than a session that went
 away — the restart refuses before saving anything and before exiting anything.
 The relaunch deploys from that capture, so a session it missed is dropped from
-the layout. Only sessions the relaunch will start again are exited.
+the layout. Only sessions the relaunch will bring back are exited: a Codex
+started as plain `codex`, whose conversation is not known, is left running.
 
 Prefer `reloaded restart <repo>` in that state: a named restart takes no
 capture and cannot rewrite the layout. `restart --force` accepts the capture

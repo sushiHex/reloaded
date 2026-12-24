@@ -44,12 +44,16 @@ class Machine:
 
     def session(self, hwnd, name, kind, thread, *, readable=True, quits=True, argv=None):
         """A session in a tab of window `hwnd`, whose tab the strip shows only
-        if `readable`. Its pid."""
+        if `readable`. Its pid.
+
+        A Claude's command names the conversation it was started in, which is
+        not the one it is in now."""
         cwd, shell, pid = self.repo(name), next(self.pids), next(self.pids)
         agent = agents.AGENTS[kind]
+        if argv is None:
+            argv = [agent.binary] + ["--resume", "00000000-before"] * (kind == "claude")
         self.procs.add(shell, "pwsh.exe")
-        self.procs.add(pid, agent.process, ppid=shell, cwd=cwd,
-                       argv=argv or [agent.binary])
+        self.procs.add(pid, agent.process, ppid=shell, cwd=cwd, argv=argv)
         self.shells[shell], self.threads[pid] = hwnd, thread
         if hwnd not in self.desk.windows:
             self.desk.window(hwnd)
@@ -75,11 +79,16 @@ class Machine:
     def saved_tab(self, name, kind, thread="", **kw):
         return Tab(cwd=self.repo(name), title=name, agent=kind, session_id=thread, **kw)
 
-    def park(self, name, thread, kind="codex"):
+    def park(self, name, thread, kind="codex", hwnd=None):
+        """The record of a parked tab: closed, or open in window `hwnd`."""
         cwd = self.repo(name)
+        if hwnd is not None:
+            self.procs.add(2000, "pwsh.exe")
+            self.shells[2000] = hwnd
+            self.tab(hwnd, name, kind)
         parked_record(cwd, kind).write_text(json.dumps({
             "cwd": cwd, "agent": kind, "command": agents.launching(kind, "", thread),
-            "shell_pid": 7, "shell_created": 7000}), encoding="utf-8")
+            "shell_pid": 2000, "shell_created": 2000 * 1000}), encoding="utf-8")
 
     def restart(self):
         main_mod.cmd_restart(cli_args(repos_root=str(self.root)))
@@ -171,12 +180,27 @@ def test_the_latest_conversation_there_may_be_the_parked_one_s(machine):
     assert machine.opened() == [("claude", "", True), ("claude", A, False)]
 
 
-def test_a_session_whose_tab_a_record_takes_is_left_running(machine):
-    """Nothing says which conversation the one Codex tab is in, so it is the
-    parked one, and nothing would start its session again."""
+def test_an_open_parked_tab_is_not_opened_again(machine):
+    """The Claude beside it was started in that conversation too. Which one it
+    is in now is not known, and by its command it was taken for the parked
+    tab - and the parked one opened as an ordinary session."""
+    machine.session(1, "app", "claude", "", argv=["claude", "--resume", A])
+    machine.park("app", A, "claude", hwnd=1)
+
+    machine.restart()
+
+    assert machine.running() == set()
+    assert machine.opened() == [("claude", "", False)]
+
+
+@pytest.mark.parametrize("parked", [False, True])
+def test_a_codex_that_would_come_back_empty_is_left_running(machine, parked):
+    """Started as plain `codex`, and nothing says which conversation it is in.
+    Nor is it the parked one, whose tab is closed."""
     left = machine.session(1, "app", "codex", "")
     machine.session(1, "site", "claude", C)
-    machine.park("app", A)
+    if parked:
+        machine.park("app", A)
 
     out = machine.restart()
 

@@ -1053,6 +1053,7 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
     """
     sizes = _transcript_sizes(discover_mod.transcript_index(need_title=False))
     recorded = _recorded_tabs(args)
+    handed_off = parked_mod.by_key(parked_mod.load_all())
 
     sessions = []
     for plan in plans:
@@ -1066,21 +1067,20 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
             # command would relaunch another CLI (see session_launch).
             agent = t.agent.kind
             kind, command = discover_mod.session_launch(t.pid)
-            request = "restart"
             if kind != agent:
                 command = ""
-            if command:
-                # Alone there: a directory with two sessions was refused.
-                command = agents_mod.bringing_back(
-                    agent, command, discover_mod.held_thread(t.pid, agent), alone=True)
-                if agents_mod.conversation(agent, command):
-                    request = agents_mod.launching(agent, command)
-            elif saved is not None and agent == saved.agent:
+            read = bool(command)
+            if not read and saved is not None and agent == saved.agent:
                 # The layout lends its command line only to the agent it
                 # recorded it for. A repo that has changed CLI since the last
                 # capture would otherwise hand claude's flags to a Codex tab,
                 # and launcher_command trusts the command over the agent.
                 command = saved.command
+            # No other session is running there: a directory with two was
+            # refused.
+            command = agents_mod.bringing_back(
+                agent, command, discover_mod.held_thread(t.pid, agent),
+                alone=(key, agent) not in handed_off)
             sessions.append(_Restarting(
                 hwnd=plan.hwnd,
                 window_tabs=plan.total_tabs,
@@ -1090,7 +1090,10 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
                 command=command,
                 size_bytes=sizes.get(key, 0),
                 shell=discover_mod.shell_of(t.pid),
-                request=request,
+                # Only a command read off the session itself: its loop knows
+                # its own better than the layout does.
+                request=(agents_mod.launching(agent, command)
+                         if read and agents_mod.conversation(agent, command) else "restart"),
             ))
     return sessions
 

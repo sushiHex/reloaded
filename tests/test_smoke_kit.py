@@ -72,7 +72,6 @@ def run(monkeypatch, tmp_path):
     monkeypatch.setattr(smoke, "HOME", tmp_path)
     monkeypatch.setattr(smoke, "ROOT", root)
     monkeypatch.setattr(smoke, "BACKUP", root / ".backup" / "default.json")
-    monkeypatch.setattr(smoke, "_sessions", lambda: [])
     claude = dataclasses.replace(agents_mod.CLAUDE, sessions_dir=str(tmp_path / "projects"))
     monkeypatch.setattr(agents_mod, "CLAUDE", claude)
     monkeypatch.setitem(agents_mod.AGENTS, "claude", claude)
@@ -271,3 +270,15 @@ def test_setup_makes_nothing_outside_its_root(run, tmp_path):
         smoke.setup("--real", "../elsewhere:claude")
 
     assert not (tmp_path / "elsewhere").exists() and not run.root.exists()
+
+
+def test_teardown_waits_for_a_session_moved_to_the_background(run, fake_processes):
+    """In no tab, so it is no session to the rest of reloaded; but it works on
+    in its fixture."""
+    fake_processes.add(20, "claude.exe", cwd=str(run.alpha),
+                       argv=["claude.exe", "--bg-pty-host", "pipe"])
+
+    with pytest.raises(SystemExit, match="still running"):
+        smoke.teardown()
+
+    assert run.alpha.exists()

@@ -13,10 +13,11 @@ import types
 import pytest
 
 import reloaded.__main__ as main_mod
-from conftest import cli_args
+from conftest import cli_args, make_layout, make_window
 from fakes import FakeTab
 from reloaded import agents, relaunch
 from reloaded.discover import LOOP_VERSION
+from reloaded.layout import Tab, save
 from reloaded.paths import layout_path, relaunch_script_path, restart_marker_dir, shell_marker
 
 LOOP = f"pwsh -NoExit -Command $rlV={LOOP_VERSION}; while ($true) {{ claude }}"
@@ -258,6 +259,24 @@ def test_a_session_whose_command_is_unreadable_is_left_to_its_own_loop(world, mo
 
     assert rc == 0, out
     assert world.armed == [[_request(a)]]
+
+
+def test_a_hand_started_one_comes_back_in_its_conversation_all_the_same(world, monkeypatch):
+    """No loop knows its command, so the saved one stands in for it - but not
+    for the conversation it is in."""
+    a = world.tab("app-a", HAND, then="prompt", kind="codex", argv=["codex"])
+    a.session.fail["cmdline"] = PermissionError("denied")
+    monkeypatch.setattr(main_mod.discover_mod, "held_threads", lambda pid, kind: ["22222222-new"])
+    save(make_layout([make_window([0, 0, 800, 600], [
+        Tab(cwd=r"C:\repos\app-a", title="app-a", agent="codex",
+            command="codex resume 11111111-old --search")])]), layout_path("default"))
+
+    rc, out = world.restart("app-a")
+
+    assert rc == 0, out
+    assert world.armed == [[_request(a)]]
+    script = relaunch_script_path(a.shell).read_text(encoding="utf-8-sig")
+    assert "codex resume --no-daemon 22222222-new --search" in script
 
 
 def test_a_session_that_will_come_back_empty_is_named_before_it_quits(world):

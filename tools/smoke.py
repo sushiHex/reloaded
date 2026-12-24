@@ -153,6 +153,22 @@ def _sessions() -> list:
                   key=lambda s: s.cwd)
 
 
+def _agents() -> list:
+    """(pid, name, directory) of every agent process in a fixture: a session
+    moved to the background too, which is in no tab and so none of
+    `_sessions`."""
+    found = []
+    for pid, p in win32.process_table().items():
+        proc = discover.opened(pid, p.created) if p.name.lower() in agents.BY_PROCESS else None
+        try:
+            cwd = proc.cwd() if proc else ""
+        except Exception:
+            continue
+        if cwd and _is_smoke(cwd):
+            found.append((pid, p.name, cwd))
+    return sorted(found)
+
+
 def wait(want: str = "1", timeout: str = "60") -> None:
     """Poll until `want` smoke sessions are live, then list them."""
     deadline = time.time() + float(timeout)
@@ -220,14 +236,18 @@ def end() -> None:
     ends."""
     import psutil
 
-    for s in _sessions():
-        root = psutil.Process(s.pid)
-        for p in root.children(recursive=True) + [root]:
+    for pid, name, cwd in _agents():
+        try:
+            root = psutil.Process(pid)
+            tree = root.children(recursive=True) + [root]
+        except psutil.NoSuchProcess:
+            continue  # with the tree of one before it
+        for p in tree:
             try:
                 p.terminate()
             except psutil.NoSuchProcess:
                 pass
-        print(f"stopped {s.kind} {s.cwd} (pid {s.pid})")
+        print(f"stopped {name} {cwd} (pid {pid})")
 
 
 def _real_tabs(path: pathlib.Path) -> list:
@@ -261,20 +281,18 @@ def _delete_conversations(repo: str) -> None:
         # Its subagents and tool results are in a folder of its name.
         shutil.rmtree(transcript.with_suffix(""), ignore_errors=True)
         transcript.unlink()
-    if any(p.is_file() for p in folder.rglob("*")):
+    try:
+        folder.rmdir()  # fails unless it is empty
+        print("removed", folder.name)
+    except OSError:
         print(f"left {folder}: it holds more than the smoke run's conversations")
-        return
-    # Empty folders only, whatever has appeared in one since it was listed.
-    for left in sorted((p for p in folder.rglob("*") if p.is_dir()), reverse=True) + [folder]:
-        left.rmdir()
-    print("removed", folder.name)
 
 
 def teardown() -> None:
     """Put the default layout back, if only smoke tabs changed in it; delete
     the smoke repos' transcripts, the smoke layout that names them, and the
     fixtures; list what the agents themselves kept about them."""
-    if _sessions():
+    if _agents():
         sys.exit("smoke sessions are still running; `end` them first")
     # Made by `setup` and deleted last, below: without it, nothing says that a
     # smoke run made this root, or the smoke layout.

@@ -66,8 +66,8 @@ class Tab:
 
     @property
     def conversation(self) -> str:
-        """The conversation launching this tab opens, or "" where nothing names
-        it. Not evidence of the one its session is in now, which only
+        """The conversation this saved tab is of, or "" where nothing names it.
+        Not evidence of the one a running session is in, which only
         `session_id` is: a command names the one it started in."""
         return self.session_id or conversation(self.agent, str(self.command))
 

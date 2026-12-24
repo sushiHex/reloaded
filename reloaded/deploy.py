@@ -318,9 +318,7 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
 
     `command` is what capture read off the live process; empty falls back to
     the kind's default. `session_id` is the conversation capture saw it in,
-    which it resumes by name. Where `command` follows the directory's latest,
-    only the tab's first launch does: another session's may be the latest by
-    then, and after that the tab's own is, a `/clear` included
+    which it resumes by name, unless `command` follows the directory's latest
     (agents.bringing_back). What differs between agent kinds -
     the invocation, the environment set up ahead of it
     (agents.Agent.launch_env), and the fallback where it finds nothing to
@@ -343,18 +341,15 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
 
     kind = agents_mod.for_kind(agent)
     # The agent command alone, for a park to record (park_write).
-    first = agent_command = invocation = agents_mod.launching(agent, command, session_id)
-    if agents_mod.follows_latest(agent, command):
-        agent_command = invocation = agents_mod.launching(agent, command)
+    if command and agents_mod.follows_latest(agent, command):
+        session_id = ""
+    agent_command = invocation = agents_mod.launching(agent, command, session_id)
     none_found = agents_mod.nothing_to_resume(agent, cwd)
     fresh = agents_mod.fresh(agent, invocation) if none_found else ""
     if fresh:
         invocation += f"; if ({none_found}) {{ {SESSION_STARTED_AT}; {fresh} }}"
     name = tab_title(cwd)
     parts = [f"$rlV={LOOP_VERSION}"] + list(kind.launch_env)
-    if first != agent_command:
-        parts.append("$rlFirst=$true")
-        invocation = f"if ($rlFirst) {{ $rlFirst=$false; {first} }} else {{ {invocation} }}"
 
     if size_bytes >= SIZE_WARN_BYTES:
         warn = f"[reloaded] {name} - transcript {human_size(size_bytes)}, consider /compact"
@@ -573,13 +568,13 @@ def tab_states(lo: Layout, census: discover.Census,
     are not both answered by one live session. Which one it is, see _claimed.
 
     `captured` (capture.build_layout) says it for a layout just captured, by
-    pid: such a tab is running while its own session is, and no other tab is
-    answered by it.
+    pid: such a tab is running while its own session is, no other tab is
+    answered by it, and it is no parked tab.
     """
     held = parked_mod.by_key(parked_mod.load_all())
     table = win32.process_table() if held else {}
-    owner = parked_mod.owners(lo, held)
     own = {id(tab): pid for pid, tab in (captured or {}).items()}
+    owner = parked_mod.owners(lo, held, besides=own)
     live = {i for i, pid in own.items() if census.holds(pid)}
     others = census.without(own.values())
     saved: dict = {}
@@ -614,12 +609,15 @@ def tab_states(lo: Layout, census: discover.Census,
 
 def brought_back(lo: Layout, census: discover.Census, captured: dict) -> set[int]:
     """The pids of the `captured` sessions that deploying `lo` starts again once
-    they have all ended: those whose own tab it launches. Not one whose
-    directory is gone, or whose tab a parked conversation takes."""
+    they have all ended: those whose own tab it launches, in a conversation.
+    Not one whose directory is gone, or a Codex whose command resumes nothing
+    and whose conversation is not known."""
     states = tab_states(lo, census.without(captured), captured)
     launched = {id(tab) for window, there in zip(lo.windows, states)
                 for tab, (state, _t) in zip(window.tabs, there) if state == "launch"}
-    return {pid for pid, tab in captured.items() if id(tab) in launched}
+    return {pid for pid, tab in captured.items() if id(tab) in launched
+            and agents_mod.resumes(tab.agent, agents_mod.launching(
+                tab.agent, tab.command, tab.session_id))}
 
 
 def plan_deploy(

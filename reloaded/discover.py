@@ -468,18 +468,20 @@ def _agent_processes(table: dict) -> Iterator[tuple[int, str, str]]:
 
 def _serving(proc, kind: str, unreadable: bool = False) -> bool:
     """Whether an agent process is one of its kind's background processes
-    (agents.Agent.services), judged by its subcommand or its first argument:
-    the desktop app starts one as `codex.exe -c ... app-server`. Its command
-    line is read only for a kind that has any. An unreadable one counts as `unreadable`: a session
+    (agents.Agent.services), judged by its subcommand: the desktop app starts
+    one as `codex.exe -c ... app-server`. By its first argument alone for a
+    kind whose subcommands are not known: a word further on is a prompt. Its
+    command line is read only for a kind that has any. An unreadable one counts as `unreadable`: a session
     for discovery, where dropping a real session is the worse failure."""
-    services = agents_mod.AGENTS[kind].services
-    if not services:
+    agent = agents_mod.AGENTS[kind]
+    if not agent.services:
         return False
     try:
         argv = proc.cmdline()
     except Exception:
         return unreadable
-    return bool({agents_mod.subcommand(kind, argv), *argv[1:2]} & set(services))
+    runs = agents_mod.subcommand(kind, argv) if agent.subcommands else "".join(argv[1:2])
+    return runs in agent.services
 
 
 class Session(NamedTuple):

@@ -19,7 +19,8 @@ import reloaded.deploy as deploy_mod
 import reloaded.discover as discover_mod
 from conftest import MONITORS, make_layout, make_window
 from reloaded.layout import Tab
-from reloaded.parked import Record
+from reloaded.parked import Record, owners
+from reloaded.paths import norm
 
 A = "aaaaaaaa-1111-4111-8111-111111111111"
 B = "bbbbbbbb-2222-4222-8222-222222222222"
@@ -100,12 +101,12 @@ def test_a_record_that_is_no_record_says_nothing(claude, written):
 # ── saved, and launched ──────────────────────────────────────────────────
 
 
-def _capture(previous=None):
+def _capture(previous=None, **kw):
     return capture_mod.build_layout(
         [{"titles": ["app", "app"], "rect": [0, 0, 800, 600]}], MONITORS, {},
         [discover_mod.Session(pid, cwd, kind, float(pid), None)
          for cwd, found in discover_mod.census().found.items() for pid, kind in found],
-        r"C:\repos", "t", previous=previous)
+        r"C:\repos", "t", previous=previous, **kw)
 
 
 def _launched(lo):
@@ -138,27 +139,31 @@ def test_a_claude_cleared_since_it_started_comes_back_to_what_it_shows(claude):
 
 
 def test_a_claude_alone_keeps_the_command_that_follows_the_latest(claude):
-    """Its tab's first launch is by name, the rest by its own command
-    (test_restart_loop): by name, Enter after a `/clear` went back to the
-    conversation from before."""
+    """By name, Enter in its tab after a `/clear` went back to the
+    conversation from before. And launched by name even once, the next
+    capture read that name off it."""
     claude(20, A)
 
     lo = _capture()
 
     assert [(t.command, t.session_id) for t in lo.tabs()] == [("claude --continue", A)]
-    assert "$rlInv='claude --continue'" in _launched(lo)
+    argv = _launched(lo)
+    assert "$rlInv='claude --continue'" in argv and A not in argv
 
 
-@pytest.mark.parametrize("command, first", [
-    ("claude --continue", True), ("claude --chrome", True), ("", True),
-    # Named: the same every time.
-    (f"claude --resume {B}", False),
-])
-def test_only_a_tab_following_the_latest_launches_differently_once(command, first):
-    launcher = deploy_mod.launcher_command(APP, 0, 0, "claude", command, A)
+def test_a_claude_beside_a_parked_one_comes_back_by_name(claude):
+    """The latest conversation there may be the parked one's."""
+    claude(20, A)
 
-    assert ("$rlFirst" in launcher) is first
-    assert f"--resume {A}" in launcher
+    [tab] = _capture(handed_off={(norm(APP), "claude")}).tabs()
+
+    assert tab.command == f"claude --resume {A}"
+
+
+def test_a_tab_whose_command_was_not_read_opens_the_conversation_seen():
+    """Two of them beside each other would both open the latest."""
+    assert f"$rlInv='claude --dangerously-skip-permissions --resume {A}'" in (
+        deploy_mod.launcher_command(APP, 0, 0, "claude", "", A))
 
 
 def test_a_command_that_could_not_be_read_is_not_made_up(claude, fake_processes):
@@ -266,3 +271,14 @@ def test_a_record_is_of_the_tab_in_its_conversation_whatever_was_saved_parked(mo
 
     assert [(state, tab.title) for state, tab in states] == [("launch", "a"), ("reopen", "b")]
     assert [t.title for t in carried.tabs()] == ["b"]
+
+
+def test_the_parked_one_of_two_tabs_naming_a_conversation_has_its_record():
+    """The other was started in it, and moved on to one that cannot be read."""
+    named = f"claude --resume {A}"
+    lo = make_layout([make_window([0, 0, 800, 600], [
+        Tab(cwd=APP, title="moved on", command=named),
+        Tab(cwd=APP, title="parked", command=named, parked=True)])])
+    record = Record(APP, "claude", named, 0, 0.0)
+
+    assert owners(lo, {record.key: record})[record.key].title == "parked"

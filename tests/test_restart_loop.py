@@ -82,7 +82,7 @@ def run_launcher(monkeypatch, tmp_path, shell_exe):
 
     def _run(*, marker_body: str | None = None, marker_age_seconds: float = 0.0,
              answers: str = "", after: str = "", parked: bool = False,
-             before: str = "", **launch):
+             before: str = ""):
         if tally.exists():
             tally.unlink()
         if marker_body is not None:
@@ -90,7 +90,7 @@ def run_launcher(monkeypatch, tmp_path, shell_exe):
             if marker_age_seconds:
                 old = time.time() - marker_age_seconds
                 os.utime(pending, (old, old))
-        cmd = new_tab_args(CWD, launcher_command(CWD, 0, 0, parked=parked, **launch))[-1]
+        cmd = new_tab_args(CWD, launcher_command(CWD, 0, 0, parked=parked))[-1]
         cmd = _own_marker_prelude(pending) + before + cmd.replace("\\;", ";") + after
         # The tab's answers when its session ends (deploy.ended_prompt); end
         # of input hands the shell back, so the launcher finishes.
@@ -380,26 +380,6 @@ def test_enter_brings_back_the_command_that_last_ran(run_launcher, tmp_path):
     # Once from the marker, which is consumed; once more for the Enter.
     assert tally.read_text(encoding="ascii").split() == ["run", "exact", "exact"], proc.stderr
     assert not left
-
-
-@pytest.mark.parametrize("command, launches", [
-    ("claude --continue", ["--resume 0673eda5", "--continue", "--continue"]),
-    # One that names its conversation keeps to it.
-    ("claude --resume 11111111", ["--resume 0673eda5"] * 3),
-])
-def test_a_tab_opens_the_conversation_saved_then_follows_the_latest(
-        run_launcher, tmp_path, command, launches):
-    """By a restart request, and by Enter. At first the latest may be another
-    session's; later it is this tab's own, after a `/clear` too."""
-    (tmp_path / "conversations").mkdir()
-    (tmp_path / "conversations" / "one.jsonl").touch()
-    said = tmp_path / "said.txt"
-    (tmp_path / "claude.cmd").write_text(f"@echo %*>>{said}\r\n", encoding="ascii")
-
-    _runs, _left, proc = run_launcher(marker_body="restart", answers="\n",
-                                      command=command, session_id="0673eda5")
-
-    assert said.read_text(encoding="ascii").splitlines() == launches, proc.stderr
 
 
 def test_a_fresh_marker_relaunches_the_session_in_place(run_launcher):

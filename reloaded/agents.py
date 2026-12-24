@@ -99,9 +99,10 @@ class Agent:
     # Terminal 1.24: `wt --title` keeps it, UIA returns it, and the tab strip
     # draws nothing for it. See `tab_label` and `title_kind`.
     title_mark: str = ""
-    # What runs in the background rather than as a session: subcommands, and
-    # options given first. Such a process has this kind's image name and a
-    # directory of its own, and is nobody's tab: discovery skips it.
+    # What runs in the background rather than as a session: a subcommand, or
+    # for a kind without `subcommands`, the first argument. Such a process has
+    # this kind's image name and a directory of its own, and is nobody's tab:
+    # discovery skips it.
     services: tuple = ()
     # The flag that gives a session a server of its own instead of a shared
     # one, which reloaded adds to every launch of this kind. See `own_server`.
@@ -484,11 +485,11 @@ def bringing_back(kind, command: str, session_id: str, alone: bool) -> str:
 
     By name (`resuming_exactly`): its command names the one it started in,
     which `/clear` leaves behind, or the directory's latest, which may be
-    another session's. But the only session of its kind there (`alone`) that
-    follows the latest goes on following it. Its tab's loop starts it again
-    with this same command for as long as the tab is open, and a name would
-    go back to the conversation from before the next `/clear`. The tab's
-    first launch is by name all the same (deploy.launcher_command).
+    another session's. But where no other session of its kind is running or
+    parked there (`alone`), one that follows the latest goes on following it.
+    Its tab's loop starts it again with this same command for as long as the
+    tab is open, and a name would go back to the conversation from before the
+    next `/clear`.
 
     One that could not be read stays "": in its place, the kind's default
     would be saved as what the session was running, and Codex's turns off
@@ -651,13 +652,12 @@ def _ps_arg(arg: str) -> str:
 
     A plain token is left alone, which keeps the common case (`resume`,
     `--last`) readable in a saved layout. Anything else is single-quoted
-    (pwsh.literal), which nothing inside can escape - and so is `--%`, which
-    bare stops PowerShell from parsing what comes after it.
+    (pwsh.literal), which nothing inside can escape.
 
     Double quotes would not do: PowerShell expands `$` inside them, so a
     captured argument holding `$(...)` would have run rather than been passed.
     """
-    if arg != "--%" and arg and _SAFE_ARG.fullmatch(arg):
+    if arg and _SAFE_ARG.fullmatch(arg):
         return arg
     return pwsh.literal(arg)
 

@@ -64,25 +64,26 @@ def by_key(records: list[Record]) -> dict[tuple[str, str], Record]:
     return {r.key: r for r in records}
 
 
-def owners(lo: Layout, records: dict) -> dict[tuple[str, str], Tab]:
+def owners(lo: Layout, records: dict, besides=()) -> dict[tuple[str, str], Tab]:
     """The tab of `lo` that each of `records` (by_key) is about, by its key.
 
-    One record is one tab: of its directory's tabs of its kind, the one in the
-    conversation the record takes back, else the one saved parked, else the
-    first. The flag comes second because it is only as fresh as the last
-    capture. The others are ordinary sessions.
+    One record is one tab: of its directory's tabs of its kind, one in the
+    conversation the record takes back, before one that is not; of those, one
+    saved parked; of those, the first. The flag comes second because it is
+    only as fresh as the last capture. The others are ordinary sessions, as is
+    any tab whose id() is in `besides`.
     """
-    out: dict = {}
-    for its in (lambda tab, takes_back: takes_back and tab.conversation == takes_back,
-                lambda tab, _: tab.parked,
-                lambda tab, _: True):
-        for tab in lo.tabs():
-            key = session_key(tab)
-            record = records.get(key)
-            if record is not None and key not in out and its(
-                    tab, conversation(record.agent, record.command)):
-                out[key] = tab
-    return out
+    alike: dict = {}
+    for tab in lo.tabs():
+        if session_key(tab) in records and id(tab) not in besides:
+            alike.setdefault(session_key(tab), []).append(tab)
+
+    def fit(tab: Tab, record: Record) -> tuple[bool, bool]:
+        takes_back = conversation(record.agent, record.command)
+        return bool(takes_back) and tab.conversation == takes_back, tab.parked
+
+    return {key: max(tabs, key=lambda tab: fit(tab, records[key]))
+            for key, tabs in alike.items()}
 
 
 def is_open(record: Record, table) -> bool:

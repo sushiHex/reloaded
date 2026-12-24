@@ -63,6 +63,7 @@ def build_layout(
     previous: Layout | None = None,
     parked: dict | None = None,
     captured: dict | None = None,
+    handed_off=(),
 ) -> Layout:
     """One tab per live session, in the window its tab is in.
 
@@ -79,6 +80,9 @@ def build_layout(
 
     `captured`, where given, is filled with the tab each session got, by pid:
     what a layout does not record, and a restart needs to know.
+
+    `handed_off` holds the (directory, kind) of every parked record, its tab
+    open or not: the latest conversation there may be that one.
     """
     parked = parked or {}
     pool = sorted(sessions, key=lambda s: s.started)
@@ -157,7 +161,8 @@ def build_layout(
             tab = Tab(cwd=cwd, title=title, low_confidence=low, agent=session.kind,
                       command=agents.bringing_back(
                           session.kind, discover.session_command(session.pid), thread,
-                          alone=alike[norm(session.cwd), session.kind] == 1),
+                          alone=alike[norm(session.cwd), session.kind] == 1
+                          and (norm(session.cwd), session.kind) not in handed_off),
                       session_id=thread)
             tab_objs.append(tab)
             if captured is not None:
@@ -333,10 +338,11 @@ def capture_live(
             for r in open_records.values()]
 
     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    by_key = parked_mod.by_key(records)
     fresh = build_layout(windows_data, monitors, title_map, found, repos_root,
                          now_iso, previous=previous, parked=open_records,
-                         captured=captured)
-    return merge_pinned(carry_parked(fresh, previous, parked_mod.by_key(records)), previous)
+                         captured=captured, handed_off=by_key)
+    return merge_pinned(carry_parked(fresh, previous, by_key), previous)
 
 
 def carry_parked(fresh: Layout, previous: Layout | None, records: dict) -> Layout:

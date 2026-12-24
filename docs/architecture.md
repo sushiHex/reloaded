@@ -80,14 +80,14 @@ its session showed which one it was in (`discover.held_threads`):
   comes back by its command, as before.
 
 The command is saved naming that conversation (`agents.bringing_back`), with one
-exception: the only Claude in a directory that runs `--continue` keeps it. Its
-tab opens the saved conversation by name once, because another session's may be
-the latest by then. After that, Enter and a restart request run `--continue`: a
-name would go back to the conversation from before the next `/clear`. A tab
-whose command names a conversation does go back to it on Enter. Named restart
-reads the conversation while the session runs, and asks a loop whose command
-names another for the right one. Where the session's command line cannot be
-read it asks the loop for its own command, and never makes one up.
+exception: a Claude that runs `--continue` keeps it where no other Claude is
+running or parked in its directory. Its tab's Enter prompt runs the same command
+for as long as the tab is open, and a name would go back to the conversation
+from before the next `/clear`. A tab whose command names a conversation does go
+back to it on Enter. Named restart reads the conversation while the session
+runs, and asks a loop whose command names another for the right one. Where the
+session's command line cannot be read it asks the loop for its own command, and
+never makes one up.
 
 `up` and `status` use the same IDs to tell which of several saved tabs of one
 directory and kind are running (`deploy.tab_states`): first those whose
@@ -156,7 +156,8 @@ certain. The refusal therefore lands before the save and before any keystroke.
 A session the capture missed that was never saved refuses nothing. So a full
 restart works out its relaunch first, and exits only the sessions whose own tab
 that starts again (`deploy.brought_back`): not one the capture has no tab for,
-one whose directory is gone, or one whose tab a parked conversation takes.
+one whose directory is gone, or a Codex whose conversation is not known and
+whose command resumes none.
 `--force` accepts the
 capture deliberately in both commands; for a restart the message names
 `restart <repo>`, which takes no capture, before it names `--force`.
