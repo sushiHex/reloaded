@@ -62,6 +62,8 @@ def build_layout(
     now_iso: str,
     previous: Layout | None = None,
     parked: dict | None = None,
+    captured: dict | None = None,
+    handed_off=(),
 ) -> Layout:
     """One tab per live session, in the window its tab is in.
 
@@ -75,10 +77,17 @@ def build_layout(
     `parked` (shell pid -> parked.Record) names the sessions in `sessions`
     that are a parked tab's shell rather than an agent: placed the same way,
     saved as parked, with the command its record takes back.
+
+    `captured`, where given, is filled with the tab each session got, by pid:
+    what a layout does not record, and a restart needs to know.
+
+    `handed_off` holds the (directory, kind) of every parked record, its tab
+    open or not: the latest conversation there may be that one.
     """
     parked = parked or {}
     pool = sorted(sessions, key=lambda s: s.started)
     live = {norm(s.cwd) for s in pool}
+    alike = Counter((norm(s.cwd), s.kind) for s in pool)
     # Once each, across the whole layout: two titles can resolve to one
     # session, and a duplicate would launch it twice against one transcript.
     taken: set[int] = set()
@@ -146,13 +155,18 @@ def build_layout(
                                     parked=True))
                 return
             # The command is read off the live process so the tab comes back
-            # with the flags it was actually running, and the conversation
-            # when the process says which, with no other in the running.
-            held = discover.held_threads(session.pid, session.kind)
-            tab_objs.append(Tab(cwd=cwd, title=title, low_confidence=low,
-                                agent=session.kind,
-                                command=discover.session_command(session.pid),
-                                session_id=held[0] if len(held) == 1 else ""))
+            # with the flags it was actually running, and in the conversation
+            # it is in when the process says which.
+            thread = discover.held_thread(session.pid, session.kind)
+            tab = Tab(cwd=cwd, title=title, low_confidence=low, agent=session.kind,
+                      command=agents.bringing_back(
+                          session.kind, discover.session_command(session.pid), thread,
+                          alone=alike[norm(session.cwd), session.kind] == 1
+                          and (norm(session.cwd), session.kind) not in handed_off),
+                      session_id=thread)
+            tab_objs.append(tab)
+            if captured is not None:
+                captured[session.pid] = tab
 
         # Placed by a title that does not say which kind it holds.
         unmarked = set()
@@ -270,13 +284,15 @@ def capture_live(
     *,
     title_map: dict[str, str] | None = None,
     sessions: list | None = None,
+    captured: dict | None = None,
 ) -> Layout:
     """Snapshot the current arrangement. Raises if the UIA scan fails.
 
     ``title_map``/``sessions`` let a caller that already computed them
     (restart reuses the same snapshot for both the capture and the teardown
     plan right after it) pass them straight through instead of paying for the
-    process walk and the transcript-corpus walk a second time.
+    process walk and the transcript-corpus walk a second time. ``captured``
+    is build_layout's.
     """
     monitors = win32.list_monitors()
     # Every session, each placed in its window - not one per directory.
@@ -322,12 +338,14 @@ def capture_live(
             for r in open_records.values()]
 
     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    by_key = parked_mod.by_key(records)
     fresh = build_layout(windows_data, monitors, title_map, found, repos_root,
-                         now_iso, previous=previous, parked=open_records)
-    return merge_pinned(carry_parked(fresh, previous, {r.key for r in records}), previous)
+                         now_iso, previous=previous, parked=open_records,
+                         captured=captured, handed_off=by_key)
+    return merge_pinned(carry_parked(fresh, previous, by_key), previous)
 
 
-def carry_parked(fresh: Layout, previous: Layout | None, parked_keys: set) -> Layout:
+def carry_parked(fresh: Layout, previous: Layout | None, records: dict) -> Layout:
     """Keep each parked tab the capture did not place - closed, not yet
     reopened after a restart, or in a window whose tabs could not be read -
     where it was saved.
@@ -335,25 +353,37 @@ def carry_parked(fresh: Layout, previous: Layout | None, parked_keys: set) -> La
     Nothing live says where it is, so it goes back to its saved window: the
     capture's window holding most of that window's other tabs, or, where none
     does, the saved window itself, geometry and all - not whichever window
-    now sits at its position. `parked_keys` holds the (normalized cwd, kind)
-    of every record.
+    now sits at its position. `records` (parked.by_key) holds every record.
+
+    Which tab a record is of, see parked.owners. Another of its directory and
+    kind that was captured is taken for it, unless that is known to be wrong:
+    this one was saved as parked, or in the conversation its record takes
+    back, and every captured one was seen in another.
     """
-    if previous is None or not parked_keys:
+    if previous is None or not records:
         return fresh
 
-    present = {session_key(t) for t in fresh.tabs()}
+    owner = parked_mod.owners(previous, records)
+
+    def placed(tab: Tab, key) -> bool:
+        captured = [t for t in fresh.tabs() if session_key(t) == key]
+        takes_back = agents.conversation(key[1], records[key].command)
+        return bool(captured) and not (
+            takes_back and (tab.parked or tab.conversation == takes_back)
+            and all(not t.parked and t.session_id not in ("", takes_back)
+                    for t in captured))
+
     for old_window in previous.windows:
         target = None
         for slot, tab in enumerate(old_window.tabs):
             key = session_key(tab)
-            if key not in parked_keys or key in present:
+            if owner.get(key) is not tab or placed(tab, key):
                 continue
             if target is None:
-                others = [t for t in old_window.tabs if session_key(t) not in parked_keys]
+                others = [t for t in old_window.tabs if session_key(t) not in records]
                 target = matching_window(others, fresh.windows) if others else None
                 if target is None:
                     target = replace(old_window, tabs=[])
                     fresh.windows.append(target)
             target.tabs.insert(min(slot, len(target.tabs)), replace(tab, parked=True))
-            present.add(key)
     return fresh

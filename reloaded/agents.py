@@ -67,6 +67,9 @@ class Agent:
     # For a kind that names its conversation with a subcommand instead -
     # `codex resume <id>` - that subcommand. See `resuming_exactly`.
     resume_subcommand: str = ""
+    # Options the CLI takes only with a new conversation, and refuses beside
+    # `resume_subcommand`: dropped with the rest by `resuming_exactly`.
+    new_only_flags: tuple = ()
     # The variable a session hands the commands it runs naming its
     # conversation, and the one naming its own pid, where it hands one.
     # See relaunch._session_id.
@@ -76,6 +79,9 @@ class Agent:
     # where it holds one - which is how capture learns which conversation a
     # tab is in. See discover.held_threads.
     held_record_prefix: str = ""
+    # For a kind that holds none but keeps a record of each running session,
+    # named by its pid: the folder they are in. See discover._recorded_thread.
+    process_records_dir: str = ""
     # Options that take no value, that take every value after them, and that
     # take one only if it does not look like an option. Any other option takes
     # the next argument whatever it looks like. See `_roles`, which tells an
@@ -87,19 +93,16 @@ class Agent:
     # `resume_by_id` flag given no id - which opens a picker. See
     # `resuming`, and `fresh` for a directory with none.
     resume_latest: str = ""
-    # Whether transcript.py's torn-tail guard has been verified against this
-    # kind's session records. Repair ends in a truncation, so running it on an
-    # unverified format is a guess with a destructive edit on the end.
-    repairs_transcripts: bool = False
     # One zero-width character ending the title of every tab reloaded opens
     # for this kind - the only thing that tells a directory's Claude tab from
     # its Codex one, which otherwise carry the same name (#77). Measured on
     # Terminal 1.24: `wt --title` keeps it, UIA returns it, and the tab strip
     # draws nothing for it. See `tab_label` and `title_kind`.
     title_mark: str = ""
-    # Subcommands that run in the background rather than as a session. Such a
-    # process has this kind's image name and a directory of its own, and is
-    # nobody's tab: discovery skips one whose subcommand is listed.
+    # What runs in the background rather than as a session: a subcommand, or
+    # for a kind without `subcommands`, the first argument. Such a process has
+    # this kind's image name and a directory of its own, and is nobody's tab:
+    # discovery skips it.
     services: tuple = ()
     # The flag that gives a session a server of its own instead of a shared
     # one, which reloaded adds to every launch of this kind. See `own_server`.
@@ -157,14 +160,16 @@ CLAUDE = Agent(
     # a new conversation: `resuming_exactly` has to drop it with the rest.
     resume_tokens=("--continue", "-c", "--resume", "-r", "--fork-session"),
     sessions_dir=os.path.join(_claude_home(), "projects"),
-    repairs_transcripts=True,
+    process_records_dir=os.path.join(_claude_home(), "sessions"),
     resume_by_id=("--resume", "-r"),
-    # From `claude --help`, 2.1.296: every option with no <value> or [value],
-    # every one whose value is <values...>, and every one whose value is
-    # [value]. A flag added later reads as taking the next argument, which at
+    # From `claude --help`, 2.1.296 and 2.1.358: every option with no <value>
+    # or [value], every one whose value is <values...>, and every one whose
+    # value is [value]. `--rc` is `--remote-control`, which the help does not
+    # say. A flag added later reads as taking the next argument, which at
     # worst keeps a prompt or hides a resume flag - never drops a value.
     bare_flags=(
-        "--allow-dangerously-skip-permissions", "--ax-screen-reader",
+        "--allow-account-switch", "--allow-dangerously-skip-permissions",
+        "--ax-screen-reader",
         "--background", "--bare", "--bg", "--brief", "--chrome", "--continue",
         "--dangerously-skip-permissions", "--desktop", "--disable-slash-commands",
         "--exclude-dynamic-system-prompt-sections", "--fork-session",
@@ -179,9 +184,14 @@ CLAUDE = Agent(
         "--tools"),
     optional_flags=(
         "--cloud", "--debug", "--from-pr", "--prompt-suggestions",
-        "--remote-control", "--resume", "--teleport", "--worktree",
+        "--rc", "--remote-control", "--resume", "--teleport", "--worktree",
         "-d", "-r", "-w"),
     resume_latest="--continue",
+    # `/background` moves a session to a daemon, which runs it under a process
+    # that keeps its terminal: `claude.exe --bg-pty-host <pipe> ... --
+    # claude.exe --session-id ...`, in the session's directory, with no parent
+    # left (measured, 2.1.357).
+    services=("--bg-pty-host", "daemon"),
     session_id_env="CLAUDE_CODE_SESSION_ID",
     session_pid_env="CLAUDE_PID",
     title_mark="​",  # ZERO WIDTH SPACE
@@ -226,6 +236,11 @@ CODEX = Agent(
     # go with it when `resuming_exactly` names one.
     resume_tokens=("resume", "--last", "--all", "--include-non-interactive"),
     resume_subcommand="resume",
+    # "`--worktree` supports new interactive sessions, `codex fork`, ..."
+    # (cli/src/main.rs, rust-v0.180.0): `codex resume <id> --worktree` exits.
+    # Without it, Codex asks whether to work in the conversation's own
+    # directory, the worktree (tui/src/session_resume.rs).
+    new_only_flags=("--worktree",),
     # The root session's id, measured in a tool call's environment (0.162.1)
     # and equal to its thread id there. A subagent's own thread is
     # CODEX_THREAD_ID; restarting the tab means its root. No pid comes with
@@ -355,10 +370,31 @@ def resuming_exactly(kind, command: str, session_id: str) -> str:
     (program, _value), *args = _ps_tokens(command or agent.launch)
     kept = [text for (text, _value), (role, option)
             in zip(args, _roles(agent, [value for _text, value in args]))
-            if role != "word" and option not in agent.resume_tokens]
+            if role != "word"
+            and option not in agent.resume_tokens + agent.new_only_flags]
     if agent.resume_subcommand:
         return " ".join([program, agent.resume_subcommand, session_id] + kept)
     return " ".join([program] + kept + [agent.resume_by_id[0], session_id])
+
+
+def conversation(kind, command: str) -> str:
+    """The conversation `command` comes back to, or "" where it names none: it
+    resumes the latest, opens a picker or starts a new one, as a fork does."""
+    agent = for_kind(kind)
+    values = [value for _text, value in _ps_tokens(command)[1:]]
+    roles = _roles(agent, values)
+    named = ""
+    if agent.resume_subcommand:
+        words = [value for value, (role, _o) in zip(values, roles) if role == "word"]
+        # Beside `--last`, a word after the subcommand is a prompt.
+        if words[:1] == [agent.resume_subcommand] and ("option", "--last") not in roles:
+            named = words[1] if len(words) > 1 else ""
+    for value, (role, option) in zip(values, roles):
+        if option in agent.resume_by_id:
+            named = value if role == "value" else value[len(option):].lstrip("=")
+    if ("option", "--fork-session") in roles:
+        return ""
+    return named if _SESSION_ID.fullmatch(named) else ""
 
 
 def resuming(kind, command: str) -> str:
@@ -398,7 +434,7 @@ def resuming(kind, command: str) -> str:
     for i, ((text, value), (role, option)) in enumerate(zip(tokens[1:], roles)):
         if role == "word":
             continue  # the opening prompt: resuming would send it again
-        if (role == "option" and option in agent.resume_by_id and "=" not in value
+        if (role == "option" and option in agent.resume_by_id and value == option
                 and roles[i + 1:i + 2] != [("value", option)]):
             text = agent.resume_latest  # bare: the picker
         kept.append(text)
@@ -437,6 +473,33 @@ def fresh(kind, invocation: str) -> str:
                                               and option in agent.resume_tokens)])
 
 
+def follows_latest(kind, command: str) -> bool:
+    """Whether reloaded launches `command` into whatever its directory's latest
+    conversation is by then (`resuming`), not into one it names."""
+    return bool(fresh(kind, launching(kind, command)))
+
+
+def bringing_back(kind, command: str, session_id: str, alone: bool) -> str:
+    """The command that brings back a session running `command` and seen in
+    conversation `session_id`.
+
+    By name (`resuming_exactly`): its command names the one it started in,
+    which `/clear` leaves behind, or the directory's latest, which may be
+    another session's. But where no other session of its kind is running or
+    parked there (`alone`), one that follows the latest goes on following it.
+    Its tab's loop starts it again with this same command for as long as the
+    tab is open, and a name would go back to the conversation from before the
+    next `/clear`.
+
+    One that could not be read stays "": in its place, the kind's default
+    would be saved as what the session was running, and Codex's turns off
+    approvals and the sandbox.
+    """
+    if not command or alone and follows_latest(kind, command):
+        return command
+    return resuming_exactly(kind, command, session_id)
+
+
 def own_server(kind, command: str) -> str:
     """`command` with the kind's `own_server_flag`, as reloaded launches it.
 
@@ -466,7 +529,7 @@ def own_server(kind, command: str) -> str:
         return command
     roles = _roles(agent, values)
     first = next((i for i, (role, _o) in enumerate(roles) if role == "word"), None)
-    word = values[first].lower() if first is not None else ""
+    word = values[first] if first is not None else ""
     if word in agent.subcommands and word not in agent.session_subcommands:
         return command
     at = first + 2 if word in agent.session_subcommands else 1
@@ -477,10 +540,11 @@ def own_server(kind, command: str) -> str:
 def subcommand(kind, argv: list) -> str:
     """The subcommand `argv` runs, "" for none: its first argument that is
     no option and no option's value - `codex -c x=1 app-server` runs
-    app-server."""
+    app-server. As written: the CLIs match one by case, so `codex UPDATE` is
+    a session with a prompt."""
     words = [value for value, (role, _o) in zip(argv[1:], _roles(for_kind(kind), argv[1:]))
              if role == "word"]
-    return words[0].lower() if words else ""
+    return words[0] if words else ""
 
 
 def _roles(agent: Agent, values: list) -> list:
@@ -495,6 +559,12 @@ def _roles(agent: Agent, values: list) -> list:
     option: `--debug --version` printed the version. A variadic one takes
     each argument up to the next option. Judged by look alone, a value spelled
     like a resume flag - `--append-system-prompt -c` - was taken for one (#68).
+
+    A value can be part of its option's own argument: after `=`, or straight
+    after a short one (`-mgpt-5`; measured, Codex 0.180.0 reads `-sbogus` as
+    `--sandbox bogus`). Such an option takes nothing more. Read as taking the
+    next argument, `codex resume -mgpt-5 --last` kept its `--last` beside the
+    conversation it was made to name.
     """
     roles, option, takes = [], "", "none"
     for value in values:
@@ -505,8 +575,10 @@ def _roles(agent: Agent, values: list) -> list:
             break
         elif value.startswith("-"):
             option = value.split("=", 1)[0]
+            if not option.startswith("--"):
+                option = option[:2]
             roles.append(("option", option))
-            takes = ("none" if "=" in value or option in agent.bare_flags
+            takes = ("none" if value != option or option in agent.bare_flags
                      else "every" if option in agent.variadic_flags
                      else "maybe" if option in agent.optional_flags else "one")
         else:

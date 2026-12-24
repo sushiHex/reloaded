@@ -17,7 +17,7 @@ it; `keys` refuses to run under it (MSYSTEM set).
 `setup` backs up the default layout first. Periodic capture saves the smoke
 tabs into it while they run, so `teardown` puts the backup back, after
 checking that nothing but smoke tabs changed. It also deletes the fixtures
-and their Claude transcript folders, and lists the trust entries the agents
+and their Claude transcripts, and lists the trust entries the agents
 recorded for them - those files are the agents' own and are left alone.
 """
 from __future__ import annotations
@@ -101,8 +101,9 @@ def setup(*specs: str) -> None:
     """Repos under ~/reloaded-smoke, one per `name:kind`, none with a
     conversation, and a one-window layout `smoke` holding them in order.
     With `--fake` first, each tab runs tools/fake_agent.cs in place of its
-    agent. Refused while a backup exists: by then the default layout may hold
-    smoke tabs, and backing that up would lose the clean copy."""
+    agent. Refused while the root exists. From an earlier run, its backup may
+    be the only clean copy of the default layout. From anything else, teardown
+    would delete what is in it, conversations held there included."""
     # Real agents cost model turns, and a real Codex on the shared daemon
     # ended up showing the maintainer's live thread (#87), so they are asked
     # for by name, never the default.
@@ -110,10 +111,16 @@ def setup(*specs: str) -> None:
         sys.exit("say `--fake` (no real agent) or `--real` first")
     fake = specs[0] == "--fake"
     specs = specs[1:]
-    if BACKUP.exists():
-        sys.exit(f"{BACKUP} exists: `teardown` the last run first")
+    if ROOT.exists():
+        sys.exit(f"{ROOT} exists: `teardown` the last run first, which deletes "
+                 "it - or move it, if it is not a smoke run's")
+    if layout_path("smoke").exists():
+        sys.exit(f"{layout_path('smoke')} exists, and `teardown` would delete it")
+    for spec in specs:
+        if not _is_smoke(str(ROOT / spec.partition(":")[0])):
+            sys.exit(f"{spec} is not under {ROOT}")
+    BACKUP.parent.mkdir(parents=True)
     fakes = _build_fakes() if fake else None
-    BACKUP.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(layout_path(), BACKUP)
     print("backed up default.json", _digest(BACKUP))
     tabs_ = []
@@ -144,6 +151,22 @@ def setup(*specs: str) -> None:
 def _sessions() -> list:
     return sorted((s for s in discover.sessions() if _is_smoke(s.cwd)),
                   key=lambda s: s.cwd)
+
+
+def _agents() -> list:
+    """(pid, name, directory) of every agent process in a fixture: a session
+    moved to the background too, which is in no tab and so none of
+    `_sessions`."""
+    found = []
+    for pid, p in win32.process_table().items():
+        proc = discover.opened(pid, p.created) if p.name.lower() in agents.BY_PROCESS else None
+        try:
+            cwd = proc.cwd() if proc else ""
+        except Exception:
+            continue
+        if cwd and _is_smoke(cwd):
+            found.append((pid, p.name, cwd))
+    return sorted(found)
 
 
 def wait(want: str = "1", timeout: str = "60") -> None:
@@ -213,34 +236,68 @@ def end() -> None:
     ends."""
     import psutil
 
-    for s in _sessions():
-        root = psutil.Process(s.pid)
-        for p in root.children(recursive=True) + [root]:
+    for pid, name, cwd in _agents():
+        try:
+            root = psutil.Process(pid)
+            tree = root.children(recursive=True) + [root]
+        except psutil.NoSuchProcess:
+            continue  # with the tree of one before it
+        for p in tree:
             try:
                 p.terminate()
             except psutil.NoSuchProcess:
                 pass
-        print(f"stopped {s.kind} {s.cwd} (pid {s.pid})")
+        print(f"stopped {name} {cwd} (pid {pid})")
 
 
 def _real_tabs(path: pathlib.Path) -> list:
     """Each window's tabs, in order, without the smoke ones - and without
-    the window order, which the smoke window can shift. Raw, not through
-    layout.load: a field it would default reads as a change here, and a
-    change is what keeps the backup from being copied over the layout."""
+    the window order, which the smoke window can shift. Whole and raw, not
+    through layout.load: a field left out here, or one it would default, is a
+    change the backup would be copied over."""
     lo = json.loads(path.read_text(encoding="utf-8"))
-    windows = [tuple((norm(t["cwd"]), t.get("agent"), t.get("command"))
-                     for t in w["tabs"] if not _is_smoke(t["cwd"]))
+    windows = [[json.dumps(t, sort_keys=True)
+                for t in w["tabs"] if not _is_smoke(t["cwd"])]
                for w in lo["windows"]]
     return sorted(w for w in windows if w)
 
 
+def _delete_conversations(repo: str) -> None:
+    """Delete the Claude conversations held in smoke repo `repo`, and their
+    folder once it holds nothing else.
+
+    Each by the directory it records, never by its folder: Claude names one
+    by replacing every character but a letter or digit, so a repo beside the
+    root called `reloaded-smoke-alpha` shares `reloaded-smoke/alpha`'s (#109).
+    """
+    folder = agents.conversations_dir("claude", repo)
+    if not folder or not os.path.isdir(folder):
+        return
+    folder = pathlib.Path(folder)
+    for transcript in folder.glob("*.jsonl"):
+        info = discover.read_transcript_info(transcript, need_title=False)
+        if info is None or not _is_smoke(info.cwd):
+            continue
+        # Its subagents and tool results are in a folder of its name.
+        shutil.rmtree(transcript.with_suffix(""), ignore_errors=True)
+        transcript.unlink()
+    try:
+        folder.rmdir()  # fails unless it is empty
+        print("removed", folder.name)
+    except OSError:
+        print(f"left {folder}: it holds more than the smoke run's conversations")
+
+
 def teardown() -> None:
     """Put the default layout back, if only smoke tabs changed in it; delete
-    the fixtures, the smoke layout and their transcript folders; list what
-    the agents themselves kept about them."""
-    if _sessions():
+    the smoke repos' transcripts, the smoke layout that names them, and the
+    fixtures; list what the agents themselves kept about them."""
+    if _agents():
         sys.exit("smoke sessions are still running; `end` them first")
+    # Made by `setup` and deleted last, below: without it, nothing says that a
+    # smoke run made this root, or the smoke layout.
+    if not BACKUP.parent.exists():
+        sys.exit(f"no smoke run at {ROOT}; nothing deleted")
     live = layout_path()
     # The backup lives under the root, so a teardown stopped by a fixture
     # held open has already restored and lost it: run again, it only cleans.
@@ -252,22 +309,24 @@ def teardown() -> None:
         print("default.json restored", _digest(live))
     else:
         print("no backup: default.json was restored by an earlier teardown")
-    layout_path("smoke").unlink(missing_ok=True)
+    smoke = layout_path("smoke")
+    if smoke.exists():
+        for tab in layout.load(smoke).tabs():
+            _delete_conversations(tab.cwd)
+        smoke.unlink()
     # An agent's MCP servers can outlive it by a few seconds, holding a
     # fixture as their working directory.
     for _ in range(10):
-        shutil.rmtree(ROOT, ignore_errors=True)
+        for made in ROOT.glob("*"):
+            if made != BACKUP.parent:
+                shutil.rmtree(made, ignore_errors=True)
+        if not [p for p in ROOT.glob("*") if p.is_dir() and p != BACKUP.parent]:
+            shutil.rmtree(ROOT, ignore_errors=True)
         if not ROOT.exists():
             break
         time.sleep(2)
     else:
         sys.exit(f"{ROOT} is still held open; delete it once its processes exit")
-    # Named by Claude's own rule, of which the root's folder is the prefix.
-    prefix = pathlib.Path(agents.conversations_dir("claude", str(ROOT))).name.lower() + "-"
-    for folder in pathlib.Path(agents.CLAUDE.sessions_dir).iterdir():
-        if folder.name.lower().startswith(prefix):
-            shutil.rmtree(folder)
-            print("removed", folder.name)
     for kept in (HOME / ".claude.json", pathlib.Path(agents._codex_home()) / "config.toml"):
         if kept.exists() and "reloaded-smoke" in kept.read_text(encoding="utf-8").lower():
             print(f"left in {kept}: trust entries for the deleted fixtures")

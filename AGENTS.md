@@ -34,6 +34,8 @@ Follow history's Conventional Commit style: `fix(tabs): confirm tab focus`, `fea
 
 ## State & Compatibility
 
+Read a session's conversation only through `discover.held_thread`, and never write a transcript: Claude Code resumes a damaged one itself. Teardown acts on a tab only where exactly one session fits it, and a full restart only on sessions its relaunch starts again (`deploy.brought_back`); leave the rest running and name them.
+
 Runtime layouts, logs, and restart markers live under `~/.reloaded/`. Keep local state out of commits. Preserve atomic layout writes and backward-compatible defaults: `layout.py`'s dataclasses are the file format, so a new persisted field needs a default, and an entry in `layout._READERS` if JSON does not hold its type.
 
 A tab's loop keeps the PowerShell it was launched with. Send restart and stop requests only to the shell's own marker (`shell-<pid>.marker`), and raise `discover.LOOP_VERSION` whenever what is written there, or how the loop reads it, changes. Branch on `discover.Shell.loop`: a loop of another version is refused with advice to reopen the tab, and hand-started shells are brought back through `relaunch.bring_back_into_shell`.

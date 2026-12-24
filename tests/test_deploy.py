@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from collections import Counter
-
 import pytest
 
 import reloaded.deploy as deploy_mod
@@ -11,15 +9,17 @@ from reloaded.deploy import (
     LaunchResult,
     PlanEntry,
     execute,
+    human_size,
     launch_window,
     launcher_command,
     open_tab,
     plan_deploy,
     wt_argvs,
 )
-from conftest import MONITORS, make_layout as _layout, make_window as _window
+from conftest import MONITORS, census_of, make_layout as _layout, make_window as _window
 
 from reloaded.agents import tab_label
+from reloaded.discover import Census
 from reloaded.layout import LAYOUT_VERSION, Layout, Monitor, Tab, Window
 from reloaded.paths import norm, shell_marker, shell_marker_parts
 from reloaded.pwsh import literal
@@ -167,9 +167,9 @@ def test_each_planned_window_gets_its_own_name():
         _window([0, 0, 800, 600], [Tab(cwd=r"C:\repos\a", title="a")]),
         _window([900, 0, 800, 600], [Tab(cwd=r"C:\repos\b", title="b")]),
     ])
-    names = [entry.argv[2] for entry in plan_deploy(lo, Counter(), MONITORS, {})]
+    names = [entry.argv[2] for entry in plan_deploy(lo, Census({}), MONITORS, {})]
     assert len(set(names)) == 2
-    assert names != [entry.argv[2] for entry in plan_deploy(lo, Counter(), MONITORS, {})]
+    assert names != [entry.argv[2] for entry in plan_deploy(lo, Census({}), MONITORS, {})]
 
 
 def test_wt_argv_places_the_window_and_orders_tabs():
@@ -218,9 +218,7 @@ def test_wt_argv_uses_the_equals_form_for_pos_so_a_negative_x_is_not_misparsed()
 def test_plan_omits_a_window_entirely_when_every_tab_is_live():
     tabs = [Tab(cwd=r"C:\repos\demo-app", title="demo-app")]
     lo = _layout([_window([0, 0, 800, 600], tabs)])
-    running = Counter({(norm(r"C:\repos\demo-app"), "claude"): 1})
-    assert plan_deploy(lo, running, MONITORS, {}) == []
-    assert sum(running.values()) == 1, "the caller's count was spent"
+    assert plan_deploy(lo, census_of({r"C:\repos\demo-app": 1}), MONITORS, {}) == []
 
 
 def test_plan_staggers_delays_globally_across_windows():
@@ -229,7 +227,7 @@ def test_plan_staggers_delays_globally_across_windows():
             Tab(cwd=r"C:\repos\a", title="a"), Tab(cwd=r"C:\repos\b", title="b")]),
         _window([900, 0, 800, 600], [Tab(cwd=r"C:\repos\c", title="c")]),
     ])
-    plan = plan_deploy(lo, Counter(), MONITORS, {})
+    plan = plan_deploy(lo, Census({}), MONITORS, {})
     assert plan[0].delays == [0, 4]
     assert plan[1].delays == [8], "the index must continue across windows, not reset"
 
@@ -242,7 +240,7 @@ def test_plan_clamps_a_rect_whose_monitor_disappeared():
                         state="normal", dpi=96,
                         tabs=[Tab(cwd=r"C:\repos\a", title="a")])],
     )
-    plan = plan_deploy(lo, Counter(), MONITORS, {})  # only DISPLAY1 available now
+    plan = plan_deploy(lo, Census({}), MONITORS, {})  # only DISPLAY1 available now
     x, y, w, h = plan[0].rect
     assert x + w <= 2560, "must be pulled onto the surviving monitor"
 
@@ -297,7 +295,7 @@ def test_plan_entries_carry_a_position_derived_window_id():
         _window([0, 0, 800, 600], [Tab(cwd=r"C:\repos\a", title="a")]),
         _window([900, 0, 800, 600], [Tab(cwd=r"C:\repos\b", title="b")]),
     ])
-    plan = plan_deploy(lo, Counter(), MONITORS, {})
+    plan = plan_deploy(lo, Census({}), MONITORS, {})
     assert [e.id for e in plan] == ["w1", "w2"]
 
 
@@ -360,10 +358,16 @@ def test_new_tab_args_uses_whatever_shell_executable_resolves_to(monkeypatch):
     assert "pwsh" not in args
 
 
+def test_human_size_formats_megabytes_and_gigabytes():
+    assert human_size(1024 * 1024) == "1 MB"
+    assert human_size(483 * 1024 * 1024) == "483 MB"
+    assert human_size(2 * 1024 * 1024 * 1024) == "2.0 GB"
+
+
 def test_plan_passes_transcript_size_through_to_the_banner():
     big = 676 * 1024 * 1024
     lo = _layout([_window([0, 0, 800, 600], [Tab(cwd=r"C:\repos\demo-app", title="demo-app")])])
-    plan = plan_deploy(lo, Counter(), MONITORS, {norm(r"C:\repos\demo-app"): big})
+    plan = plan_deploy(lo, Census({}), MONITORS, {norm(r"C:\repos\demo-app"): big})
     assert "676 MB" in " ".join(plan[0].argv)
 
 

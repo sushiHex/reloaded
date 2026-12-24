@@ -5,12 +5,10 @@ UIA timeout to an empty list, `build_layout` drops that window entirely, and
 what looks like a capture is a failed read. Saving it would drop those repos
 from `up`.
 
-A full `restart` performed the same capture and saved it with no such check —
-and the cost there is higher, not lower. Teardown works from live discovery,
-not from the layout, so every running session is exited; the relaunch then
-works from the layout, so the ones the capture missed are closed and never come
-back. The command that exists to put everything back exactly as it was is the
-one that could take it away.
+A full `restart` performed the same capture and saved it with no such check:
+the layout lost them, and so did the desktop, since teardown exited every
+running session and the relaunch brought back only the captured ones. Teardown
+now exits only those too (deploy.brought_back).
 """
 from __future__ import annotations
 
@@ -38,7 +36,7 @@ def restart(monkeypatch, tmp_path):
 
     monkeypatch.setattr(main_mod.teardown_mod, "execute_down", _exited)
     monkeypatch.setattr(main_mod, "_deploy_layout",
-                        lambda lo, args: did.update(deployed=True) or 0)
+                        lambda lo, args, captured: did.update(deployed=True) or 0)
 
     # The capture lost a repo that is still running — a window that read as
     # empty, not a session that went away.
@@ -67,20 +65,12 @@ def test_nothing_is_saved_exited_or_relaunched_on_a_refusal(restart, capsys):
 
 
 def test_the_refusal_says_what_proceeding_would_cost(restart, capsys):
-    """`capture`'s cost is that `up` stops knowing about the repo. A restart's
-    is larger and conditional, and the wording has to carry both halves.
-
-    `plan_down` builds its targets from `tabs.list_tab_items` — the same call
-    that timed out during the capture — so a window still wedged at teardown
-    yields no targets and its sessions survive; one that recovers in between is
-    exited and then not relaunched. The dropped layout entry is certain, the
-    exit is a race, and saying either alone would be wrong.
-    """
+    """The layout loses it, as with `capture`. The session itself does not go."""
     main_mod.cmd_restart(cli_args())
 
     out = capsys.readouterr().out
     assert "dropped from the layout" in out
-    assert "if its window recovers before teardown" in out
+    assert "left running as it is" in out
 
 
 def test_the_refusal_names_the_door_that_is_not_force(restart, capsys):
@@ -158,13 +148,13 @@ def wired(monkeypatch, tmp_path):
     monkeypatch.setattr(main_mod.teardown_mod, "execute_down",
                         lambda *a, **k: did.update(exited=True) or {
                             "exited": [], "timed_out": [], "closed": [], "left_open": []})
-    monkeypatch.setattr(main_mod, "_deploy_layout", lambda lo, args: 0)
+    monkeypatch.setattr(main_mod, "_deploy_layout", lambda lo, args, captured: 0)
     return did
 
 
 def test_a_window_that_read_as_empty_stops_the_restart(wired, monkeypatch, capsys):
     """`beta` is still running, so the capture that missed it failed to read
-    it. Restarting would exit it and never bring it back."""
+    it. Restarting would drop it from the layout."""
     monkeypatch.setattr(main_mod.discover_mod, "sessions", lambda: sessions_at(
         {norm(r"C:\repos\app"): 1, norm(r"C:\repos\beta"): 2}))
 

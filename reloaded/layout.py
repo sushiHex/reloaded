@@ -7,7 +7,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Iterator
 
-from .agents import DEFAULT_KIND
+from .agents import DEFAULT_KIND, conversation
 from .paths import norm, write_atomic
 
 LAYOUT_VERSION = 1
@@ -42,8 +42,8 @@ class Tab:
     # rather than assumed because the flags are the user's choice, and this
     # package's whole premise is putting things back as they were.
     command: str = ""
-    # The conversation the tab was in at capture, for a kind whose sessions
-    # say so (discover.held_threads) - "" where unknown or ambiguous. The
+    # The conversation the tab was in at capture, where its session said so
+    # (discover.held_threads) - "" where unknown or ambiguous. The
     # launch resumes it by id (agents.resuming_exactly): `--last`, the only
     # other choice, gives two tabs in one directory the same conversation.
     session_id: str = ""
@@ -63,6 +63,13 @@ class Tab:
             self.command = ""
         if not self.session_id:
             self.session_id = ""
+
+    @property
+    def conversation(self) -> str:
+        """The conversation this saved tab is of, or "" where nothing names it.
+        Not evidence of the one a running session is in, which only
+        `session_id` is: a command names the one it started in."""
+        return self.session_id or conversation(self.agent, str(self.command))
 
 
 @dataclass
@@ -147,7 +154,7 @@ def tab_flags(t: Tab) -> str:
     ]
     if t.agent and t.agent != DEFAULT_KIND:
         flags.insert(0, t.agent)
-    # Which conversation the launch resumes by name, where capture knew it.
+    # Which conversation capture saw it in, where it knew.
     if t.session_id:
         flags.append(f"thread {t.session_id[:8]}")
     return f"  [{', '.join(flags)}]" if flags else ""

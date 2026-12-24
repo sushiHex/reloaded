@@ -37,7 +37,7 @@ def desk(monkeypatch, tmp_path):
     monkeypatch.setattr(main_mod.teardown_mod, "execute_down", execute_down)
     monkeypatch.setattr(main_mod.tasks_mod, "logon_launcher_installed", lambda: False)
     monkeypatch.setattr(main_mod, "_deploy_layout",
-                        lambda lo, args: desk.events.append(("deploy", lo)) or 0)
+                        lambda lo, args, captured: desk.events.append(("deploy", lo)) or 0)
     return desk
 
 
@@ -115,10 +115,11 @@ def test_a_capture_is_taken_from_the_snapshot_it_returns(monkeypatch, tmp_path):
                        lambda root, previous=None, **kw: got.update(kw) or make_layout([]),
                        sessions=lambda: found, title_to_cwd=lambda index: titles)
 
-    _lo, _path, census, title_map = main_mod._capture_layout(cli_args())
+    _lo, _path, census, title_map, captured = main_mod._capture_layout(cli_args())
 
     assert got["sessions"] is found
     assert got["title_map"] is titles is title_map
+    assert got["captured"] is captured
     assert census.live() == {r"c:\repos\app-a": 1}
 
 
@@ -168,10 +169,14 @@ def test_a_restart_quits_each_session_by_the_kind_its_census_found(
     fake_desktop.window(1, "app")
     fake_processes.add(222, "codex.exe", created=4.0)
     fake_desktop.on_key(lambda tab, key: key == "{Ctrl}c" and fake_processes.end(222))
-    stub_capture_world(monkeypatch, tmp_path, lambda *a, **k: one_window_layout("app"),
+    layout = one_window_layout("app")
+    stub_capture_world(monkeypatch, tmp_path,
+                       lambda *a, captured, **k: captured.update({222: next(layout.tabs())})
+                       or layout,
                        sessions=lambda: [main_mod.discover_mod.Session(
                            222, r"C:\repos\app", "codex", 4.0, None)])
-    monkeypatch.setattr(main_mod, "_deploy_layout", lambda layout, args: 0)
+    monkeypatch.setattr(main_mod.deploy_mod.os.path, "isdir", lambda path: True)
+    monkeypatch.setattr(main_mod, "_deploy_layout", lambda layout, args, captured: 0)
 
     main_mod.cmd_restart(cli_args())
 

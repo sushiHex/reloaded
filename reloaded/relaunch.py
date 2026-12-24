@@ -139,9 +139,9 @@ def relaunch(pid: int, cwd: str, kind: str, *, dry_run: bool = False,
         return 1
     try:
         command = _resume_command(session, kind)
-    except Unconfirmed as exc:
-        say(f"This session was handed conversation {exc}, but nothing confirms "
-            f"it is pid {pid}'s own,")
+    except NothingToResume as exc:
+        say(f"Nothing confirms which conversation this session (pid {pid}) "
+            f"holds{f': it was handed {exc}' if str(exc) else ''},")
         say("    and its command resumes nothing, so a restart would bring it "
             "back empty. Quit it and start it again yourself.")
         return 1
@@ -254,53 +254,51 @@ def _resume_command(session, kind: str) -> str:
     with no id opens a picker, and plain `claude` starts an empty one - two of
     the hand-started sessions on the machine this was written on were running
     the first.
+
+    With no conversation to name, the command resumes as it would have. Where
+    that resumes nothing - a Codex started as plain `codex` - the restart
+    would end the session and start an empty one: NothingToResume, before
+    anything is ended.
     """
     try:
         argv = session.cmdline()
     except Exception:
         argv = []
-    running = agents_mod.format_command(argv)
-    try:
-        return agents_mod.launching(kind, running, _session_id(session, kind))
-    except Unconfirmed:
-        # An id handed down that is not this session's is not used, and the
-        # command resumes as it would have. Where that resumes nothing - a
-        # Codex started as plain `codex` - the restart would end the session
-        # and start an empty one, so it is refused before anything is ended.
-        command = agents_mod.launching(kind, running)
-        if not agents_mod.resumes(kind, command):
-            raise
-        return command
+    command = agents_mod.launching(kind, agents_mod.format_command(argv),
+                                   _session_id(session, kind))
+    if not agents_mod.resumes(kind, command):
+        raise NothingToResume(_claimed(kind))
+    return command
+
+
+def _claimed(kind: str) -> str:
+    """The conversation this process was handed, whoever's it is."""
+    return os.environ.get(agents_mod.for_kind(kind).session_id_env or "", "")
 
 
 def _session_id(session, kind: str) -> str:
-    """The conversation `session` holds, from what it hands the commands it
-    runs - or "", which leaves the restart resuming as its command does.
+    """The conversation `session` holds, or "" where nothing says for sure.
 
-    An inherited variable could be an outer session's, so the id is taken
-    only with a second source saying it is this one's: the pid the kind
-    hands with it (Claude Code), or, for a kind that hands none (Codex), the
-    session's own process holding that conversation's file open
-    (discover.held_threads).
-
-    An id that is there and not confirmed raises Unconfirmed, for
-    `_resume_command` to decide on.
+    Handed to the commands a session runs, in a variable - but an inherited
+    one could be an outer session's, so it is taken only with a second source
+    saying it is this one's: the pid the kind hands with it (Claude Code), or,
+    for a kind that hands none (Codex), the session's own process holding that
+    conversation's file open (discover.held_threads). Handed none, the one
+    file such a process holds open says it alone.
     """
     agent = agents_mod.for_kind(kind)
-    claimed = os.environ.get(agent.session_id_env) if agent.session_id_env else None
-    if not claimed:
-        return ""
+    claimed = _claimed(kind)
     if agent.session_pid_env:
-        confirmed = os.environ.get(agent.session_pid_env) == str(session.pid)
-    else:
-        confirmed = claimed in discover_mod.held_threads(session.pid, kind)
-    if not confirmed:
-        raise Unconfirmed(claimed)
-    return claimed
+        own = os.environ.get(agent.session_pid_env) == str(session.pid)
+        return claimed if own else ""
+    if not claimed:
+        return discover_mod.held_thread(session.pid, kind)
+    return claimed if claimed in discover_mod.held_threads(session.pid, kind) else ""
 
 
-class Unconfirmed(Exception):
-    """A session id handed down that nothing confirms is this session's."""
+class NothingToResume(Exception):
+    """A session whose restart would come back empty. Says the conversation
+    it was handed, "" for none."""
 
 
 def _spawn_helper(session, shell, kind: str, command: str, marker,

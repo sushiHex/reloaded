@@ -51,6 +51,8 @@ def test_a_codex_launch_gets_a_server_of_its_own(command, expected):
      "codex --not-so-yolo --remote ws://h:1 resume --last"),
     ("codex --remote=ws://h:1", "codex --remote=ws://h:1"),
     ("codex fork --last", "codex fork --no-daemon --last"),
+    # A prompt, not the subcommand: the CLI tells them apart by case.
+    ("codex REVIEW", "codex --no-daemon REVIEW"),
     # Not a session: `codex agents` browses the ones there are.
     ("codex agents", "codex agents"),
     ("codex exec 'do it'", "codex exec 'do it'"),
@@ -74,6 +76,8 @@ def test_the_subcommand_is_read_past_options_and_their_values():
     assert agents_mod.subcommand("codex", ["codex.exe", "-c", "a=b", "app-server"]) == "app-server"
     assert agents_mod.subcommand("codex", ["codex.exe", "--no-daemon", "resume"]) == "resume"
     assert agents_mod.subcommand("codex", ["codex.exe"]) == ""
+    # A prompt, by its case: clap runs `update` and nothing else.
+    assert agents_mod.subcommand("codex", ["codex.exe", "-mgpt-5", "UPDATE"]) == "UPDATE"
 
 
 # ── held_threads ─────────────────────────────────────────────────────────
@@ -156,7 +160,21 @@ def test_an_unconfirmed_id_with_nothing_to_resume_is_refused(monkeypatch, relaun
 
     rc, said = relaunched(argv=["codex.exe", "--yolo"])
 
-    assert rc == 1 and TID in said and "nothing confirms" in said
+    assert rc == 1 and TID in said and "Nothing confirms" in said
+
+
+@pytest.mark.parametrize("threads, rc", [([TID], 0), ([], 1), ([TID, "01a14150-1856"], 1)])
+def test_a_codex_handed_no_id_is_asked_what_it_holds(monkeypatch, relaunched, threads, rc):
+    """Started as plain `codex` with nothing handed down, it was ended and
+    came back empty. The one record it holds open names its conversation;
+    with none, or two, it is refused while it still runs."""
+    monkeypatch.delenv("CODEX_SESSION_ID", raising=False)
+
+    code, said = relaunched(*threads, argv=["codex.exe", "--yolo"])
+
+    assert code == rc
+    assert (said == f"codex resume --no-daemon {TID} --yolo") if rc == 0 else (
+        "back empty" in said and "handed" not in said)
 
 
 def test_claude_still_needs_its_own_pid_beside_the_id(monkeypatch, relaunched):
@@ -189,6 +207,11 @@ def test_a_kind_that_holds_no_record_is_not_asked(monkeypatch):
     # value: the id sits where none can take it.
     ("codex resume --all old --no-daemon", f"codex resume {TID} --no-daemon"),
     ("codex -i a.png b.png", f"codex resume {TID} -i a.png b.png"),
+    # A short option's value attached to it: it takes no other.
+    ("codex resume -mgpt-5 --last", f"codex resume {TID} -mgpt-5"),
+    ("codex -cmodel=x 'fix it'", f"codex resume {TID} -cmodel=x"),
+    # Codex refuses this one with a conversation that exists.
+    ("codex --worktree -m gpt", f"codex resume {TID} -m gpt"),
     ("", f"codex resume {TID} --dangerously-bypass-approvals-and-sandbox"),
 ])
 def test_a_captured_thread_is_resumed_by_name(command, expected):

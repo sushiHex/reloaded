@@ -116,6 +116,7 @@ def plan_down(
     census: discover.Census | None = None,
     title_map: dict[str, str] | None = None,
     only: list[str] | None = None,
+    returning: set | None = None,
 ) -> list[WindowPlan]:
     """Every WT window with at least one live agent tab, and which of its tabs
     those are. Read-only: selects, types, and closes nothing.
@@ -124,12 +125,14 @@ def plan_down(
     right after its own capture) pass them straight through instead of
     paying for the process walk and the transcript-corpus walk again.
 
-    Each target's session is the census's, by directory and kind: the last
-    session of the kind the tab's title mark names (agents.title_kind), or
-    with no mark the last in its directory. Its pid, its kind - and so its
-    quit keys - and its start time all come from that one entry. A tab whose
-    mark names a kind not running in its directory holds no session: the one
-    running there is in another tab.
+    Each target's session is the census's: the one session in the tab's
+    directory and window, of the kind its title mark names
+    (agents.title_kind). Its pid, its kind - and so its quit keys - and its
+    start time all come from that one entry. A tab no session fits holds none:
+    one of another kind there is in another tab. A tab that more than one
+    fits is left alone: two of its kind, or for a tab with no mark any two.
+    Aimed at a guess, the quit keys reach one session while the
+    wait watches another, and are typed again at the prompt the first left.
 
     The mark is the kind the tab was opened for. A different CLI typed at its
     ended-session prompt (deploy.ended_prompt) runs under the same mark, so
@@ -141,21 +144,31 @@ def plan_down(
     cwds it matches came from psutil. It filters *targets*, never total_tabs:
     the untouched tabs still occupy their window, and execute_down relies on
     that count to decide the window is not empty enough to close.
+
+    ``returning`` narrows them to those pids, and names what it leaves out:
+    the sessions a full restart starts again (deploy.brought_back). Anything
+    else it quit would be gone.
     """
     if census is None:
-        census = discover.census()
+        census = discover.Census.of(discover.sessions())
     if title_map is None:
         title_map = discover.title_to_cwd(discover.transcript_index())
     live = census.live()
     wanted = {norm(c) for c in only} if only is not None else None
 
-    # One repo, one target, across the whole plan. Two tabs can carry the same
-    # title and resolve to the same live session - seen for real, a window
+    # One session, one target, across the whole plan. Two tabs can carry the
+    # same title and resolve to the same live session - seen for real, a window
     # holding two tabs both named `constructicon` behind one process. Undeduped
     # that types the quit keys twice for one session, and arms `restart`'s
     # marker twice with the second arming landing after the first was consumed.
-    # build_layout dedups by cwd for exactly this reason.
-    seen_cwds: set = set()
+    seen: set = set()
+    # What has been said about a tab left alone, once however many are alike.
+    said: set = set()
+
+    def skip(name, cwd, why):
+        if (norm(cwd), why) not in said:
+            said.add((norm(cwd), why))
+            print(f"    [warn] leaving the tab {name} alone  [{cwd}]: {why}")
 
     plans: list[WindowPlan] = []
     for hwnd in win32.list_wt_windows():
@@ -176,20 +189,28 @@ def plan_down(
                 continue
             # Named without its kind mark: the title is only ever printed.
             name, kind = agents.title_kind(title)
-            session = _session_at(census, cwd, kind)
-            if session is None:
+            fits = _sessions_fitting(census, cwd, kind, hwnd)
+            if not fits:
+                continue
+            if len(fits) > 1:
+                kinds = ", ".join(sorted(k for _p, k in fits))
+                skip(name, cwd, f"{len(fits)} sessions there ({kinds}) could be the "
+                     "one in it, and nothing says which. Quit it yourself.")
+                continue
+            [(pid, kind)] = fits
+            if returning is not None and pid not in returning:
+                skip(name, cwd, "this restart would not bring its session back.")
                 continue
             # Deliberately NOT counted against total_tabs: a duplicate tab still
             # occupies the window, and execute_down relies on that count to know
             # the window still holds something.
-            if norm(cwd) in seen_cwds:
+            if pid in seen:
                 print(f"    [warn] a second tab also resolves to {cwd} - acting "
                       "on the first only. Nothing connects a tab to a pid, so "
                       "which one this is cannot be established; if the wrong "
                       "session is left running, close the duplicate tab.")
                 continue
-            seen_cwds.add(norm(cwd))
-            pid, kind = session
+            seen.add(pid)
             targets.append(Target(name, cwd, pid, item, agents.for_kind(kind),
                                   census.started[pid]))
         if targets:
@@ -197,14 +218,12 @@ def plan_down(
     return plans
 
 
-def _session_at(census, cwd: str, kind: str | None) -> tuple[int, str] | None:
-    """(pid, kind) of the session a tab resolved to `cwd` holds: the last
-    of `kind` there, or with no kind the last there - all a title without
-    a mark can say. None when no session of `kind` runs there."""
-    found = census.found.get(norm(cwd), [])
-    if kind is not None:
-        found = [s for s in found if s[1] == kind]
-    return found[-1] if found else None
+def _sessions_fitting(census, cwd: str, kind: str | None, hwnd: int) -> list:
+    """(pid, kind) of every session a tab in window `hwnd`, resolved to `cwd`,
+    could hold: those there of `kind`, or with no mark of any, whose window is
+    this one or not known."""
+    return [(pid, k) for pid, k in census.found.get(norm(cwd), [])
+            if kind in (None, k) and census.windows.get(pid) in (None, hwnd)]
 
 
 def _running(t: Target) -> bool:

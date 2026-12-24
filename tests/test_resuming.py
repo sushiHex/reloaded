@@ -32,6 +32,7 @@ SKIP = "claude --dangerously-skip-permissions"
     # Named, it resumes exactly that conversation - left alone.
     (f"{SKIP} --resume 0673eda5-2873-425b", f"{SKIP} --resume 0673eda5-2873-425b"),
     (f"{SKIP} --resume=0673eda5", f"{SKIP} --resume=0673eda5"),
+    (f"{SKIP} -r0673eda5", f"{SKIP} -r0673eda5"),
     (f"{SKIP} --continue", f"{SKIP} --continue"),
     ("claude --resume 'my session'", "claude --resume 'my session'"),
     ("", ""),
@@ -58,6 +59,30 @@ SKIP = "claude --dangerously-skip-permissions"
 ])
 def test_a_launched_claude_command_always_resumes_something(command, expected):
     assert agents_mod.resuming("claude", command) == expected
+
+
+@pytest.mark.parametrize("kind, command, named", [
+    ("claude", f"{SKIP} --resume 0673eda5-2873-425b", "0673eda5-2873-425b"),
+    ("claude", "claude --resume=0673eda5 --model opus", "0673eda5"),
+    ("claude", "claude -r0673eda5", "0673eda5"),
+    ("claude", "claude --rc --resume 0673eda5", "0673eda5"),
+    # A fork starts a conversation of its own.
+    ("claude", "claude --resume 0673eda5 --fork-session", ""),
+    ("claude", "claude --resume", ""),
+    ("claude", "claude --continue 0673eda5", ""),
+    # An option's value, and a prompt, name nothing.
+    ("claude", "claude --session-label 0673eda5", ""),
+    ("claude", "claude -- --resume 0673eda5", ""),
+    ("codex", "codex resume 01a1414f-f035 --no-daemon", "01a1414f-f035"),
+    ("codex", "codex -m gpt resume -C x 01a1414f-f035", "01a1414f-f035"),
+    ("codex", "codex resume --last", ""),
+    ("codex", "codex resume --last 01a1414f-f035", ""),
+    ("codex", "codex fork 01a1414f-f035", ""),
+    ("codex", "codex 01a1414f-f035", ""),
+    ("codex", "", ""),
+])
+def test_the_conversation_a_command_names(kind, command, named):
+    assert agents_mod.conversation(kind, command) == named
 
 
 def test_a_kind_with_no_resume_latest_is_left_alone():

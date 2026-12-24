@@ -14,13 +14,15 @@ from . import parked as parked_mod
 from . import pwsh
 from . import tabs as tabs_mod
 from . import win32
-from .discover import LOOP_VERSION, TranscriptInfo
+from .discover import LOOP_VERSION
 from .layout import Layout, Monitor, Tab, clamp_rect, session_key, window_id
 from .paths import (norm, parked_record, restore_marker, shell_marker_parts,
                     tab_title)
-from .transcript import SIZE_WARN_BYTES, guards_for, human_size
 
 STAGGER_SECONDS = 4
+
+# A Claude transcript this large is worth a warning as its tab opens.
+SIZE_WARN_BYTES = 100 * 1024 * 1024
 
 # How long to let Windows Terminal settle its own startup layout before
 # verifying/fixing a window's placement - see execute(). Waited once, after
@@ -39,6 +41,13 @@ SESSION_STARTED_AT = "$rlStart=Get-Date"
 # How recently the agent's program must have been installed, when its session
 # ends, for the tab to read the session as one that updated itself and quit.
 UPDATED_WITHIN_SECONDS = 60
+
+
+def human_size(n: int) -> str:
+    mb = n / (1024 * 1024)
+    if mb >= 1024:
+        return f"{mb / 1024:.1f} GB"
+    return f"{int(round(mb))} MB"
 
 
 def park_write(cwd: str, kind: str) -> str:
@@ -310,7 +319,8 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
 
     `command` is what capture read off the live process; empty falls back to
     the kind's default. `session_id` is the conversation capture saw it in,
-    which it resumes by name where known. What differs between agent kinds -
+    which it resumes by name, unless `command` follows the directory's latest
+    (agents.bringing_back). What differs between agent kinds -
     the invocation, the environment set up ahead of it
     (agents.Agent.launch_env), and the fallback where it finds nothing to
     resume (agents.nothing_to_resume) - is asked of the agent. The restart
@@ -332,6 +342,8 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
 
     kind = agents_mod.for_kind(agent)
     # The agent command alone, for a park to record (park_write).
+    if command and agents_mod.follows_latest(agent, command):
+        session_id = ""
     agent_command = invocation = agents_mod.launching(agent, command, session_id)
     none_found = agents_mod.nothing_to_resume(agent, cwd)
     fresh = agents_mod.fresh(agent, invocation) if none_found else ""
@@ -518,7 +530,26 @@ class LaunchResult:
     rest_error: str = ""
 
 
-def tab_states(lo: Layout, running: Counter) -> list[list[tuple[str, Tab]]]:
+def _claimed(tabs: list[Tab], running: int, held: list[str]) -> list[Tab]:
+    """Which of `tabs`, saved for one directory and kind, its `running`
+    sessions are: each whose conversation a session holds (`held`), then the
+    first of the rest.
+
+    By order alone, two saved conversations with only the second running read
+    as the first: `up` skipped the one that was gone, and opened a second
+    session on the one that was not."""
+    held, named, rest = list(held), [], []
+    for tab in tabs:
+        if tab.conversation in held:
+            held.remove(tab.conversation)
+            named.append(tab)
+        else:
+            rest.append(tab)
+    return (named + rest)[:running]
+
+
+def tab_states(lo: Layout, census: discover.Census,
+               captured: dict | None = None) -> list[list[tuple[str, Tab]]]:
     """What `up` does with each saved tab, by window and in order: a state,
     and the tab as it would be launched. The one answer `up` acts on and
     `status` reports.
@@ -533,35 +564,49 @@ def tab_states(lo: Layout, running: Counter) -> list[list[tuple[str, Tab]]]:
     - "reopen": parked, and closed: opened waiting, with the command its
       record says it takes back.
 
-    `running` (discover.running) is per session: a directory's Codex tab is
-    not running because its Claude one is, and two saved Claude tabs there are
-    not both answered by one live one. It is spent: what it still counts
-    afterwards is live and in no saved tab.
+    A session answers one tab of its directory and kind: a Codex tab is not
+    running because the directory's Claude one is, and two saved Claude tabs
+    are not both answered by one live session. Which one it is, see _claimed.
+
+    `captured` (capture.build_layout) says it for a layout just captured, by
+    pid: such a tab is running while its own session is, no other tab is
+    answered by it, and it is no parked tab.
     """
     held = parked_mod.by_key(parked_mod.load_all())
     table = win32.process_table() if held else {}
-    # One record is one tab: of a directory's saved tabs of its kind, the one
-    # saved parked, else the first. Its siblings are ordinary sessions.
-    owner: dict = {}
-    for prefer_parked in (True, False):
-        for tab in lo.tabs():
-            key = session_key(tab)
-            if key in held and key not in owner and (tab.parked or not prefer_parked):
-                owner[key] = id(tab)
+    own = {id(tab): pid for pid, tab in (captured or {}).items()}
+    owner = parked_mod.owners(lo, held, besides=own)
+    live = {i for i, pid in own.items() if census.holds(pid)}
+    others = census.without(own.values())
+    saved: dict = {}
+    for tab in lo.tabs():
+        if owner.get(session_key(tab)) is not tab and id(tab) not in own:
+            saved.setdefault(session_key(tab), []).append(tab)
+    counts, running = others.running(), census.running()
+    tabs = Counter(session_key(tab) for tab in lo.tabs())
+    for key, alike in saved.items():
+        # Asked of the processes only where it decides anything.
+        open_now = others.conversations(key) if 0 < counts[key] < len(alike) else []
+        live.update(id(tab) for tab in _claimed(alike, counts[key], open_now))
 
     def state(tab: Tab) -> tuple[str, Tab]:
         # Parked: what decides is its record, not the layout's flag, which is
         # only as fresh as the last capture.
         key = session_key(tab)
-        record = held.get(key) if owner.get(key) == id(tab) else None
+        record = held[key] if owner.get(key) is tab else None
         if record is not None and parked_mod.is_open(record, table):
             return "parked", tab
-        if record is None and discover.claim_running(running, key):
+        if id(tab) in live:
             return "running", tab
         if not os.path.isdir(tab.cwd):
             return "missing", tab
         if record is None:
-            return "launch", replace(tab, parked=False)
+            # Asked again here: another session may have started there since
+            # the capture, and `unpark` leaves two saved tabs, one following
+            # the latest.
+            return "launch", replace(tab, parked=False, command=agents_mod.bringing_back(
+                tab.agent, tab.command, tab.session_id,
+                alone=key not in held and not running[key] and tabs[key] == 1))
         return "reopen", replace(
             tab, parked=True, command=record.command or tab.command,
             session_id="" if record.command else tab.session_id)
@@ -569,17 +614,31 @@ def tab_states(lo: Layout, running: Counter) -> list[list[tuple[str, Tab]]]:
     return [[state(tab) for tab in window.tabs] for window in lo.windows]
 
 
+def brought_back(lo: Layout, census: discover.Census, captured: dict) -> set[int]:
+    """The pids of the `captured` sessions that deploying `lo` starts again once
+    they have all ended: those whose own tab it launches, in a conversation.
+    Not one whose directory is gone, or a Codex whose command resumes nothing
+    and whose conversation is not known."""
+    states = tab_states(lo, census.without(captured), captured)
+    launched = {id(tab) for window, there in zip(lo.windows, states)
+                for tab, (state, _t) in zip(window.tabs, there) if state == "launch"}
+    return {pid for pid, tab in captured.items() if id(tab) in launched
+            and agents_mod.resumes(tab.agent, agents_mod.launching(
+                tab.agent, tab.command, tab.session_id))}
+
+
 def plan_deploy(
     lo: Layout,
-    running: Counter,
+    census: discover.Census,
     monitors: list[Monitor],
     sizes: dict[str, int],
+    captured: dict | None = None,
 ) -> list[PlanEntry]:
     """Compute exactly what would be launched (tab_states), without launching
-    it. `running` is discover.running's."""
+    it."""
     plan: list[PlanEntry] = []
     index = 0
-    states = tab_states(lo, Counter(running))
+    states = tab_states(lo, census, captured)
     for position, (window, tabs) in enumerate(zip(lo.windows, states)):
         to_launch = [tab for state, tab in tabs if state in ("launch", "reopen")]
         if not to_launch:
@@ -668,25 +727,6 @@ def launch_window(argv: list[str], tab: Tab, timeout: float = 20.0) -> int | Non
             new = set(win32.list_wt_windows()) - before  # a sibling may have closed meanwhile
         return _pick_window(new, agents_mod.tab_label(tab.agent, tab.cwd))
     return None
-
-
-def transcripts_to_repair(plan: list[PlanEntry], index: dict[str, TranscriptInfo]) -> list[str]:
-    """Transcript paths for the sessions this plan will launch.
-
-    Only for kinds with a verified torn-tail guard. `index` is Claude Code's
-    transcript corpus, so a Codex tab is mostly safe by accident - but a repo
-    that used to run Claude and now runs Codex has an entry in there, and
-    repairing it on that tab's behalf would truncate a file for a session that
-    is not going to read it.
-    """
-    wanted = {
-        norm(t.cwd)
-        for entry in plan for t in entry.tabs
-        # A parked tab opens with no session: its transcript is not read now,
-        # and may be in use elsewhere.
-        if guards_for(t.agent) and not t.parked
-    }
-    return [info.path for key, info in index.items() if key in wanted]
 
 
 # How long after its staggered turn a session should have appeared as a

@@ -118,6 +118,30 @@ def test_codexs_background_server_is_not_a_session(running, argv):
     assert discover_mod.live_sessions() == {norm(REPOS + r"\beta"): 15}
 
 
+@pytest.mark.parametrize("argv", [
+    # What a session moved to the background runs under, in its directory and
+    # with no parent left (measured, 2.1.357).
+    ["claude.exe", "--bg-pty-host", r"\\.\pipe\cc-daemon-ea13-pty-782e", "133", "71", "--",
+     "claude.exe", "--session-id", "782ebaea"],
+    # And what started it, once the session that started that has gone.
+    ["claude.exe", "daemon", "run", "--origin", "transient"],
+])
+def test_claude_s_background_processes_are_not_sessions(running, argv):
+    """Beside the session in a tab there, one read as a second: `restart`
+    refused the directory, and `up` took it for the tab's own."""
+    running(13, "claude.exe", REPOS + r"\beta", above=(), argv=argv)
+    running(15, "claude.exe", REPOS + r"\beta", argv=["claude.exe", "--continue"])
+
+    assert discover_mod.census().found == {norm(REPOS + r"\beta"): [(15, "claude")]}
+
+
+def test_a_prompt_that_names_a_background_process_is_a_prompt(running):
+    running(13, "claude.exe", REPOS + r"\beta",
+            argv=["claude.exe", "--model", "sonnet", "daemon"])
+
+    assert discover_mod.live_sessions() == {norm(REPOS + r"\beta"): 13}
+
+
 # ── failures that must not drop a real session ───────────────────────────
 
 

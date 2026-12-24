@@ -71,9 +71,9 @@ def test_status_warns_about_a_shared_directory(monkeypatch, capsys):
     assert "share" in out
     assert "claude, codex" in out
     # Saved and restored now (see test_two_agents_one_directory); what is left
-    # is that quitting is still aimed by directory.
+    # is that a tab does not always say which of them it holds.
     assert "Capture saves each as its own tab" in out
-    assert "may leave one" in out
+    assert "leaves a tab" in out
 
 
 def test_status_says_nothing_when_no_directory_is_shared(monkeypatch, capsys):

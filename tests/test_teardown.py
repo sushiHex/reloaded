@@ -16,7 +16,7 @@ import reloaded.agents as agents_mod
 import reloaded.discover as discover_mod
 import reloaded.teardown as teardown_mod
 import reloaded.win32 as win32_mod
-from conftest import census_of, target
+from conftest import census_of, sessions_at, target
 from reloaded.deploy import launcher_command
 from reloaded.paths import norm, shell_marker
 
@@ -64,15 +64,15 @@ def test_plan_down_reads_the_machine_only_when_handed_nothing(monkeypatch, fake_
     another process walk and transcript-corpus walk."""
     fake_desktop.window(1, "app-a")
     calls = []
-    monkeypatch.setattr(discover_mod, "census",
-                        lambda: calls.append("census") or census_of(LIVE))
+    monkeypatch.setattr(discover_mod, "sessions",
+                        lambda: calls.append("sessions") or sessions_at(LIVE))
     monkeypatch.setattr(discover_mod, "transcript_index",
                         lambda: calls.append("index") or {})
 
     assert _planned()[0].targets[0].pid == 111
     assert calls == []
     assert teardown_mod.plan_down(REPOS)[0].targets[0].pid == 111
-    assert calls == ["census", "index"]
+    assert calls == ["sessions", "index"]
 
 
 @pytest.mark.parametrize("only, picked", [
@@ -120,9 +120,10 @@ def test_plan_down_skips_a_window_with_no_live_claude_tabs(fake_desktop):
 
 
 def _shared_dir_census(*sessions):
+    """Sessions in one directory: (pid, kind, start time[, window])."""
     return discover_mod.Census.of(
-        discover_mod.Session(pid, CWD_A, kind, started, None)
-        for pid, kind, started in sessions)
+        discover_mod.Session(pid, CWD_A, kind, started, *(window or [None]))
+        for pid, kind, started, *window in sessions)
 
 
 def test_a_marked_tab_holds_the_session_of_its_kind(fake_desktop):
@@ -138,14 +139,74 @@ def test_a_marked_tab_holds_the_session_of_its_kind(fake_desktop):
     assert t.title == "app-a", "the kind mark is not part of the printed name"
 
 
-def test_an_unmarked_tab_holds_the_last_session_in_its_directory(fake_desktop):
-    """A tab started by hand carries no mark, so its directory is all its
-    title says: the census's last session there, as `live` has always kept."""
-    fake_desktop.window(1, "app-a")
+def test_a_directory_s_claude_and_codex_tabs_are_both_targets(fake_desktop):
+    """One target per directory left the second of every such pair running:
+    `down` did not quit it, and a full restart did not restart it."""
+    fake_desktop.window(1, agents_mod.tab_label("codex", CWD_A),
+                        agents_mod.tab_label("claude", CWD_A))
 
     [plan] = _planned(_shared_dir_census((222, "codex", 2.0), (333, "claude", 3.0)))
 
-    assert [(t.pid, t.agent.kind) for t in plan.targets] == [(333, "claude")]
+    assert [(t.pid, t.agent.kind) for t in plan.targets] == [(222, "codex"), (333, "claude")]
+
+
+@pytest.mark.parametrize("title, kinds", [
+    # Started by hand: no mark, so its directory is all its title says. The
+    # last session there was taken, and quit by its own kind's keys - typed
+    # into whichever tab this is.
+    ("app-a", ("codex", "claude")),
+    ("app-a", ("claude", "claude")),
+    # Its mark does not choose between two of its kind.
+    (agents_mod.tab_label("claude", CWD_A), ("claude", "claude")),
+])
+def test_a_tab_two_sessions_fit_is_left_alone(fake_desktop, capsys, title, kinds):
+    fake_desktop.window(1, title, title)
+
+    assert _planned(_shared_dir_census(*((n, kind, float(n), 1)
+                                         for n, kind in enumerate(kinds, 2)))) == []
+
+    out = capsys.readouterr().out
+    assert out.count("leaving the tab app-a alone") == 1
+    assert "nothing says which" in out
+
+
+def test_two_sessions_alike_are_told_apart_by_their_windows(fake_desktop):
+    fake_desktop.window(1, "app-a")
+    fake_desktop.window(2, "app-a")
+
+    plans = _planned(_shared_dir_census((222, "claude", 2.0, 2), (333, "claude", 3.0, 1)))
+
+    assert [(p.hwnd, [t.pid for t in p.targets]) for p in plans] == [(1, [333]), (2, [222])]
+
+
+def test_a_session_whose_window_is_not_known_could_be_the_one_in_the_tab(fake_desktop, capsys):
+    """The other is known to be in this window, but may be in the tab beside
+    it, under a title of its own: the keys would reach one session while the
+    wait watched the other."""
+    fake_desktop.window(1, "app-a", "a chat of mine")
+
+    assert _planned(_shared_dir_census((222, "claude", 2.0, 1), (333, "claude", 3.0))) == []
+    assert "nothing says which" in capsys.readouterr().out
+
+
+def test_a_session_in_another_window_is_not_this_tab_s(fake_desktop):
+    """An idle tab of a directory whose session runs in another window."""
+    fake_desktop.window(1, "app-a")
+    fake_desktop.window(2, "app-a")
+
+    [plan] = _planned(_shared_dir_census((222, "claude", 2.0, 2)))
+
+    assert (plan.hwnd, [t.pid for t in plan.targets]) == (2, [222])
+
+
+def test_only_sessions_that_come_back_are_targets_when_asked(fake_desktop, capsys):
+    fake_desktop.window(1, "app-a", "app-b")
+
+    [plan] = _planned(returning={111})
+
+    assert [t.pid for t in plan.targets] == [111]
+    assert plan.total_tabs == 2, "the one left running still occupies the window"
+    assert f"leaving the tab app-b alone  [{CWD_B}]" in capsys.readouterr().out
 
 
 def test_a_marked_tab_whose_kind_is_not_running_there_is_no_target(fake_desktop):

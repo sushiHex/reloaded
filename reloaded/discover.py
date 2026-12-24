@@ -181,10 +181,11 @@ def _agents_above() -> Iterator[tuple[int, str, object]]:
 
 
 def held_threads(pid: int, kind: str) -> list[str]:
-    """The conversations session `pid` is writing, for a kind whose sessions
-    hold their record open (agents.Agent.held_record_prefix): the ids of the
-    root-thread rollouts it has open. [] when it holds none, or one of them
-    cannot be read: what is left could be a conversation it has moved on from.
+    """The conversations session `pid` is writing: the ids of the root-thread
+    rollouts it has open, for a kind whose sessions hold their record open
+    (agents.Agent.held_record_prefix), or the one its kind's record of it
+    names (_recorded_thread). [] when it holds none, or one of them cannot be
+    read: what is left could be a conversation it has moved on from.
 
     Only a Codex on its own server holds its rollouts; on the shared daemon
     the daemon holds every attached tab's (measured, 0.162.1). A subagent's
@@ -197,7 +198,8 @@ def held_threads(pid: int, kind: str) -> list[str]:
     """
     prefix = agents_mod.for_kind(kind).held_record_prefix
     if not prefix:
-        return []
+        recorded = _recorded_thread(pid, kind)
+        return [recorded] if recorded else []
     try:
         paths = [path for path in win32.append_files(pid)
                  if os.path.basename(path).startswith(prefix)
@@ -219,6 +221,46 @@ def held_threads(pid: int, kind: str) -> list[str]:
         if not (isinstance(source, dict) and "subagent" in source):
             ids.append(payload["id"])
     return ids
+
+
+def _recorded_thread(pid: int, kind: str) -> str:
+    """The conversation a kind's own record of its process `pid` names
+    (agents.Agent.process_records_dir), or "".
+
+    Claude Code holds no transcript open, but keeps `sessions/<pid>.json`.
+    Measured, 2.1.357: it is there within two seconds of the start, and it
+    follows the session - after `/clear` it names the new conversation, which
+    the command line never does. `procStart` is the process's start as a
+    Windows file time: a record outlives a session that crashed, and its pid
+    is handed out again.
+
+    "" too where that conversation has no transcript under the directory the
+    process is in. Claude writes one with the first message, and `--resume`
+    with an id that has none there exits. And "" for anything unexpected: the
+    file is Claude Code's own, and undocumented.
+    """
+    folder = agents_mod.for_kind(kind).process_records_dir
+    if not folder:
+        return ""
+    try:
+        with open(os.path.join(folder, f"{pid}.json"), encoding="utf-8") as fh:
+            record = json.load(fh)
+        thread = record["sessionId"]
+        proc = opened(pid, int(record["procStart"]) / 1e7 - 11_644_473_600)
+        transcripts = proc and agents_mod.conversations_dir(kind, proc.cwd())
+        there = transcripts and os.path.isfile(
+            os.path.join(transcripts, thread + ".jsonl"))
+    except Exception:
+        return ""
+    return thread if there else ""
+
+
+def held_thread(pid: int, kind: str) -> str:
+    """The one conversation session `pid` holds (held_threads), or "" when it
+    holds none or several: a switch inside the TUI leaves the last one open
+    beside the one it shows, and nothing says which that is."""
+    held = held_threads(pid, kind)
+    return held[0] if len(held) == 1 else ""
 
 
 def server_above() -> str | None:
@@ -427,17 +469,19 @@ def _agent_processes(table: dict) -> Iterator[tuple[int, str, str]]:
 def _serving(proc, kind: str, unreadable: bool = False) -> bool:
     """Whether an agent process is one of its kind's background processes
     (agents.Agent.services), judged by its subcommand: the desktop app starts
-    one as `codex.exe -c ... app-server`. Its command line is read only for a
-    kind that has any. An unreadable one counts as `unreadable`: a session
+    one as `codex.exe -c ... app-server`. By its first argument alone for a
+    kind whose subcommands are not known: a word further on is a prompt. Its
+    command line is read only for a kind that has any. An unreadable one counts as `unreadable`: a session
     for discovery, where dropping a real session is the worse failure."""
-    services = agents_mod.AGENTS[kind].services
-    if not services:
+    agent = agents_mod.AGENTS[kind]
+    if not agent.services:
         return False
     try:
         argv = proc.cmdline()
     except Exception:
         return unreadable
-    return agents_mod.subcommand(kind, argv) in services
+    runs = agents_mod.subcommand(kind, argv) if agent.subcommands else "".join(argv[1:2])
+    return runs in agent.services
 
 
 class Session(NamedTuple):
@@ -497,28 +541,30 @@ class Census(NamedTuple):
     `live` keeps one session per directory, the last reported, and `crowded`
     names the directories where that dropped one. Capture does not use `live`
     to decide what is saved - `sessions()` places every session by its tab's
-    shell. Teardown aims by directory and kind (teardown.plan_down): each
-    target's pid, kind and start time are one entry here. Two sessions of
-    one kind in one directory are still told apart by nothing a tab shows,
-    so plan_down acts on the first tab that resolves there and warns about
-    the rest rather than leaving the ambiguity silent.
+    shell. Teardown aims by directory, kind and window (teardown.plan_down):
+    each target's pid, kind and start time are one entry here. Two sessions
+    of one kind in one directory and window are told apart by nothing a tab
+    shows, so plan_down leaves both running and says so.
 
     `started` is each pid's start time as the walk saw it, so that a pid can
-    later be checked to still be that session (same_process).
+    later be checked to still be that session (same_process). `windows` is
+    each pid's Terminal window, None or absent where the walk found none.
     """
     found: dict[str, list[tuple[int, str]]]
     started: dict = {}
+    windows: dict = {}
 
     @classmethod
     def of(cls, sessions) -> "Census":
         """The census of sessions already found - `sessions()`, which a
         capture reads anyway - rather than a walk of its own."""
         found: dict[str, list[tuple[int, str]]] = {}
-        started = {}
+        started, windows = {}, {}
         for s in sessions:
             found.setdefault(norm(s.cwd), []).append((s.pid, s.kind))
             started[s.pid] = s.started
-        return cls(found, started)
+            windows[s.pid] = s.hwnd
+        return cls(found, started, windows)
 
     def live(self) -> dict[str, int]:
         return {cwd: s[-1][0] for cwd, s in self.found.items()}
@@ -529,6 +575,22 @@ class Census(NamedTuple):
 
     def running(self) -> Counter:
         return Counter((cwd, k) for cwd, s in self.found.items() for _p, k in s)
+
+    def conversations(self, key: tuple[str, str]) -> list[str]:
+        """The conversations the sessions of `key`, a (normalized cwd, kind),
+        hold now (held_thread), one per session that says."""
+        cwd, kind = key
+        held = (held_thread(pid, k) for pid, k in self.found.get(cwd, []) if k == kind)
+        return [thread for thread in held if thread]
+
+    def holds(self, pid: int) -> bool:
+        return any(p == pid for there in self.found.values() for p, _k in there)
+
+    def without(self, pids) -> "Census":
+        """This census less the sessions `pids`."""
+        found = {cwd: [s for s in there if s[0] not in pids]
+                 for cwd, there in self.found.items()}
+        return self._replace(found={cwd: s for cwd, s in found.items() if s})
 
     def since(self, before: "Census") -> Counter:
         """`running`, of the sessions `before` did not hold. By process: a

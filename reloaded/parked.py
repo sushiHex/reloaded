@@ -24,8 +24,9 @@ from __future__ import annotations
 import json
 from typing import NamedTuple
 
+from .agents import conversation
 from .discover import same_process
-from .layout import session_key
+from .layout import Layout, Tab, session_key
 from .paths import parked_dir, parked_record
 
 
@@ -61,6 +62,28 @@ def load_all() -> list[Record]:
 
 def by_key(records: list[Record]) -> dict[tuple[str, str], Record]:
     return {r.key: r for r in records}
+
+
+def owners(lo: Layout, records: dict, besides=()) -> dict[tuple[str, str], Tab]:
+    """The tab of `lo` that each of `records` (by_key) is about, by its key.
+
+    One record is one tab: of its directory's tabs of its kind, one in the
+    conversation the record takes back, before one that is not; of those, one
+    saved parked; of those, the first. The flag comes second because it is
+    only as fresh as the last capture. The others are ordinary sessions, as is
+    any tab whose id() is in `besides`.
+    """
+    alike: dict = {}
+    for tab in lo.tabs():
+        if session_key(tab) in records and id(tab) not in besides:
+            alike.setdefault(session_key(tab), []).append(tab)
+
+    def fit(tab: Tab, record: Record) -> tuple[bool, bool]:
+        takes_back = conversation(record.agent, record.command)
+        return bool(takes_back) and tab.conversation == takes_back, tab.parked
+
+    return {key: max(tabs, key=lambda tab: fit(tab, records[key]))
+            for key, tabs in alike.items()}
 
 
 def is_open(record: Record, table) -> bool:

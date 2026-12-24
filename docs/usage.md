@@ -168,12 +168,16 @@ A plain `claude` or `codex` command can start a new conversation after restart.
 Named restart warns about commands it does not recognize as resuming, but the
 warning does not pause execution or rewrite the command. Review launch settings
 before exiting. Restoring a directory and tab is not a guarantee of restoring
-a particular conversation. Capture saves a Codex tab's thread id
-(`session_id`) when its process holds exactly one root thread open, which a
-Codex on its own server does, and the launch then resumes that thread by id
-(`codex resume <id>`) instead of the directory's newest; a thread that has
-gone fails on screen rather than being swapped for another. Claude Code tabs
-carry no id.
+a particular conversation. Capture saves the id of the conversation a tab is
+in (`session_id`) where its session says so, and the launch resumes it by id
+(`codex resume <id>`, `claude --resume <id>`) instead of the directory's
+newest; one that has gone fails on screen rather than being swapped for
+another. A Claude Code that runs `--continue` keeps doing so where it is the
+only one in its directory, running or parked: the newest conversation there is
+its own. A Codex says so by holding exactly one root thread open, which one on
+its own server does. A Claude Code says so in the record it keeps of its
+process, which follows `/clear`; one that nothing has been sent in yet has
+nothing to resume, and is saved without an id.
 
 A Claude Code directory with no conversation yet gives `--continue` nothing to
 resume, and Claude exits: at once, or, in a directory not yet trusted, once
@@ -228,7 +232,10 @@ window, so fallback placement is best-effort.
 of which layout file was selected. They take foreground focus and send quit
 keystrokes serially. A window closes only when all its original tabs were
 recognized targets and exited; ordinary tabs or unresponsive sessions keep it
-open. Quit attempts wait up to 20 seconds per session and include a retry.
+open. Where more than one session could be the one in a tab - two of one kind in
+one directory and window, or a tab opened by hand in a directory with two
+sessions - the tab is left alone, and a line says so. Quit attempts wait up to 20
+seconds per session and include a retry.
 Prompts or active work may consume the keystrokes instead of exiting.
 
 Full `restart` saves a fresh capture **before** teardown, then deploys it and
@@ -236,8 +243,8 @@ skips sessions that stayed alive. If that capture loses a repository that is
 still running — a window that read as empty rather than a session that went
 away — the restart refuses before saving anything and before exiting anything.
 The relaunch deploys from that capture, so a session it missed is dropped from
-the layout either way; if the window recovers before teardown the session is
-also exited and then not brought back.
+the layout. Only sessions the relaunch will bring back are exited: a Codex
+started as plain `codex`, whose conversation is not known, is left running.
 
 Prefer `reloaded restart <repo>` in that state: a named restart takes no
 capture and cannot rewrite the layout. `restart --force` accepts the capture
