@@ -5,7 +5,6 @@ import os
 import subprocess
 import time
 import uuid
-from collections import Counter
 from dataclasses import dataclass, field, replace
 
 from . import agents as agents_mod
@@ -527,7 +526,25 @@ class LaunchResult:
     rest_error: str = ""
 
 
-def tab_states(lo: Layout, running: Counter) -> list[list[tuple[str, Tab]]]:
+def _claimed(tabs: list[Tab], running: int, held: list[str]) -> list[Tab]:
+    """Which of `tabs`, saved for one directory and kind, its `running`
+    sessions are: each whose conversation a session holds (`held`), then the
+    first of the rest.
+
+    By order alone, two saved conversations with only the second running read
+    as the first: `up` skipped the one that was gone, and opened a second
+    session on the one that was not."""
+    held, named, rest = list(held), [], []
+    for tab in tabs:
+        if tab.conversation in held:
+            held.remove(tab.conversation)
+            named.append(tab)
+        else:
+            rest.append(tab)
+    return (named + rest)[:running]
+
+
+def tab_states(lo: Layout, census: discover.Census) -> list[list[tuple[str, Tab]]]:
     """What `up` does with each saved tab, by window and in order: a state,
     and the tab as it would be launched. The one answer `up` acts on and
     `status` reports.
@@ -542,10 +559,9 @@ def tab_states(lo: Layout, running: Counter) -> list[list[tuple[str, Tab]]]:
     - "reopen": parked, and closed: opened waiting, with the command its
       record says it takes back.
 
-    `running` (discover.running) is per session: a directory's Codex tab is
-    not running because its Claude one is, and two saved Claude tabs there are
-    not both answered by one live one. It is spent: what it still counts
-    afterwards is live and in no saved tab.
+    A session answers one tab of its directory and kind: a Codex tab is not
+    running because the directory's Claude one is, and two saved Claude tabs
+    are not both answered by one live session. Which one it is, see _claimed.
     """
     held = parked_mod.by_key(parked_mod.load_all())
     table = win32.process_table() if held else {}
@@ -558,6 +574,17 @@ def tab_states(lo: Layout, running: Counter) -> list[list[tuple[str, Tab]]]:
             if key in held and key not in owner and (tab.parked or not prefer_parked):
                 owner[key] = id(tab)
 
+    saved: dict = {}
+    for tab in lo.tabs():
+        if owner.get(session_key(tab)) != id(tab):
+            saved.setdefault(session_key(tab), []).append(tab)
+    counts = census.running()
+    live = set()
+    for key, alike in saved.items():
+        # Asked of the processes only where it decides anything.
+        open_now = census.conversations(key) if 0 < counts[key] < len(alike) else []
+        live.update(id(tab) for tab in _claimed(alike, counts[key], open_now))
+
     def state(tab: Tab) -> tuple[str, Tab]:
         # Parked: what decides is its record, not the layout's flag, which is
         # only as fresh as the last capture.
@@ -565,7 +592,7 @@ def tab_states(lo: Layout, running: Counter) -> list[list[tuple[str, Tab]]]:
         record = held.get(key) if owner.get(key) == id(tab) else None
         if record is not None and parked_mod.is_open(record, table):
             return "parked", tab
-        if record is None and discover.claim_running(running, key):
+        if id(tab) in live:
             return "running", tab
         if not os.path.isdir(tab.cwd):
             return "missing", tab
@@ -580,15 +607,15 @@ def tab_states(lo: Layout, running: Counter) -> list[list[tuple[str, Tab]]]:
 
 def plan_deploy(
     lo: Layout,
-    running: Counter,
+    census: discover.Census,
     monitors: list[Monitor],
     sizes: dict[str, int],
 ) -> list[PlanEntry]:
     """Compute exactly what would be launched (tab_states), without launching
-    it. `running` is discover.running's."""
+    it."""
     plan: list[PlanEntry] = []
     index = 0
-    states = tab_states(lo, Counter(running))
+    states = tab_states(lo, census)
     for position, (window, tabs) in enumerate(zip(lo.windows, states)):
         to_launch = [tab for state, tab in tabs if state in ("launch", "reopen")]
         if not to_launch:

@@ -79,6 +79,9 @@ class Agent:
     # where it holds one - which is how capture learns which conversation a
     # tab is in. See discover.held_threads.
     held_record_prefix: str = ""
+    # For a kind that holds none but keeps a record of each running session,
+    # named by its pid: the folder they are in. See discover._recorded_thread.
+    process_records_dir: str = ""
     # Options that take no value, that take every value after them, and that
     # take one only if it does not look like an option. Any other option takes
     # the next argument whatever it looks like. See `_roles`, which tells an
@@ -156,6 +159,7 @@ CLAUDE = Agent(
     # a new conversation: `resuming_exactly` has to drop it with the rest.
     resume_tokens=("--continue", "-c", "--resume", "-r", "--fork-session"),
     sessions_dir=os.path.join(_claude_home(), "projects"),
+    process_records_dir=os.path.join(_claude_home(), "sessions"),
     resume_by_id=("--resume", "-r"),
     # From `claude --help`, 2.1.296: every option with no <value> or [value],
     # every one whose value is <values...>, and every one whose value is

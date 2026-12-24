@@ -220,6 +220,7 @@ def test_the_users_own_files_are_out_of_reach():
     """Their conversations, which discovery reads, and the Startup folder,
     where `install-tasks` writes what runs at their next sign-in."""
     for path in (discover_mod.default_projects_dir(), agents_mod.CODEX.sessions_dir,
+                 agents_mod.CLAUDE.process_records_dir,
                  tasks_mod.startup_dir()):
         assert not os.path.exists(path)
         with pytest.raises(OSError):

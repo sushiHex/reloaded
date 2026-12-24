@@ -16,6 +16,7 @@ import pytest
 import reloaded.__main__ as main_mod
 from reloaded import capture as capture_mod, deploy as deploy_mod, discover as discover_mod
 from reloaded import parked as parked_mod
+from reloaded.discover import Census
 from reloaded.layout import Tab
 from reloaded.paths import norm, parked_dir, parked_record
 from reloaded.win32 import Proc
@@ -77,7 +78,7 @@ def _plan(tabs, table, monkeypatch):
     monkeypatch.setattr(deploy_mod.win32, "process_table", lambda: table)
     monkeypatch.setattr(deploy_mod.os.path, "isdir", lambda p: True)
     lo = make_layout([make_window([0, 0, 800, 600], tabs)])
-    return deploy_mod.plan_deploy(lo, Counter(), MONITORS, {})
+    return deploy_mod.plan_deploy(lo, Census({}), MONITORS, {})
 
 
 @pytest.mark.parametrize("recorded, command, thread", [
@@ -124,6 +125,11 @@ def test_a_parked_tab_is_not_reported_as_failing_to_start():
 
 # --- capture ----------------------------------------------------------------
 
+def _closed(*cwds):
+    """The records of Codex tabs parked in `cwds` and then closed."""
+    return parked_mod.by_key([parked_mod.Record(cwd, "codex", RESUME, 0, 0.0) for cwd in cwds])
+
+
 def test_capture_keeps_an_open_parked_tab_in_its_place(monkeypatch):
     """Its shell stands in for its session, placed by the window that shell
     is in and by its title, between the live tabs either side of it."""
@@ -154,7 +160,7 @@ def test_capture_keeps_a_closed_parked_tab_in_its_saved_slot():
     ])
     fresh = make_layout([make_window([0, 0, 800, 600], [
         Tab(cwd=SITE, title="site", agent="codex"), Tab(cwd=r"C:\repos\meta", title="meta")])])
-    closed = {(norm(APP), "codex"), (norm(r"C:\repos\lone"), "codex")}
+    closed = _closed(APP, r"C:\repos\lone")
     out = capture_mod.carry_parked(fresh, previous, closed)
     assert [t.title for t in out.windows[0].tabs] == ["site", "app", "meta"]
     assert out.windows[0].tabs[1].parked
@@ -177,7 +183,7 @@ def test_a_parked_tab_alone_in_its_window_is_not_moved_into_another():
     fresh = make_layout([make_window([800, 0, 800, 600], [
         Tab(cwd=SITE, title="site", agent="codex")])])
     out = capture_mod.carry_parked(
-        fresh, previous, {(norm(APP), "codex"), (norm(lone), "codex")})
+        fresh, previous, _closed(APP, lone))
     assert [[t.title for t in w.tabs] for w in out.windows] == [["site"], ["app", "lone"]]
     assert out.windows[1].rect == [0, 0, 800, 600]
 

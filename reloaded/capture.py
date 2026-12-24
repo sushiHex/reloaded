@@ -324,10 +324,10 @@ def capture_live(
     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     fresh = build_layout(windows_data, monitors, title_map, found, repos_root,
                          now_iso, previous=previous, parked=open_records)
-    return merge_pinned(carry_parked(fresh, previous, {r.key for r in records}), previous)
+    return merge_pinned(carry_parked(fresh, previous, parked_mod.by_key(records)), previous)
 
 
-def carry_parked(fresh: Layout, previous: Layout | None, parked_keys: set) -> Layout:
+def carry_parked(fresh: Layout, previous: Layout | None, records: dict) -> Layout:
     """Keep each parked tab the capture did not place - closed, not yet
     reopened after a restart, or in a window whose tabs could not be read -
     where it was saved.
@@ -335,25 +335,40 @@ def carry_parked(fresh: Layout, previous: Layout | None, parked_keys: set) -> La
     Nothing live says where it is, so it goes back to its saved window: the
     capture's window holding most of that window's other tabs, or, where none
     does, the saved window itself, geometry and all - not whichever window
-    now sits at its position. `parked_keys` holds the (normalized cwd, kind)
-    of every record.
+    now sits at its position. `records` (parked.by_key) holds every record.
+
+    Another tab of its directory and kind that was captured is taken for it,
+    unless that is known to be wrong: it is saved as parked, and every such
+    tab holds a conversation other than the one its record takes back.
     """
-    if previous is None or not parked_keys:
+    if previous is None or not records:
         return fresh
 
-    present = {session_key(t) for t in fresh.tabs()}
+    alike: dict = {}
+    for t in fresh.tabs():
+        alike.setdefault(session_key(t), []).append(t)
+
+    def placed(tab: Tab, key) -> bool:
+        captured = alike.get(key, [])
+        takes_back = agents.conversation(key[1], records[key].command)
+        return bool(captured) and not (
+            tab.parked and takes_back
+            and all(not t.parked and t.conversation not in ("", takes_back)
+                    for t in captured))
+
     for old_window in previous.windows:
         target = None
         for slot, tab in enumerate(old_window.tabs):
             key = session_key(tab)
-            if key not in parked_keys or key in present:
+            if key not in records or placed(tab, key):
                 continue
             if target is None:
-                others = [t for t in old_window.tabs if session_key(t) not in parked_keys]
+                others = [t for t in old_window.tabs if session_key(t) not in records]
                 target = matching_window(others, fresh.windows) if others else None
                 if target is None:
                     target = replace(old_window, tabs=[])
                     fresh.windows.append(target)
-            target.tabs.insert(min(slot, len(target.tabs)), replace(tab, parked=True))
-            present.add(key)
+            carried = replace(tab, parked=True)
+            target.tabs.insert(min(slot, len(target.tabs)), carried)
+            alike.setdefault(key, []).append(carried)
     return fresh

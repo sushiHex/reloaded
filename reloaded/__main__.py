@@ -499,7 +499,7 @@ def _deploy_layout(lo, args) -> int:
     say = _reporter(args)
     monitors = win32_mod.list_monitors()
     before = discover_mod.census()
-    plan = deploy_mod.plan_deploy(lo, before.running(), monitors, _transcript_sizes(
+    plan = deploy_mod.plan_deploy(lo, before, monitors, _transcript_sizes(
         discover_mod.transcript_index(need_title=False)))
 
     if not plan:
@@ -1485,10 +1485,12 @@ def _collect_status(args) -> _Status:
     s.readiness = readiness_mod.wait_for_ready(lo, timeout=0)
     s.terminal = readiness_mod.check_wt_version()
 
-    unclaimed = s.census.running()
+    states = deploy_mod.tab_states(lo, s.census)
     s.states = [["parked" if state == "reopen" else state for state, _tab in tabs]
-                for tabs in deploy_mod.tab_states(lo, unclaimed)]
-    s.orphans = sorted(unclaimed.elements())
+                for tabs in states]
+    claimed = Counter(layout_mod.session_key(tab) for tabs in states
+                      for state, tab in tabs if state == "running")
+    s.orphans = sorted((s.census.running() - claimed).elements())
     return s
 
 

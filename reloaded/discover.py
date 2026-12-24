@@ -181,10 +181,11 @@ def _agents_above() -> Iterator[tuple[int, str, object]]:
 
 
 def held_threads(pid: int, kind: str) -> list[str]:
-    """The conversations session `pid` is writing, for a kind whose sessions
-    hold their record open (agents.Agent.held_record_prefix): the ids of the
-    root-thread rollouts it has open. [] when it holds none, or one of them
-    cannot be read: what is left could be a conversation it has moved on from.
+    """The conversations session `pid` is writing: the ids of the root-thread
+    rollouts it has open, for a kind whose sessions hold their record open
+    (agents.Agent.held_record_prefix), or the one its kind's record of it
+    names (_recorded_thread). [] when it holds none, or one of them cannot be
+    read: what is left could be a conversation it has moved on from.
 
     Only a Codex on its own server holds its rollouts; on the shared daemon
     the daemon holds every attached tab's (measured, 0.162.1). A subagent's
@@ -197,7 +198,8 @@ def held_threads(pid: int, kind: str) -> list[str]:
     """
     prefix = agents_mod.for_kind(kind).held_record_prefix
     if not prefix:
-        return []
+        recorded = _recorded_thread(pid, kind)
+        return [recorded] if recorded else []
     try:
         paths = [path for path in win32.append_files(pid)
                  if os.path.basename(path).startswith(prefix)
@@ -219,6 +221,36 @@ def held_threads(pid: int, kind: str) -> list[str]:
         if not (isinstance(source, dict) and "subagent" in source):
             ids.append(payload["id"])
     return ids
+
+
+def _recorded_thread(pid: int, kind: str) -> str:
+    """The conversation a kind's own record of its process `pid` names
+    (agents.Agent.process_records_dir), or "".
+
+    Claude Code holds no transcript open, but keeps `sessions/<pid>.json`.
+    Measured, 2.1.357: it is there within two seconds of the start, and it
+    follows the session - after `/clear` it names the new conversation, which
+    the command line never does. `procStart` is the process's start as a
+    Windows file time: a record outlives a session that crashed, and its pid
+    is handed out again.
+
+    "" too where that conversation has no transcript. Claude writes one with
+    the first message, and `--resume` with an id that has none exits.
+    """
+    folder = agents_mod.for_kind(kind).process_records_dir
+    if not folder:
+        return ""
+    try:
+        with open(os.path.join(folder, f"{pid}.json"), encoding="utf-8") as fh:
+            record = json.load(fh)
+        started = int(record["procStart"]) / 1e7 - 11_644_473_600
+        thread = record["sessionId"]
+        transcripts = agents_mod.conversations_dir(kind, record["cwd"])
+        there = bool(transcripts) and os.path.isfile(
+            os.path.join(transcripts, thread + ".jsonl"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    return thread if there and opened(pid, started) is not None else ""
 
 
 def held_thread(pid: int, kind: str) -> str:
@@ -537,6 +569,13 @@ class Census(NamedTuple):
 
     def running(self) -> Counter:
         return Counter((cwd, k) for cwd, s in self.found.items() for _p, k in s)
+
+    def conversations(self, key: tuple[str, str]) -> list[str]:
+        """The conversations the sessions of `key`, a (normalized cwd, kind),
+        hold now (held_thread), one per session that says."""
+        cwd, kind = key
+        held = (held_thread(pid, k) for pid, k in self.found.get(cwd, []) if k == kind)
+        return [thread for thread in held if thread]
 
     def since(self, before: "Census") -> Counter:
         """`running`, of the sessions `before` did not hold. By process: a
