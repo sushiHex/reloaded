@@ -171,15 +171,20 @@ def test_capture_keeps_a_closed_parked_tab_in_its_saved_slot():
 
 def test_a_parked_tab_alone_in_its_window_is_not_moved_into_another():
     """Its window closed; the window now first in the capture is a different
-    one, and is not where it was."""
+    one, and is not where it was. One window comes back, with what was parked
+    in it: one record is one tab, so not the parked tab's closed twin."""
+    lone = r"C:\repos\lone"
     previous = make_layout([
-        make_window([0, 0, 800, 600], [Tab(cwd=APP, title="app", agent="codex")]),
+        make_window([0, 0, 800, 600], [Tab(cwd=APP, title="app", agent="codex"),
+                                       Tab(cwd=APP, title="twin", agent="codex"),
+                                       Tab(cwd=lone, title="lone", agent="codex")]),
         make_window([800, 0, 800, 600], [Tab(cwd=SITE, title="site", agent="codex")]),
     ])
     fresh = make_layout([make_window([800, 0, 800, 600], [
         Tab(cwd=SITE, title="site", agent="codex")])])
-    out = capture_mod.carry_parked(fresh, previous, {(norm(APP), "codex")})
-    assert [[t.title for t in w.tabs] for w in out.windows] == [["site"], ["app"]]
+    out = capture_mod.carry_parked(
+        fresh, previous, {(norm(APP), "codex"), (norm(lone), "codex")})
+    assert [[t.title for t in w.tabs] for w in out.windows] == [["site"], ["app", "lone"]]
     assert out.windows[1].rect == [0, 0, 800, 600]
 
 

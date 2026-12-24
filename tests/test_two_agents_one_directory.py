@@ -62,8 +62,8 @@ def test_both_agents_in_one_directory_are_saved():
 
 def test_a_session_is_saved_in_the_window_its_tab_is_in():
     """Its title appears in two windows; only its shell says which."""
-    sessions = [Session(1, RETRO, "claude", 10.0, 100),
-                Session(2, RETRO, "codex", 20.0, 200)]
+    sessions = [Session(1, RETRO, "codex", 10.0, 200),
+                Session(2, RETRO, "claude", 20.0, 100)]
 
     lo = _capture([_window(100, ["retro"]), _window(200, ["retro"])], sessions)
 
@@ -139,8 +139,9 @@ def test_a_directorys_tabs_keep_the_kind_order_the_layout_has():
 
 
 def test_with_no_saved_order_a_directorys_tabs_are_in_start_order():
-    sessions = [Session(1, RETRO, "codex", 10.0, 100),
-                Session(2, RETRO, "claude", 20.0, 100)]
+    """However the process table lists them: a pid says nothing of age."""
+    sessions = [Session(1, RETRO, "claude", 20.0, 100),
+                Session(2, RETRO, "codex", 10.0, 100)]
 
     lo = _capture([_window(100, ["retro", "retro"])], sessions)
 
@@ -198,20 +199,6 @@ def test_a_window_whose_tab_read_timed_out_is_left_out(monkeypatch):
     lo = capture_mod.capture_live(REPOS, None, title_map={})
 
     assert [[t.cwd for t in w.tabs] for w in lo.windows] == [[META]]
-
-
-def test_capture_live_hands_the_saved_layout_to_build_layout(monkeypatch):
-    seen = {}
-    monkeypatch.setattr(win32_mod, "list_monitors", lambda: MONITORS)
-    monkeypatch.setattr(win32_mod, "list_wt_windows", lambda: [])
-    monkeypatch.setattr(discover_mod, "sessions", lambda: [])
-    monkeypatch.setattr(capture_mod, "build_layout",
-                        lambda *a, **k: seen.update(k) or make_layout([]))
-    previous = _layout((RETRO, "claude"))
-
-    capture_mod.capture_live(REPOS, previous, title_map={})
-
-    assert seen["previous"] is previous
 
 
 def test_a_saved_order_for_other_kinds_is_not_followed():

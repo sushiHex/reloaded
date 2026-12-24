@@ -1,14 +1,71 @@
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import replace
 
 from conftest import MONITORS, make_layout as _lo, make_window as _win, sessions_at
 
-from reloaded.capture import build_layout, merge_pinned, resolve_tab
-from reloaded.layout import Tab
-from reloaded.paths import norm
+import reloaded.discover as discover_mod
+import reloaded.win32 as win32_mod
+from reloaded.capture import build_layout, capture_live, merge_pinned, resolve_tab
+from reloaded.layout import LAYOUT_VERSION, Layout, Tab, Window
+from reloaded.paths import norm, parked_record
+
+# Bound at import, before the autouse fixture swaps in its empty answer.
+real_sessions = discover_mod.sessions
 
 REPOS = r"C:\Users\k\repos"
+
+
+def test_a_capture_saves_the_desktop_as_it_stands(
+        monkeypatch, tmp_path, fake_desktop, fake_processes):
+    """Everything between the desktop and the layout: a window with a Codex
+    and a Claude tab of one directory, which only the saved order tells apart,
+    a tab renamed in its session, and one parked. What was closed since the
+    last capture is gone, but for the pin."""
+    app, chat, site, pin = (rf"C:\repos\{n}" for n in ("app", "chat", "site", "pin"))
+    fake_desktop.window(100, "app", "", "a chat of mine", "site", "app")
+    monkeypatch.setattr(win32_mod, "list_monitors", lambda: MONITORS)
+    monkeypatch.setattr(win32_mod, "get_geometry",
+                        lambda hwnd: ([1, 2, 3, 4], "maximized", "D2", 144))
+    monkeypatch.setattr(win32_mod, "frame_inset", lambda hwnd: [9, 0, 9, 8])
+    monkeypatch.setattr(win32_mod, "tab_shells", lambda: dict.fromkeys((10, 11, 12, 13), 100))
+    monkeypatch.setattr(discover_mod, "sessions", real_sessions)
+    for shell in (10, 11, 12, 13):
+        fake_processes.add(shell, "pwsh.exe")
+    fake_processes.add(20, "codex.exe", ppid=10, cwd=app, argv=["codex", "resume", "--last"])
+    fake_processes.add(21, "claude.exe", ppid=11, cwd=app, argv=["claude", "-c"])
+    fake_processes.add(22, "claude.exe", ppid=12, cwd=chat, argv=["claude", "--resume", "it"])
+    parked_record(site, "codex").write_text(json.dumps({
+        "cwd": site, "agent": "codex", "command": "codex resume a-thread",
+        "shell_pid": 13, "shell_created": 13000}), encoding="utf-8")
+    monkeypatch.setattr(discover_mod, "default_projects_dir", lambda: tmp_path)
+    (tmp_path / "chat").mkdir()
+    (tmp_path / "chat" / "t.jsonl").write_text(
+        json.dumps({"cwd": chat}) + "\n" + json.dumps({"customTitle": "a chat of mine"}) + "\n",
+        encoding="utf-8")
+    pinned = Tab(cwd=pin, title="pin", pinned=True)
+    previous = _lo([_win([0, 0, 800, 600], [
+        Tab(cwd=app, title="app", agent="claude"), Tab(cwd=r"C:\repos\closed", title="closed"),
+        Tab(cwd=site, title="site", agent="codex"), Tab(cwd=app, title="app", agent="codex"),
+        pinned])])
+
+    lo = capture_live(r"C:\repos", previous)
+
+    claude = Tab(cwd=app, title="app", low_confidence=True, command="claude -c")
+    renamed = Tab(cwd=chat, title="a chat of mine", command="claude --resume it")
+    parked = Tab(cwd=site, title="site", low_confidence=True, agent="codex",
+                 command="codex resume a-thread", parked=True)
+    codex = Tab(cwd=app, title="app", low_confidence=True, agent="codex",
+                command="codex resume --last")
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", lo.saved_ts)
+    assert lo == Layout(
+        version=LAYOUT_VERSION, saved_ts=lo.saved_ts, monitors=MONITORS,
+        windows=[Window(monitor="D2", rect=[1, 2, 3, 4], state="maximized", dpi=144,
+                        inset=[9, 0, 9, 8], tabs=[claude, renamed, parked, codex, pinned])])
+    # The first capture there is: no order to follow, and nothing to keep.
+    assert capture_live(r"C:\repos").windows[0].tabs == [codex, renamed, parked, claude]
 
 
 def test_resolve_tab_prefers_the_transcript_title_map():

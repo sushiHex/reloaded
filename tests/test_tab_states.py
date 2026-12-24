@@ -32,6 +32,9 @@ SAVED = [
     # A directory's other kind, and a second tab alike, are not answered by it.
     ("its claude", "app", "claude", False, "launch", LAUNCHED),
     ("its twin", "app", "codex", False, "launch", LAUNCHED),
+    # Two alike, each with a session of its own.
+    ("one of two", "both", "claude", False, "running", SKIPPED),
+    ("two of two", "both", "claude", False, "running", SKIPPED),
     ("gone", "gone", "claude", False, "missing", MISSING),
     # Running is asked first: a live session is not one `up` skips as missing.
     ("live in gone", "gone", "codex", False, "running", SKIPPED),
@@ -48,11 +51,13 @@ SAVED = [
 
 @pytest.fixture
 def machine(tmp_path, monkeypatch, fake_processes):
-    for name in ("app", "open", "closed", "back"):
+    for name in ("app", "both", "open", "closed", "back"):
         (tmp_path / name).mkdir()
     for pid, name in enumerate(("app", "gone", "closed"), 20):
         fake_processes.add(pid, "codex.exe", cwd=str(tmp_path / name),
                            argv=["codex", "--no-daemon"])
+    for pid in (30, 31):
+        fake_processes.add(pid, "claude.exe", cwd=str(tmp_path / "both"))
     fake_processes.add(10, "pwsh.exe")  # the shell "open" waits in
     for name, shell in (("open", 10), ("closed", 11), ("closed-gone", 12)):
         cwd = str(tmp_path / name)
