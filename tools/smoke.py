@@ -264,7 +264,8 @@ def _real_tabs(path: pathlib.Path) -> list:
 
 def _delete_conversations(repo: str) -> None:
     """Delete the Claude conversations held in smoke repo `repo`, and their
-    folder once it holds nothing else.
+    folder once it holds no other file: Claude makes a `memory` folder in it,
+    empty until it has something to remember.
 
     Each by the directory it records, never by its folder: Claude names one
     by replacing every character but a letter or digit, so a repo beside the
@@ -281,11 +282,16 @@ def _delete_conversations(repo: str) -> None:
         # Its subagents and tool results are in a folder of its name.
         shutil.rmtree(transcript.with_suffix(""), ignore_errors=True)
         transcript.unlink()
+    others = list(folder.rglob("*"))
     try:
-        folder.rmdir()  # fails unless it is empty
-        print("removed", folder.name)
+        if all(p.is_dir() for p in others):
+            for empty in sorted(others, reverse=True) + [folder]:
+                empty.rmdir()  # fails unless it is empty
+            print("removed", folder.name)
+            return
     except OSError:
-        print(f"left {folder}: it holds more than the smoke run's conversations")
+        pass
+    print(f"left {folder}: it holds more than the smoke run's conversations")
 
 
 def teardown() -> None:

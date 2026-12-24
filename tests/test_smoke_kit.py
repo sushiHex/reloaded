@@ -118,7 +118,9 @@ def test_a_repo_that_shares_the_folder_keeps_its_conversations(run, capsys):
 
 
 def test_a_folder_of_the_runs_own_goes(run):
+    """With the empty `memory` folder Claude makes in it."""
     folder = run.converse(run.alpha, "smoke1")
+    (folder / "memory").mkdir()
 
     smoke.teardown()
 

@@ -202,7 +202,20 @@ def test_verify_and_fix_geometry_reapplies_when_state_drifted(monkeypatch):
     assert calls == ["set", ("show", win32_mod.SW_MAXIMIZED)]
 
 
-def test_set_foreground_true_only_when_the_os_actually_moved_focus(monkeypatch):
+def test_set_foreground_waits_for_the_window_to_come_to_the_front(monkeypatch, fake_clock):
+    """Windows moves the focus some milliseconds after the call returns. Asked
+    at once, every window not already in front read as refused, and the
+    sessions in it were skipped."""
+    moved = fake_clock.now + 0.03
+    monkeypatch.setattr(win32_mod, "_class_name", lambda hwnd: win32_mod.WT_CLASS)
+    monkeypatch.setattr(win32_mod._u32, "SetForegroundWindow", lambda hwnd: 1)
+    monkeypatch.setattr(win32_mod._u32, "GetForegroundWindow",
+                        lambda: 12345 if fake_clock.now >= moved else 777)
+
+    assert set_foreground(12345) is True
+
+
+def test_set_foreground_true_only_when_the_os_actually_moved_focus(monkeypatch, fake_clock):
     """SetForegroundWindow can be silently refused by Windows depending on
     which process last had input focus — the call succeeding is not proof.
     A caller about to send real keystrokes must be able to tell the

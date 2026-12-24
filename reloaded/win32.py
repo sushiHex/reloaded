@@ -448,6 +448,12 @@ def get_geometry(hwnd: int) -> tuple[list[int], str, str, int]:
 _u32.GetForegroundWindow.restype = wintypes.HWND
 
 
+# How long a window may take to read as in front once asked. Measured between
+# Terminal windows: 6 to 31 ms.
+FOREGROUND_SETTLE_SECONDS = 1.0
+FOREGROUND_POLL_SECONDS = 0.01
+
+
 def set_foreground(hwnd: int) -> bool:
     """Bring a window to the foreground and verify it actually happened.
 
@@ -464,15 +470,24 @@ def set_foreground(hwnd: int) -> bool:
     (which go to whatever has OS focus, not to whatever HWND was asked for)
     must know whether this actually worked before typing into what might be
     the wrong window entirely.
+
+    Nor is it done when the call returns: asked at once, the window before
+    still reads as in front. Read once, that skipped every session in a window
+    not already there.
     """
     if not _wt_class(hwnd):
         return False
     _u32.SetForegroundWindow(wintypes.HWND(hwnd))
+    deadline = time.monotonic() + FOREGROUND_SETTLE_SECONDS
     # GetForegroundWindow.restype is set to HWND above so this compares
     # correctly regardless of the handle's sign bit - left as plain c_int
     # (ctypes' default), a HWND with bit 31 set would read back negative and
     # never equal the positive hwnd, always reporting failure.
-    return _u32.GetForegroundWindow() == hwnd
+    while _u32.GetForegroundWindow() != hwnd:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(FOREGROUND_POLL_SECONDS)
+    return True
 
 
 def is_foreground(hwnd: int) -> bool:
