@@ -9,7 +9,6 @@ title can tell them apart; each session is placed by its tab's shell instead.
 from __future__ import annotations
 
 import os
-from collections import Counter
 
 import pytest
 
@@ -20,7 +19,6 @@ import reloaded.capture as capture_mod
 import reloaded.discover as discover_mod
 import reloaded.win32 as win32_mod
 from reloaded.capture import build_layout
-from reloaded.deploy import plan_deploy
 from reloaded.discover import Session
 from reloaded.layout import Tab
 from reloaded.paths import norm
@@ -45,10 +43,9 @@ def _window(hwnd, titles):
             "monitor": r"\\.\DISPLAY1", "dpi": 96, "titles": titles}
 
 
-def _capture(windows_data, sessions):
-    live = {norm(s.cwd): s.pid for s in sessions}
-    return build_layout(windows_data, MONITORS, {}, live, REPOS, "t",
-                        sessions=sessions)
+def _capture(windows_data, sessions, previous=None):
+    return build_layout(windows_data, MONITORS, {}, sessions, REPOS, "t",
+                        previous=previous)
 
 
 def test_both_agents_in_one_directory_are_saved():
@@ -100,41 +97,6 @@ def test_one_session_is_saved_once_however_many_titles_name_it():
     assert len(lo.windows[0].tabs) == 1
 
 
-def test_a_directorys_codex_tab_is_launched_while_its_claude_one_is_up(monkeypatch):
-    import reloaded.deploy as deploy_mod
-    monkeypatch.setattr(deploy_mod.os.path, "isdir", lambda p: True)
-    lo = make_layout([make_window([0, 0, 800, 600], [
-        Tab(cwd=RETRO, title="retro", agent="claude"),
-        Tab(cwd=RETRO, title="retro", agent="codex")])])
-
-    plan = plan_deploy(lo, {norm(RETRO): 1}, MONITORS, {},
-                       running=Counter({(norm(RETRO), "claude"): 1}))
-
-    assert [t.agent for t in plan[0].tabs] == ["codex"]
-    assert [t.agent for t in plan[0].skipped] == ["claude"]
-
-
-def test_two_saved_tabs_of_one_kind_are_not_both_answered_by_one_session(monkeypatch):
-    import reloaded.deploy as deploy_mod
-    monkeypatch.setattr(deploy_mod.os.path, "isdir", lambda p: True)
-    lo = make_layout([make_window([0, 0, 800, 600], [
-        Tab(cwd=RETRO, title="retro", agent="claude"),
-        Tab(cwd=RETRO, title="retro", agent="claude")])])
-
-    plan = plan_deploy(lo, {norm(RETRO): 1}, MONITORS, {},
-                       running=Counter({(norm(RETRO), "claude"): 1}))
-
-    assert len(plan[0].skipped) == 1 and len(plan[0].tabs) == 1
-
-
-def test_a_directory_whose_sessions_are_unknown_falls_back_to_the_directory():
-    """What every caller did before kinds were counted - and what a test
-    that supplies only `live_sessions` still gets."""
-    assert discover_mod.claim_running(Counter(), {norm(RETRO): 1}, RETRO, "codex")
-    assert not discover_mod.claim_running(
-        Counter({(norm(RETRO), "claude"): 1}), {norm(RETRO): 1}, RETRO, "codex")
-
-
 def test_titles_keep_their_order_when_one_repo_appears_twice():
     """One session per title: `retro, meta, retro` is not `retro, retro, meta`."""
     sessions = [Session(1, RETRO, "claude", 10.0, 100),
@@ -167,10 +129,8 @@ def test_a_directorys_tabs_keep_the_kind_order_the_layout_has():
     wanted = [(RETRO, "codex"), (HERMES, "codex"), (FORGE, "codex"),
               (RETRO, "claude"), (HERMES, "claude"), (FORGE, "claude")]
     titles = ["retro", "hermes-realtime", "constructicon"] * 2
-    live = {norm(s.cwd): s.pid for s in sessions}
 
-    lo = build_layout([_window(100, titles)], MONITORS, {}, live, REPOS, "t",
-                      sessions=sessions, previous=_layout(*wanted))
+    lo = _capture([_window(100, titles)], sessions, _layout(*wanted))
 
     assert [(t.cwd, t.agent) for t in lo.windows[0].tabs] == wanted
     # A moved tab is its session's, command and all, not only its kind:
@@ -191,15 +151,13 @@ def test_two_saved_windows_equally_like_this_one_lend_it_no_order():
     """Both hold the pair, in opposite orders: either could be this window."""
     sessions = [Session(1, RETRO, "codex", 10.0, 100),
                 Session(2, RETRO, "claude", 20.0, 100)]
-    live = {norm(RETRO): 2}
     previous = make_layout([
         make_window([0, 0, 800, 600], [Tab(cwd=RETRO, title="retro", agent="claude"),
                                        Tab(cwd=RETRO, title="retro", agent="codex")]),
         make_window([0, 0, 800, 600], [Tab(cwd=RETRO, title="retro", agent="codex"),
                                        Tab(cwd=RETRO, title="retro", agent="claude")])])
 
-    lo = build_layout([_window(100, ["retro", "retro"])], MONITORS, {}, live, REPOS,
-                      "t", sessions=sessions, previous=previous)
+    lo = _capture([_window(100, ["retro", "retro"])], sessions, previous)
 
     assert [t.agent for t in lo.windows[0].tabs] == ["codex", "claude"]
 
@@ -210,7 +168,6 @@ def test_a_shell_placed_session_helps_find_the_saved_window():
     sessions = [Session(1, RETRO, "codex", 10.0, 100),
                 Session(2, RETRO, "claude", 20.0, 100),
                 Session(3, META, "claude", 30.0, 100)]
-    live = {norm(RETRO): 2, norm(META): 3}
     previous = make_layout([
         make_window([0, 0, 800, 600], [Tab(cwd=RETRO, title="retro", agent="codex"),
                                        Tab(cwd=RETRO, title="retro", agent="claude")]),
@@ -218,8 +175,7 @@ def test_a_shell_placed_session_helps_find_the_saved_window():
                                        Tab(cwd=RETRO, title="retro", agent="codex"),
                                        Tab(cwd=META, title="meta", agent="claude")])])
 
-    lo = build_layout([_window(100, ["retro", "retro", "renamed"])], MONITORS, {}, live,
-                      REPOS, "t", sessions=sessions, previous=previous)
+    lo = _capture([_window(100, ["retro", "retro", "renamed"])], sessions, previous)
 
     assert [t.agent for t in lo.windows[0].tabs] == ["claude", "codex", "claude"]
 
@@ -239,8 +195,7 @@ def test_a_window_whose_tab_read_timed_out_is_left_out(monkeypatch):
         Session(1, RETRO, "codex", 10.0, 100), Session(2, RETRO, "claude", 20.0, 100),
         Session(3, META, "claude", 30.0, 200)])
 
-    lo = capture_mod.capture_live(REPOS, None, live={norm(RETRO): 2, norm(META): 3},
-                                  title_map={})
+    lo = capture_mod.capture_live(REPOS, None, title_map={})
 
     assert [[t.cwd for t in w.tabs] for w in lo.windows] == [[META]]
 
@@ -254,7 +209,7 @@ def test_capture_live_hands_the_saved_layout_to_build_layout(monkeypatch):
                         lambda *a, **k: seen.update(k) or make_layout([]))
     previous = _layout((RETRO, "claude"))
 
-    capture_mod.capture_live(REPOS, previous, live={}, title_map={})
+    capture_mod.capture_live(REPOS, previous, title_map={})
 
     assert seen["previous"] is previous
 
@@ -264,11 +219,9 @@ def test_a_saved_order_for_other_kinds_is_not_followed():
     says nothing about which of these is where."""
     sessions = [Session(1, RETRO, "codex", 10.0, 100),
                 Session(2, RETRO, "claude", 20.0, 100)]
-    live = {norm(RETRO): 2}
 
-    lo = build_layout([_window(100, ["retro", "retro"])], MONITORS, {}, live, REPOS,
-                      "t", sessions=sessions,
-                      previous=_layout((RETRO, "claude"), (RETRO, "claude")))
+    lo = _capture([_window(100, ["retro", "retro"])], sessions,
+                  _layout((RETRO, "claude"), (RETRO, "claude")))
 
     assert [t.agent for t in lo.windows[0].tabs] == ["codex", "claude"]
 
@@ -311,11 +264,9 @@ def test_a_marked_title_never_takes_the_other_kinds_session():
 def test_a_saved_order_never_moves_a_marked_tab():
     sessions = [Session(1, RETRO, "codex", 10.0, 100),
                 Session(2, RETRO, "claude", 20.0, 100)]
-    live = {norm(RETRO): 2}
 
-    lo = build_layout([_window(100, [_marked("codex"), _marked("claude")])], MONITORS,
-                      {}, live, REPOS, "t", sessions=sessions,
-                      previous=_layout((RETRO, "claude"), (RETRO, "codex")))
+    lo = _capture([_window(100, [_marked("codex"), _marked("claude")])], sessions,
+                  _layout((RETRO, "claude"), (RETRO, "codex")))
 
     assert [t.agent for t in lo.windows[0].tabs] == ["codex", "claude"]
 
@@ -340,7 +291,7 @@ def test_every_launched_tab_is_titled_with_its_own_kinds_mark():
                                 Tab(cwd=RETRO, title="retro", agent="claude"),
                                 Tab(cwd=META, title="meta", agent="codex")],
         [0, 4, 8], [0, 0, 0])
-    one = deploy_mod.wt_argv_single_tab(RETRO, agent="codex")
+    one = deploy_mod.open_tab(Tab(cwd=RETRO, agent="codex"), launch=False)
 
     assert titles(window) + titles(rest) == [
         "retro⁠", "retro​", "meta⁠"]

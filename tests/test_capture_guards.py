@@ -6,10 +6,10 @@ from __future__ import annotations
 
 import threading
 import time
-
+from collections import Counter
 
 import reloaded.tabs as tabs_mod
-from reloaded.__main__ import _capture_shrinkage, _unresolved_live_repos
+from reloaded.__main__ import _capture_shrinkage, _unresolved_sessions
 from reloaded.capture import merge_pinned
 from reloaded.layout import Layout, Tab, Window
 from reloaded.paths import norm
@@ -60,8 +60,6 @@ def test_a_session_the_captures_own_walk_could_not_read_still_blocks(tmp_path,
     could not be read during it is missing from both, and judged by that walk
     alone it reads as closed and is saved away. A capture that dropped a
     saved tab is judged again against a walk of its own."""
-    from collections import Counter
-
     import reloaded.__main__ as main_mod
     from reloaded.layout import save
 
@@ -112,16 +110,19 @@ def test_no_saved_layout_never_blocks_a_first_capture(tmp_path):
 # ── an unrecognised title must be visible, not silent ───────────────────
 
 
-def test_a_live_session_with_no_matching_tab_is_named():
+def test_every_session_with_no_tab_of_its_own_is_named():
     """strip_glyph leaves an unfamiliar spinner attached, so the tab resolves
     to nothing and is dropped. Safe, but silent - which is how the last stale
-    frame list went unnoticed."""
-    out = _unresolved_live_repos(_lo([CWD_A]), {norm(CWD_A): 1, norm(CWD_B): 2})
-    assert out == ["beta"]
+    frame list went unnoticed. Per session: alpha's captured Claude tab does
+    not answer for its Codex one, nor for a second Claude; nor does a parked
+    tab, whose session is not running."""
+    fresh = _lo([CWD_A])
+    fresh.windows[0].tabs.append(Tab(cwd=CWD_B, title="beta", parked=True))
+    running = Counter({(norm(CWD_A), "claude"): 2, (norm(CWD_A), "codex"): 1,
+                       (norm(CWD_B), "claude"): 1})
 
-
-def test_nothing_is_reported_when_every_session_was_captured():
-    assert _unresolved_live_repos(_lo([CWD_A]), {norm(CWD_A): 1}) == []
+    assert _unresolved_sessions(fresh, running) == ["alpha", "alpha", "beta"]
+    assert _unresolved_sessions(fresh, Counter({(norm(CWD_A), "claude"): 1})) == []
 
 
 # ── a pin outlives the session it launched ──────────────────────────────

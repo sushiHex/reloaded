@@ -18,6 +18,10 @@ log - which is the thing being fixed.
 """
 from __future__ import annotations
 
+import datetime
+import itertools
+import time
+
 import pytest
 
 from conftest import cli_args, make_layout, make_window, one_window_layout, stub_capture_world
@@ -40,16 +44,8 @@ def test_log_writes_exactly_what_it_prints(monkeypatch, capsys):
     to tick on every read, which turns a race into a certainty - a second read
     takes a different second and the two lines cannot match.
     """
-    import datetime as dt
-
-    ticks = iter([dt.datetime(2026, 1, 1, 0, 0, s) for s in range(10)])
-
-    class _Ticking(dt.datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return next(ticks)
-
-    monkeypatch.setattr(dt, "datetime", _Ticking)
+    midnight = datetime.datetime(2026, 1, 1).timestamp()
+    monkeypatch.setattr(time, "time", itertools.count(midnight).__next__)
 
     main_mod._log("readiness: ready")
 

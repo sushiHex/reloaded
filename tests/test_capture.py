@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from conftest import MONITORS, make_layout as _lo, make_window as _win
+from dataclasses import replace
+
+from conftest import MONITORS, make_layout as _lo, make_window as _win, sessions_at
 
 from reloaded.capture import build_layout, merge_pinned, resolve_tab
 from reloaded.layout import Tab
@@ -36,11 +38,11 @@ def test_resolve_tab_rejects_a_title_map_hit_with_no_live_session():
 
 
 def test_build_layout_preserves_window_grouping_and_tab_order():
-    live = {
-        norm(r"C:\Users\k\repos\demo-app"): 1,
-        norm(r"C:\Users\k\repos\widget-cli"): 2,
-        norm(r"C:\Users\k\repos\editor-app"): 3,
-    }
+    sessions = sessions_at({
+        r"C:\Users\k\repos\demo-app": 1,
+        r"C:\Users\k\repos\widget-cli": 2,
+        r"C:\Users\k\repos\editor-app": 3,
+    })
     title_map = {
         "demo-app": r"C:\Users\k\repos\demo-app",
         "widget-cli": r"C:\Users\k\repos\widget-cli",
@@ -62,7 +64,7 @@ def test_build_layout_preserves_window_grouping_and_tab_order():
             "titles": ["editor-app"],
         },
     ]
-    lo = build_layout(windows_data, MONITORS, title_map, live, REPOS, "2026-07-20T00:00:00Z")
+    lo = build_layout(windows_data, MONITORS, title_map, sessions, REPOS, "2026-07-20T00:00:00Z")
     assert len(lo.windows) == 2
     assert [t.title for t in lo.windows[0].tabs] == ["demo-app", "widget-cli"]
     assert lo.windows[0].rect == [221, 228, 1168, 624]
@@ -101,13 +103,13 @@ def test_build_layout_never_emits_one_repo_twice():
     one directory seconds apart, both against a single transcript. merge_pinned
     only compares a capture against the previous layout, never against itself.
     """
-    live = {norm("C:\\repos\\api"): 1111}
+    sessions = sessions_at({"C:\\repos\\api": 1111})
     windows_data = [
         {"monitor": "\\\\.\\DISPLAY1", "rect": [0, 0, 100, 100], "titles": ["api"]},
         {"monitor": "\\\\.\\DISPLAY1", "rect": [100, 0, 100, 100], "titles": ["api"]},
     ]
     lo = build_layout(
-        windows_data, MONITORS, {"api": "C:\\repos\\api"}, live, "C:\\repos", "now"
+        windows_data, MONITORS, {"api": "C:\\repos\\api"}, sessions, "C:\\repos", "now"
     )
     all_cwds = [t.cwd for w in lo.windows for t in w.tabs]
     assert len(all_cwds) == 1, all_cwds
@@ -123,7 +125,7 @@ def test_build_layout_drops_windows_with_no_claude_tabs():
             "titles": ["Windows PowerShell"],
         }
     ]
-    lo = build_layout(windows_data, MONITORS, {}, {}, REPOS, "2026-07-20T00:00:00Z")
+    lo = build_layout(windows_data, MONITORS, {}, [], REPOS, "2026-07-20T00:00:00Z")
     assert lo.windows == []
 
 
@@ -144,13 +146,38 @@ def test_merge_pinned_carries_a_hand_added_tab_into_a_fresh_capture():
     assert merged.windows[0].rect == [10, 10, 800, 600], "fresh geometry still wins"
 
 
+def test_a_pinned_tab_keeps_everything_it_was_saved_with():
+    """It is not running, so nothing can re-derive any of it - its kind, its
+    command, its thread - and the reconcile rebuilds it every five minutes.
+    Not that it was parked: its record is gone, or carry_parked had it."""
+    tab = Tab(cwd=r"C:\repos\beta", title="beta", low_confidence=True, pinned=True,
+              agent="codex", command="codex resume --last", session_id="a-thread", parked=True)
+
+    merged = merge_pinned(_lo([_win([0, 0, 800, 600], [])]),
+                          _lo([_win([0, 0, 800, 600], [tab])]))
+
+    assert merged.windows[0].tabs == [replace(tab, parked=False)]
+
+
+def test_a_pin_keeps_its_window_and_goes_to_the_first_when_that_is_gone():
+    """Matched by position. A pin saved twice is one tab all the same."""
+    pin = [Tab(cwd=rf"C:\repos\{n}", title=n, pinned=True) for n in ("a", "b", "c", "a")]
+    previous = _lo([_win([0, 0, 800, 600], [t]) for t in pin])
+    fresh = _lo([_win([0, 0, 800, 600], []), _win([800, 0, 800, 600], [])])
+
+    merged = merge_pinned(fresh, previous)
+
+    assert [[t.title for t in w.tabs] for w in merged.windows] == [["a", "c"], ["b"]]
+    assert merge_pinned(_lo([]), previous).windows == [], "a pin alone opens no window"
+
+
 def test_merge_pinned_handles_no_previous_layout():
     fresh = _lo([])
     assert merge_pinned(fresh, None) is fresh
 
 
 def test_build_layout_drops_only_the_non_claude_tabs_from_a_mixed_window():
-    live = {norm(r"C:\Users\k\repos\demo-app"): 1}
+    sessions = sessions_at({r"C:\Users\k\repos\demo-app": 1})
     windows_data = [
         {
             "rect": [0, 0, 800, 600],
@@ -160,6 +187,7 @@ def test_build_layout_drops_only_the_non_claude_tabs_from_a_mixed_window():
             "titles": ["Windows PowerShell", "demo-app"],
         }
     ]
-    lo = build_layout(windows_data, MONITORS, {"demo-app": r"C:\Users\k\repos\demo-app"}, live, REPOS, "t")
+    lo = build_layout(windows_data, MONITORS, {"demo-app": r"C:\Users\k\repos\demo-app"},
+                      sessions, REPOS, "t")
     assert len(lo.windows) == 1
     assert [t.title for t in lo.windows[0].tabs] == ["demo-app"]
