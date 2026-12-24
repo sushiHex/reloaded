@@ -1569,8 +1569,8 @@ def _print_status(s: _Status) -> None:
         print("       Capture saves each as its own tab (drift below says if the "
               "saved layout")
         print("       lacks one). `restart` refuses this directory, and `down` "
-              "may leave one")
-        print("       running: quitting is aimed by directory, not by session.")
+              "leaves a tab")
+        print("       alone where it cannot tell which session is in it.")
 
     if s.shared_server:
         print(f"\n[note] {len(s.shared_server)} session(s) run on their agent's shared "
