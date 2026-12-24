@@ -220,10 +220,13 @@ def plan_down(
 
 def _sessions_fitting(census, cwd: str, kind: str | None, hwnd: int) -> list:
     """(pid, kind) of every session a tab in window `hwnd`, resolved to `cwd`,
-    could hold: those there of `kind`, or with no mark of any, whose window is
-    this one or not known."""
-    return [(pid, k) for pid, k in census.found.get(norm(cwd), [])
-            if kind in (None, k) and census.windows.get(pid) in (None, hwnd)]
+    could hold: those there of `kind`, or with no mark of any, in this window.
+    One whose window is not known only where none is: a session in no
+    Terminal tab at all - run by an editor, or the desktop app - reads so too
+    (win32.tab_shells)."""
+    there = [s for s in census.found.get(norm(cwd), []) if kind in (None, s[1])]
+    return ([s for s in there if census.windows.get(s[0]) == hwnd]
+            or [s for s in there if census.windows.get(s[0]) is None])
 
 
 def _running(t: Target) -> bool:
