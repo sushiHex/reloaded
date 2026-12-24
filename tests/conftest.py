@@ -402,7 +402,6 @@ def shell_exe(request):
 
 
 PRIMARY = r"\\.\DISPLAY1"
-SECONDARY = r"\\.\DISPLAY2"
 
 # One 2560x1392 primary. Tests that need a different display topology build
 # their own Monitor list rather than mutating this.
@@ -509,54 +508,6 @@ class SelectableTab:
                 tab.selected = True
 
         return _P()
-
-
-@pytest.fixture
-def teardown_desktop(monkeypatch, fake_clock):
-    """Fakes for every desktop effect `teardown.execute_down` reaches for,
-    on fake_clock: teardown's waits run to production's own timeouts at
-    once.
-
-    Stubs teardown's tab helpers by name, which `fake_desktop` does not: a
-    test that drives teardown end to end through the real sender uses that
-    instead (tests/test_teardown.py).
-
-    A factory: `desk = teardown_desktop(typed=...)`. `typed` is what
-    `send_quit_keystrokes` reports - None, a count, or a function of the keys
-    (`len` for "every key went out") - and it is a parameter because it
-    changes which line execute_down logs for the target.
-
-    Every tab selects, every session has already ended, every window is a
-    Terminal window that closes, and no tab is left in any window.
-    `list_tab_items` says so explicitly: left alone it reads the poisoned
-    uiautomation, and teardown turns that failure into "no tabs" by accident.
-    A test that needs another answer sets it after calling this.
-
-    Returns the record: `selected` and `closed` (hwnds), `typed` (one tuple of
-    keys per send), and `tabs_now`, the list `list_tab_items` answers with.
-    """
-    import reloaded.discover as discover_mod
-    import reloaded.tabs as tabs_mod
-    import reloaded.win32 as win32_mod
-
-    def install(typed=None):
-        desk = types.SimpleNamespace(selected=[], typed=[], closed=[], tabs_now=[])
-
-        def send(keys, **kw):
-            desk.typed.append(tuple(keys))
-            return typed(keys) if callable(typed) else typed
-
-        monkeypatch.setattr(tabs_mod, "select_tab",
-                            lambda hwnd, item, **kw: desk.selected.append(hwnd) or True)
-        monkeypatch.setattr(tabs_mod, "send_quit_keystrokes", send)
-        monkeypatch.setattr(tabs_mod, "list_tab_items", lambda hwnd: desk.tabs_now)
-        monkeypatch.setattr(win32_mod, "close_window",
-                            lambda hwnd: desk.closed.append(hwnd) or True)
-        monkeypatch.setattr(win32_mod, "is_wt_window", lambda hwnd: True)
-        monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: False)
-        return desk
-
-    return install
 
 
 def drive_editor(monkeypatch, layout, path, commands, *, ending=("q", "y"),

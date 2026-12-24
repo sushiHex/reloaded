@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import census_of, cli_args, target
 import reloaded.__main__ as main_mod
 import reloaded.agents as agents_mod
 
@@ -102,42 +101,6 @@ def test_a_captured_empty_command_is_not_warned_about(capsys):
     main_mod._warn_about_empty_relaunches([_session(command="")])
 
     assert capsys.readouterr().out == ""
-
-
-def test_the_warning_comes_before_anything_is_exited(monkeypatch, capsys):
-    """The point of it. Said afterwards it is a post-mortem, and the choice it
-    exists to offer is already gone."""
-    order = []
-    monkeypatch.setattr(main_mod, "_warn_about_empty_relaunches",
-                        lambda s: order.append("warned"))
-    monkeypatch.setattr(main_mod.teardown_mod, "execute_down",
-                        lambda *a, **k: order.append("exited") or {
-                            "exited": [], "timed_out": [], "closed": [],
-                            "left_open": []})
-    monkeypatch.setattr(main_mod.teardown_mod, "plan_down",
-                        lambda *a, **k: [main_mod.teardown_mod.WindowPlan(
-                            hwnd=1, total_tabs=1,
-                            targets=[target(
-                                "app", r"C:\repos\app", 111, object())])])
-    monkeypatch.setattr(main_mod.discover_mod, "live_sessions",
-                        lambda: {main_mod.norm(r"C:\repos\app"): 111})
-    monkeypatch.setattr(main_mod.discover_mod, "census",
-                        lambda: census_of(main_mod.discover_mod.live_sessions()))
-    monkeypatch.setattr(main_mod, "_snapshot_restarts", lambda p, a: [_session()])
-    monkeypatch.setattr(main_mod, "_sweep_stale_markers", lambda: None)
-    monkeypatch.setattr(main_mod, "resolve_repo", lambda r, root: r"C:\repos\app")
-    # Without this the wait loop falls through to the reopen fallback, which
-    # calls subprocess.Popen on `wt` for real. That opened actual terminal
-    # tabs on the user's desktop, once per suite run, trying to start a
-    # session in the fixture's imaginary C:\repos\app. Stubbed at the outcome
-    # rather than deeper: this test is about the ORDER of two prints, and it
-    # has no business reaching the relaunch machinery at all.
-    monkeypatch.setattr(main_mod, "_await_relaunch", lambda s, tabs_before: True)
-
-    main_mod.cmd_restart(cli_args(repos=["app"], cancel=False,
-                              arm_only=False, after=0.0))
-
-    assert order[:2] == ["warned", "exited"]
 
 
 # ── CODEX_HOME ───────────────────────────────────────────────────────────

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import ctypes
+from ctypes import wintypes
+
+import pytest
 
 import reloaded.win32 as win32_mod
 from reloaded.win32 import (
@@ -87,17 +90,46 @@ def test_get_geometry_uses_restore_rect_for_a_maximized_window(monkeypatch):
     assert rect == [100, 100, 800, 600]  # rcNormalPosition, the restore-to size
 
 
-def test_set_geometry_class_check_runs_before_any_placement_call(monkeypatch):
-    """The class check must short-circuit before touching the window at all —
-    not just refuse afterward — so a call that would crash on a bogus handle
-    is never reached."""
-    monkeypatch.setattr(win32_mod, "_class_name", lambda hwnd: "")
+@pytest.mark.parametrize("act", [
+    lambda: set_geometry(12345, [0, 0, 100, 100], "normal"),
+    lambda: verify_and_fix_geometry(12345, [0, 0, 100, 100], "normal"),
+    lambda: set_foreground(12345),
+    lambda: close_window(12345),
+], ids=["set_geometry", "verify_and_fix_geometry", "set_foreground", "close_window"])
+def test_another_programs_window_is_not_touched(monkeypatch, act):
+    """Windows hands a closed window's number to the next one, and real time
+    passes before each of these. The check comes before anything is read."""
+    monkeypatch.setattr(win32_mod, "_class_name", lambda hwnd: "Notepad")
+    for name in ("GetWindowPlacement", "SetWindowPlacement", "ShowWindow",
+                 "SetForegroundWindow", "PostMessageW"):
+        monkeypatch.setattr(win32_mod._u32, name,
+                            lambda *a, name=name: pytest.fail(f"called {name}"))
 
-    def boom(*a, **k):
-        raise AssertionError("GetWindowPlacement must not be called")
+    answer = act()
 
-    monkeypatch.setattr(win32_mod._u32, "GetWindowPlacement", boom)
-    assert set_geometry(12345, [0, 0, 100, 100], "normal").ok is False
+    if isinstance(answer, win32_mod.Placed):
+        assert "no longer a Windows Terminal window" in answer.why
+        answer = answer.ok
+    assert answer is False
+
+
+@pytest.mark.parametrize("place, why", [
+    (set_geometry, "SetWindowPlacement refused"),
+    # "Terminal moved it back and we could not stop it", not the same thing.
+    (verify_and_fix_geometry, "drift"),
+])
+def test_a_refused_placement_says_which_step_refused(monkeypatch, place, why):
+    """Two windows of a real logon came back on the wrong monitor, and a bare
+    False was all there was to go on."""
+    monkeypatch.setattr(win32_mod, "_class_name", lambda hwnd: win32_mod.WT_CLASS)
+    monkeypatch.setattr(win32_mod, "get_geometry",
+                        lambda hwnd: ([99, 99, 800, 600], "normal", "D1", 96))
+    monkeypatch.setattr(win32_mod, "_apply_geometry", lambda hwnd, rect, state: False)
+
+    placed = place(1, [0, 0, 800, 600], "normal")
+
+    assert not placed.ok
+    assert why in placed.why
 
 
 def test_set_geometry_applies_exactly_once_no_settle_no_retry(monkeypatch):
@@ -116,19 +148,6 @@ def test_set_geometry_applies_exactly_once_no_settle_no_retry(monkeypatch):
     assert placed.ok is True
     assert placed.why == ""
     assert calls == ["get", "set"]
-
-
-def test_verify_and_fix_geometry_refuses_a_hwnd_that_is_no_longer_a_wt_window(monkeypatch):
-    """Same HWND-reuse hazard set_geometry itself guards against: real time
-    has passed (the caller's settle wait) since the original placement, so
-    the class must be re-checked here too, not just once in set_geometry."""
-    monkeypatch.setattr(win32_mod, "_class_name", lambda hwnd: "SomeUnrelatedApp")
-
-    def boom(*a, **k):
-        raise AssertionError("get_geometry must not be called")
-
-    monkeypatch.setattr(win32_mod, "get_geometry", boom)
-    assert verify_and_fix_geometry(12345, [0, 0, 100, 100], "normal").ok is False
 
 
 def test_verify_and_fix_geometry_does_nothing_when_placement_already_stuck(monkeypatch):
@@ -196,29 +215,10 @@ def test_set_foreground_true_only_when_the_os_actually_moved_focus(monkeypatch):
     assert set_foreground(99999) is False
 
 
-def test_set_foreground_correctly_matches_a_handle_with_the_sign_bit_set(monkeypatch):
-    """GetForegroundWindow.restype must be HWND, not left as ctypes' default
-    signed c_int — otherwise a handle with bit 31 set reads back negative
-    and never compares equal to the positive hwnd passed in, so this would
-    always report failure (and skip sending /exit) for such a handle."""
-    monkeypatch.setattr(win32_mod, "_class_name", lambda hwnd: win32_mod.WT_CLASS)
-    monkeypatch.setattr(win32_mod._u32, "SetForegroundWindow", lambda hwnd: True)
-    high_bit_hwnd = 0x80010203
-    monkeypatch.setattr(win32_mod._u32, "GetForegroundWindow", lambda: high_bit_hwnd)
-    assert set_foreground(high_bit_hwnd) is True
-
-
-def test_set_foreground_refuses_a_hwnd_that_is_no_longer_a_wt_window(monkeypatch):
-    """Same HWND-reuse hazard as set_geometry: teardown's per-tab loop can
-    take up to EXIT_TIMEOUT_SECONDS per holdout, real time for a closed
-    window's HWND to be reused by an unrelated app before this is reached."""
-    monkeypatch.setattr(win32_mod, "_class_name", lambda hwnd: "SomeUnrelatedApp")
-
-    def boom(*a, **k):
-        raise AssertionError("SetForegroundWindow must not be called")
-
-    monkeypatch.setattr(win32_mod._u32, "SetForegroundWindow", boom)
-    assert set_foreground(12345) is False
+def test_a_window_handle_is_read_unsigned():
+    """ctypes' default is a signed int: a handle with the sign bit set came
+    back negative, and a focus that had moved read as refused."""
+    assert win32_mod._u32.GetForegroundWindow.restype is wintypes.HWND
 
 
 def test_close_window_sends_wm_close_and_confirms_the_window_went(monkeypatch):
@@ -261,16 +261,6 @@ def test_close_window_reports_failure(monkeypatch):
     assert close_window(12345) is False
 
 
-def test_close_window_refuses_a_hwnd_that_is_no_longer_a_wt_window(monkeypatch):
-    monkeypatch.setattr(win32_mod, "_class_name", lambda hwnd: "SomeUnrelatedApp")
-
-    def boom(*a, **k):
-        raise AssertionError("PostMessageW must not be called")
-
-    monkeypatch.setattr(win32_mod._u32, "PostMessageW", boom)
-    assert close_window(12345) is False
-
-
 def test_the_process_reads_physical_pixels():
     """Declared at import with no fallbacks: per-monitor v2, which every
     Windows that runs Windows Terminal (10 2004+) has. Read-only."""
@@ -281,3 +271,8 @@ def test_the_process_reads_physical_pixels():
     assert u32.AreDpiAwarenessContextsEqual(
         u32.GetThreadDpiAwarenessContext(),
         win32_mod.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+
+
+def test_the_monitors_are_read_for_real():
+    """Read-only. A desktop without one is an empty list, never None."""
+    assert isinstance(win32_mod.list_monitors(), list)

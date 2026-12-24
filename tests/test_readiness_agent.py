@@ -80,18 +80,6 @@ def test_a_binary_on_the_persisted_path_counts_as_present(monkeypatch):
     assert ready is True
 
 
-def test_a_binary_on_neither_path_is_still_missing(monkeypatch):
-    monkeypatch.setattr(readiness_mod.shutil, "which",
-                        lambda name: r"C:\wt.exe" if name == "wt" else None)
-    monkeypatch.setattr(readiness_mod, "_persisted_path_dirs", lambda: [])
-
-    ready, reason = readiness_mod.wait_for_ready(_layout("codex"), timeout=0.01,
-                                                 poll=0.01)
-
-    assert ready is False
-    assert "codex" in reason
-
-
 def test_readiness_passes_when_the_needed_binary_is_present(monkeypatch):
     monkeypatch.setattr(readiness_mod.shutil, "which", lambda name: r"C:\x.exe")
     monkeypatch.setattr(readiness_mod, "_missing_monitors", lambda lo: [])

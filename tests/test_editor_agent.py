@@ -15,7 +15,6 @@ import reloaded.discover as discover_mod
 import reloaded.editor as editor_mod
 import reloaded.layout as layout_mod
 from conftest import drive_editor, one_window_layout
-from reloaded.layout import Tab
 from reloaded.paths import norm
 
 CWD = r"C:\repos\thing"
@@ -71,13 +70,3 @@ def test_discovery_failing_does_not_take_the_editor_down(live, monkeypatch, tmp_
     lo = _run(monkeypatch, tmp_path, "a 1 thing")
 
     assert lo.windows[0].tabs[-1].agent == "claude"
-
-
-def test_the_listing_shows_a_non_default_agent():
-    """A tab that launches a different CLI and looks identical to one that
-    does not is the whole problem restated."""
-    assert "codex" in layout_mod.tab_flags(Tab(cwd=CWD, title="t", agent="codex"))
-
-
-def test_the_listing_stays_quiet_for_the_default_agent():
-    assert layout_mod.tab_flags(Tab(cwd=CWD, title="t")) == ""

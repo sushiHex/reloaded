@@ -5,6 +5,9 @@ import os
 import time
 import types
 
+import pytest
+
+import reloaded.discover as discover_mod
 from reloaded.discover import (
     TranscriptInfo,
     read_transcript_info,
@@ -21,66 +24,33 @@ def _write_jsonl(path, records):
             fh.write(json.dumps(r) + "\n")
 
 
-def test_strip_glyph_removes_claude_spinner_prefixes():
-    assert strip_glyph("✳ editor-app") == "editor-app"
-    assert strip_glyph("⠐ sample-repo") == "sample-repo"
-    assert strip_glyph("⠂ demo-app") == "demo-app"
-    assert strip_glyph("plain") == "plain"
-
-
-def test_strip_glyph_removes_every_shipped_spinner_family():
-    """One case per range in _SPINNER_RANGES. Add a case when you add a range.
-
-    An explicit frame list covered only ✳ and the Braille dots, so when Claude
-    Code moved to circled halves a busy tab kept its glyph, stopped matching
-    its repo basename, and `capture` dropped it - silently, because the tests
-    only exercised the frames the list already had.
-    """
-    for frame in "✳⠐⠂⠁◐◑◒◓":
-        assert strip_glyph(f"{frame} sample-repo") == "sample-repo"
-
-
-def test_strip_glyph_removes_an_unshipped_frame_within_a_known_family():
-    # ◴ (U+25F4) is not a frame anything ships today. Ranges rather than
-    # literal codepoints are what keep this passing.
-    assert strip_glyph("◴ sample-repo") == "sample-repo"
-
-
-def test_strip_glyph_consumes_modifiers_trailing_a_spinner():
-    """VS16, ZWJ and skin-tone modifiers are Mn/Cf/Sk, never So.
-
-    A category-So match left them behind, so "✳️ x" kept an orphan U+FE0F that
-    then matched no path at all.
-    """
-    assert strip_glyph("✳️ sample-repo") == "sample-repo"
-
-
-def test_strip_glyph_leaves_user_decoration_alone():
-    """A renamed non-Claude tab must not resolve to a repo.
-
-    Stripping any symbol cleaned "▶ build" to "build", which resolved against
-    a live repo of that name - so `down` typed /exit into the user's own shell
-    and could close its window, violating teardown's contract that a window
-    with an unrelated tab is left open.
-    """
-    for title in ("▶ build", "■ stop", "→ deploy", "⚙️ my-repo", "👍🏻 repo"):
-        assert strip_glyph(title) == title, f"{title!r} was altered"
-
-
-def test_strip_glyph_keeps_an_emoji_title_stable_while_busy():
-    """The idle and busy forms of one tab must clean to the same key.
-
-    An emoji title is itself a symbol, so a category match erased it: idle
-    "🚀" and busy "✳ 🚀" produced different keys and the busy tab vanished.
-    """
-    assert strip_glyph("🚀") == "🚀"
-    assert strip_glyph("✳ 🚀") == strip_glyph("🚀")
-
-
-def test_strip_glyph_keeps_titles_that_merely_start_with_punctuation():
-    assert strip_glyph("-dash-lead") == "-dash-lead"
-    assert strip_glyph("_underscore") == "_underscore"
-    assert strip_glyph("2fa-service") == "2fa-service"
+@pytest.mark.parametrize("title, cleaned", [
+    # One frame per range in _SPINNER_RANGES. Add one when you add a range: an
+    # explicit list covered only two families, so when Claude Code moved to
+    # circled halves a busy tab kept its glyph, stopped matching its repo, and
+    # `capture` dropped it.
+    *[(f"{frame} sample-repo", "sample-repo") for frame in "✳⠐⠂⠁◐◑◒◓"],
+    # Not a frame anything ships today. Ranges, not literal codepoints.
+    ("\u25f4 sample-repo", "sample-repo"),
+    # A variation selector after the spinner is no symbol itself. Left behind,
+    # it matched no path at all.
+    ("\u2733\ufe0f sample-repo", "sample-repo"),
+    ("⠐ Resume editor-app project", "Resume editor-app project"),
+    # Anything else is the user's. Cleaned to "build", a tab of their own
+    # resolved to a live repo of that name, and `down` typed /exit into it.
+    *[(title, title) for title in (
+        "▶ build", "■ stop", "→ deploy", "\u2699\ufe0f my-repo", "\U0001f44d\U0001f3fb repo",
+        "-dash-lead", "_underscore", "2fa-service")],
+    # The idle and busy forms of one tab clean to the same key, when its title
+    # is itself a symbol too.
+    ("\U0001f680", "\U0001f680"),
+    ("✳ \U0001f680", "\U0001f680"),
+    # A bare spinner is no title. Counted as one, it never lets `down` close
+    # the window.
+    *[(bare, "") for bare in ("✳", "⠐ ", "", "   ")],
+])
+def test_only_a_spinner_is_stripped_from_a_title(title, cleaned):
+    assert strip_glyph(title) == cleaned
 
 
 def test_read_transcript_info_ignores_non_string_fields(tmp_path):
@@ -122,42 +92,6 @@ def test_title_to_cwd_keys_stay_injective_on_decorated_titles():
     mapping = title_to_cwd(index)
     assert len(mapping) == 2, f"decorated titles collided: {mapping}"
     assert set(mapping.values()) == {"C:\\repos\\api", "C:\\repos\\tools"}
-
-
-def test_strip_glyph_does_not_keep_the_spinner_on_an_all_symbol_title():
-    """A busy tab must clean to the same key as its idle self.
-
-    Falling back to the whole string when the strip empties it returns
-    "✳ 🚀" *with* the spinner, so the busy tab stops matching the idle key -
-    the exact silent-drop this function exists to prevent. A bare spinner must
-    also stay empty, or tabs.list_tab_items counts it and WindowPlan.total_tabs
-    never lets `down` close the window.
-    """
-    assert strip_glyph("✳ 🚀") == strip_glyph("🚀")
-    assert strip_glyph("✳") == ""
-    assert strip_glyph("⠐ ") == ""
-    assert strip_glyph("") == ""
-    assert strip_glyph("   ") == ""
-
-
-def test_strip_glyph_preserves_inner_text_and_spacing():
-    assert strip_glyph("⠐ Resume editor-app project") == "Resume editor-app project"
-
-
-def test_read_transcript_info_extracts_cwd_and_title(tmp_path):
-    p = tmp_path / "s.jsonl"
-    _write_jsonl(
-        p,
-        [
-            {"type": "user", "cwd": r"C:\Users\k\repos\editor-app", "uuid": "1"},
-            {"type": "meta", "customTitle": "editor-app"},
-            {"type": "user", "cwd": r"C:\Users\k\repos\editor-app", "uuid": "2"},
-        ],
-    )
-    info = read_transcript_info(p)
-    assert info is not None
-    assert info.cwd == r"C:\Users\k\repos\editor-app"
-    assert info.title == "editor-app"
 
 
 def test_read_transcript_info_takes_the_last_custom_title(tmp_path):
@@ -207,13 +141,21 @@ def test_need_title_false_skips_the_title_but_keeps_cwd_and_size(tmp_path):
     assert slim.size == full.size
 
 
-def test_need_title_false_still_finds_cwd_when_only_the_tail_has_it(tmp_path):
-    """cwd is mandatory, so the tail is read even in slim mode if the head missed it."""
+def test_a_long_transcript_is_read_at_its_two_ends_only(tmp_path):
+    """They reach hundreds of MB. cwd is mandatory, so where the head lacks it
+    the tail is read for it, title wanted or not."""
     p = tmp_path / "s.jsonl"
-    _write_jsonl(p, [{"type": "meta"}, {"cwd": r"C:\Users\k\repos\editor-app"}])
-    info = read_transcript_info(p, need_title=False)
-    assert info is not None
-    assert info.cwd == r"C:\Users\k\repos\editor-app"
+    line = {"type": "user", "text": "x" * 1000}
+    _write_jsonl(p, [*[line] * (discover_mod._HEAD_BYTES // 1000 + 1),
+                     {"cwd": r"C:\in-the-middle"},
+                     *[line] * (discover_mod._TAIL_BYTES // 1000 + 1),
+                     {"cwd": r"C:\Users\k\repos\editor-app"},
+                     {"customTitle": "editor-app"}])
+
+    assert read_transcript_info(p).title == "editor-app"
+    for need_title in (True, False):
+        info = read_transcript_info(p, need_title=need_title)
+        assert info.cwd == r"C:\Users\k\repos\editor-app"
 
 
 def test_transcript_index_propagates_need_title(tmp_path):
@@ -224,12 +166,21 @@ def test_transcript_index_propagates_need_title(tmp_path):
     assert transcript_index(tmp_path, need_title=False)[norm(r"C:\p")].title == ""
 
 
-def test_transcript_index_is_keyed_by_normalized_cwd(tmp_path):
-    d = tmp_path / "C--Users-k-repos-editor-app"
-    d.mkdir()
-    _write_jsonl(d / "a.jsonl", [{"cwd": r"C:\Users\k\repos\editor-app"}, {"customTitle": "editor-app"}])
-    idx = transcript_index(tmp_path)
-    assert norm(r"C:\Users\k\repos\editor-app") in idx
+def test_transcript_index_reads_claude_codes_own_directory_unless_told(tmp_path, monkeypatch):
+    monkeypatch.setattr(discover_mod, "default_projects_dir", lambda: tmp_path)
+    (tmp_path / "C--p").mkdir()
+    _write_jsonl(tmp_path / "C--p" / "s.jsonl", [{"cwd": r"C:\p"}])
+
+    assert list(transcript_index()) == [norm(r"C:\p")]
+
+
+def test_transcript_index_passes_over_a_project_with_nothing_to_index(tmp_path):
+    for name in ("a-no-transcript", "b-no-cwd", "c"):
+        (tmp_path / name).mkdir()
+    _write_jsonl(tmp_path / "b-no-cwd" / "s.jsonl", [{"type": "meta"}])
+    _write_jsonl(tmp_path / "c" / "s.jsonl", [{"cwd": r"C:\p"}])
+
+    assert list(transcript_index(tmp_path)) == [norm(r"C:\p")]
 
 
 def test_transcript_index_picks_the_newest_transcript_per_project(tmp_path):

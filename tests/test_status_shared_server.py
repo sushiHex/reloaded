@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import reloaded.__main__ as main_mod
 import reloaded.discover as discover_mod
+from conftest import cli_args
 from reloaded.layout import Tab, tab_flags
 
 COMMANDS = {
@@ -18,7 +19,7 @@ COMMANDS = {
 }
 
 
-def test_only_sessions_off_their_own_server_are_named(monkeypatch):
+def test_only_sessions_off_their_own_server_are_named(monkeypatch, capsys):
     monkeypatch.setattr(discover_mod, "session_command", lambda pid: COMMANDS[pid])
     census = discover_mod.Census({
         r"c:\repos\a": [(1, "codex"), (3, "claude")],
@@ -26,7 +27,13 @@ def test_only_sessions_off_their_own_server_are_named(monkeypatch):
         r"c:\repos\c": [(4, "codex")],
     })
 
-    assert main_mod._on_shared_server(census) == [(r"c:\repos\a", "codex")]
+    monkeypatch.setattr(discover_mod, "census", lambda: census)
+
+    main_mod.cmd_status(cli_args())
+
+    assert ("[note] 1 session(s) run on their agent's shared background server:\n"
+            "    c:\\repos\\a (codex)\n"
+            "       `restart --self` cannot find them") in capsys.readouterr().out
 
 
 def test_a_saved_thread_shows_in_the_tab_flags():

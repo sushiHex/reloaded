@@ -1,8 +1,8 @@
 """Opening one repo as a tab must open the right CLI in it.
 
-Same class of bug as _type_relaunch's: a function grew agent/command
-parameters and a call site kept passing neither, so a Codex repo came back as
-Claude. Found by auditing the call sites, not by a failing test.
+The function once grew agent/command parameters and a call site kept passing
+neither, so a Codex repo came back as Claude. Found by auditing the call sites,
+not by a failing test.
 """
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import pytest
 from conftest import cli_args
 import reloaded.__main__ as main_mod
 from reloaded.layout import Tab
+from reloaded.paths import layout_path
 
 CWD = r"C:\repos\constructicon"
 
@@ -24,7 +25,7 @@ def _session(**kw) -> main_mod._Restarting:
 
 
 @pytest.fixture
-def spawned(monkeypatch, tmp_path):
+def spawned(monkeypatch):
     """Record the wt argv, without spawning anything."""
     argvs = []
 
@@ -36,7 +37,6 @@ def spawned(monkeypatch, tmp_path):
 
     monkeypatch.setattr(subprocess, "Popen",
                         lambda argv, **kw: argvs.append(argv) or None)
-    monkeypatch.setattr(main_mod, "layout_path", lambda n: tmp_path / "l.json")
     return argvs
 
 
@@ -67,20 +67,20 @@ def test_a_claude_repo_is_unchanged(spawned):
 # ── `reloaded open` ──────────────────────────────────────────────────────
 
 
-def _save_layout(tmp_path, agent, command=""):
+def _save_layout(agent, command=""):
     from conftest import make_layout, make_window
     from reloaded import layout as layout_mod
 
     lo = make_layout([make_window([0, 0, 100, 100], [
         Tab(cwd=CWD, title="constructicon", agent=agent, command=command),
     ])])
-    layout_mod.save(lo, tmp_path / "l.json")
+    layout_mod.save(lo, layout_path("default"))
 
 
-def test_open_uses_the_kind_the_layout_recorded(spawned, monkeypatch, tmp_path):
+def test_open_uses_the_kind_the_layout_recorded(spawned, monkeypatch):
     """`reloaded open constructicon` should bring back a Codex session, not
     replace it with a Claude one."""
-    _save_layout(tmp_path, "codex", "codex resume --last")
+    _save_layout("codex", "codex resume --last")
     monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: {})
     monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: True)
 
@@ -89,7 +89,7 @@ def test_open_uses_the_kind_the_layout_recorded(spawned, monkeypatch, tmp_path):
     assert "codex resume --no-daemon --last" in _command(spawned[0])
 
 
-def test_open_falls_back_to_claude_with_no_layout(spawned, monkeypatch, tmp_path):
+def test_open_falls_back_to_claude_with_no_layout(spawned, monkeypatch):
     monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: {})
     monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: True)
 
@@ -98,8 +98,8 @@ def test_open_falls_back_to_claude_with_no_layout(spawned, monkeypatch, tmp_path
     assert "claude --dangerously-skip-permissions" in _command(spawned[0])
 
 
-def test_open_falls_back_to_claude_for_a_repo_not_in_the_layout(spawned, monkeypatch, tmp_path):
-    _save_layout(tmp_path, "codex")
+def test_open_falls_back_to_claude_for_a_repo_not_in_the_layout(spawned, monkeypatch):
+    _save_layout("codex")
     monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: {})
     monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: True)
 

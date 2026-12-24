@@ -194,14 +194,6 @@ def test_a_session_still_here_after_the_wait_is_told_where_to_look(desk, monkeyp
     assert any("has not quit" in s and "reloaded.log" in s for s in said)
 
 
-def test_a_plain_powershell_tab_is_not_refused(desk, monkeypatch):
-    """The helper brings the session back into the plain shell, through the
-    launcher, which leaves the tab looping from then on."""
-    desk.shell.argv = HAND_SHELL
-
-    assert _run(desk) == 0
-
-
 def test_a_plain_tab_under_something_else_is_refused_first(desk, monkeypatch):
     """The launcher is PowerShell, so a session under any other parent would
     be ended into a prompt that cannot run it back."""
@@ -291,7 +283,7 @@ class _Started:
 
 
 @pytest.fixture
-def popen(monkeypatch, tmp_path):
+def popen(monkeypatch):
     calls = []
 
     def _popen(argv, creationflags=0, **kw):
@@ -299,7 +291,6 @@ def popen(monkeypatch, tmp_path):
         return _Started(argv)
 
     monkeypatch.setattr(relaunch_mod.subprocess, "Popen", _popen)
-    monkeypatch.setattr(relaunch_mod, "log_path", lambda: tmp_path / "log")
     return calls
 
 
@@ -347,7 +338,6 @@ def test_a_slow_intermediate_is_stopped(monkeypatch, tmp_path):
 
     monkeypatch.setattr(relaunch_mod.subprocess, "Popen",
                         lambda argv, **kw: _Slow(argv))
-    monkeypatch.setattr(relaunch_mod, "log_path", lambda: tmp_path / "log")
 
     with pytest.raises(OSError):
         _spawn(tmp_path)
@@ -366,7 +356,6 @@ def test_a_helper_is_never_started_without_breakaway(monkeypatch, tmp_path):
         raise OSError("breakaway refused")
 
     monkeypatch.setattr(relaunch_mod.subprocess, "Popen", _popen)
-    monkeypatch.setattr(relaunch_mod, "log_path", lambda: tmp_path / "log")
 
     with pytest.raises(OSError):
         _spawn(tmp_path)

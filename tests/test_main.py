@@ -1,171 +1,125 @@
+"""capture, down, restart and edit as commands: what each says, its exit code,
+and the order it does things in."""
 from __future__ import annotations
 
-from conftest import cli_args, make_layout, make_window, sessions_at, stub_capture_world, target
+import pytest
 
+from conftest import (cli_args, make_layout, one_window_layout, sessions_at,
+                      stub_capture_world, target)
 import reloaded.__main__ as main_mod
-from reloaded.layout import Tab
+from reloaded.layout import load
 from reloaded.tabs import UIAUnavailable
 
 
-def test_cmd_capture_reports_a_missing_uiautomation_instead_of_a_traceback(tmp_path, monkeypatch, capsys):
-    """The regression this guards: capture_live's UIAUnavailable propagated
-    straight out of main() as a raw traceback on a fresh install without the
-    uiautomation package -- psutil already degraded gracefully, this did not."""
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "default.json")
+@pytest.fixture
+def desk(monkeypatch, tmp_path):
+    """A desktop whose one session is in app-a: a capture holds it, and a
+    teardown plan names it. `events` is what a command did, in order;
+    `exits` is whether the session quits when asked."""
+    desk = stub_capture_world(monkeypatch, tmp_path, lambda *a, **k: desk.layout)
+    desk.layout, desk.exits, desk.events = one_window_layout("app-a"), True, []
+    desk.plans = [main_mod.teardown_mod.WindowPlan(hwnd=0x100, total_tabs=1, targets=[
+        target("app-a", r"C:\repos\app-a", 111, object())])]
 
-    def raises(*a, **k):
+    def plan_down(*a, **k):
+        saved = load(desk.path) if desk.path.exists() else None
+        desk.events.append(("plan", saved and saved.windows))
+        return desk.plans
+
+    def execute_down(plans, **k):
+        desk.events.append("quit")
+        sessions = [(t.title, t.cwd) for p in plans for t in p.targets]
+        hwnds = [p.hwnd for p in plans]
+        return dict(zip(("exited", "timed_out", "closed", "left_open"),
+                        (sessions, [], hwnds, []) if desk.exits else ([], sessions, [], hwnds)))
+
+    monkeypatch.setattr(main_mod.teardown_mod, "plan_down", plan_down)
+    monkeypatch.setattr(main_mod.teardown_mod, "execute_down", execute_down)
+    monkeypatch.setattr(main_mod.tasks_mod, "logon_launcher_installed", lambda: False)
+    monkeypatch.setattr(main_mod, "_deploy_layout",
+                        lambda lo, args: desk.events.append(("deploy", lo)) or 0)
+    return desk
+
+
+@pytest.mark.parametrize("command, fails", [
+    ("capture", "capture_live"), ("edit", "capture_live"), ("restart", "capture_live"),
+    ("down", "plan_down"),
+    ("restart", "plan_down"),  # its capture worked; the teardown reads the tabs again
+])
+def test_a_missing_uiautomation_is_reported_not_a_traceback(desk, monkeypatch, capsys,
+                                                            command, fails):
+    """On a fresh install without the package it came straight out of main()."""
+    def unavailable(*a, **k):
         raise UIAUnavailable("uiautomation is not installed")
 
-    monkeypatch.setattr(main_mod.capture_mod, "capture_live", raises)
-    rc = main_mod.cmd_capture(cli_args())
-    assert rc == 1
+    module = main_mod.capture_mod if fails == "capture_live" else main_mod.teardown_mod
+    monkeypatch.setattr(module, fails, unavailable)
+
+    assert getattr(main_mod, f"cmd_{command}")(cli_args()) == 1
     out = capsys.readouterr().out
     assert "uiautomation is not installed" in out
     assert "pip install uiautomation" in out
 
 
-def test_cmd_edit_reports_a_missing_uiautomation_instead_of_a_traceback(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "default.json")
+@pytest.mark.parametrize("command", ["down", "restart"])
+def test_a_dry_run_changes_nothing(desk, capsys, command):
+    assert getattr(main_mod, f"cmd_{command}")(cli_args(dry_run=True)) == 0
 
-    def raises(*a, **k):
-        raise UIAUnavailable("uiautomation is not installed")
-
-    monkeypatch.setattr(main_mod.capture_mod, "capture_live", raises)
-    rc = main_mod.cmd_edit(cli_args())
-    assert rc == 1
     out = capsys.readouterr().out
-    assert "pip install uiautomation" in out
+    assert "Dry run" in out and "app-a" in out
+    assert desk.events == ([("plan", None)] if command == "down" else [])
+    assert not desk.path.exists()
 
 
-def test_cmd_down_reports_a_missing_uiautomation_instead_of_a_traceback(monkeypatch, capsys):
-    def raises(repos_root):
-        raise UIAUnavailable("uiautomation is not installed")
-
-    monkeypatch.setattr(main_mod.teardown_mod, "plan_down", raises)
-    rc = main_mod.cmd_down(cli_args(dry_run=False))
-    assert rc == 1
-    out = capsys.readouterr().out
-    assert "pip install uiautomation" in out
+# ── down ─────────────────────────────────────────────────────────────────
 
 
-def test_cmd_down_reports_nothing_to_exit_when_no_live_tabs(monkeypatch, capsys):
-    monkeypatch.setattr(main_mod.teardown_mod, "plan_down", lambda repos_root: [])
-    rc = main_mod.cmd_down(cli_args(dry_run=False))
-    assert rc == 0
-    assert "nothing to exit" in capsys.readouterr().out.lower()
+def test_down_with_no_live_tabs_has_nothing_to_exit(desk, capsys):
+    desk.plans = []
+
+    assert main_mod.cmd_down(cli_args()) == 0
+    assert "nothing to exit" in capsys.readouterr().out
 
 
-def _fake_plan(hwnd=0x100, total_tabs=1, targets=None):
-    return main_mod.teardown_mod.WindowPlan(
-        hwnd=hwnd,
-        total_tabs=total_tabs,
-        targets=targets or [target(
-            "app-a", r"C:\repos\app-a", 111, object())],
-    )
-
-
-def test_cmd_down_dry_run_sends_nothing(monkeypatch, capsys):
-    monkeypatch.setattr(main_mod.teardown_mod, "plan_down", lambda repos_root: [_fake_plan()])
-    monkeypatch.setattr(main_mod.tasks_mod, "logon_launcher_installed", lambda: False)
-
-    def must_not_run(*a, **k):
-        raise AssertionError("execute_down must not run on --dry-run")
-
-    monkeypatch.setattr(main_mod.teardown_mod, "execute_down", must_not_run)
-
-    rc = main_mod.cmd_down(cli_args(dry_run=True))
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert "Dry run" in out
-    assert "app-a" in out
-
-
-def test_cmd_down_warns_when_logon_launcher_installed(monkeypatch, capsys):
-    monkeypatch.setattr(main_mod.teardown_mod, "plan_down", lambda repos_root: [_fake_plan()])
+def test_down_warns_when_the_logon_launcher_is_installed(desk, monkeypatch, capsys):
     monkeypatch.setattr(main_mod.tasks_mod, "logon_launcher_installed", lambda: True)
 
     main_mod.cmd_down(cli_args(dry_run=True))
 
+    assert "next logon unless you also run `reloaded uninstall-tasks`" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("exits, code, said", [
+    (True, 0, ["Exited 1 session", "closed 1 window"]),
+    (False, 1, ["did not exit in time"]),
+])
+def test_down_reports_what_exited(desk, capsys, exits, code, said):
+    desk.exits = exits
+
+    assert main_mod.cmd_down(cli_args()) == code
     out = capsys.readouterr().out
-    assert "logon" in out.lower()
-    assert "uninstall-tasks" in out
+    assert all(s in out for s in said)
 
 
-def test_cmd_down_executes_and_summarizes_results(monkeypatch, capsys):
-    monkeypatch.setattr(main_mod.teardown_mod, "plan_down", lambda repos_root: [_fake_plan()])
-    monkeypatch.setattr(main_mod.tasks_mod, "logon_launcher_installed", lambda: False)
-    monkeypatch.setattr(
-        main_mod.teardown_mod,
-        "execute_down",
-        lambda plans, **kw: {
-            "exited": [("app-a", r"C:\repos\app-a")],
-            "timed_out": [],
-            "closed": [0x100],
-            "left_open": [],
-        },
-    )
-
-    rc = main_mod.cmd_down(cli_args(dry_run=False))
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert "Exited 1 session" in out
-    assert "closed 1 window" in out
+# ── one discovery per capture ────────────────────────────────────────────
 
 
-def test_cmd_down_nonzero_exit_when_a_session_times_out(monkeypatch, capsys):
-    monkeypatch.setattr(main_mod.teardown_mod, "plan_down", lambda repos_root: [_fake_plan()])
-    monkeypatch.setattr(main_mod.tasks_mod, "logon_launcher_installed", lambda: False)
-    monkeypatch.setattr(
-        main_mod.teardown_mod,
-        "execute_down",
-        lambda plans, **kw: {
-            "exited": [],
-            "timed_out": [("app-a", r"C:\repos\app-a")],
-            "closed": [],
-            "left_open": [0x100],
-        },
-    )
-
-    rc = main_mod.cmd_down(cli_args(dry_run=False))
-    assert rc == 1
-    out = capsys.readouterr().out
-    assert "did not exit in time" in out
-
-
-def _fake_captured_layout():
-    return make_layout([make_window([0, 0, 100, 100], [Tab(cwd=r"C:\repos\app-a", title="app-a")])])
-
-
-def test_capture_layout_passes_its_own_discovery_snapshot_into_capture_live(tmp_path, monkeypatch):
+def test_a_capture_is_taken_from_the_snapshot_it_returns(monkeypatch, tmp_path):
     """The whole point of returning census/title_map is that a caller
     (restart) can feed the exact same snapshot into plan_down afterward
     instead of triggering another process walk and transcript-corpus walk -
     so capture_live must receive the very sessions _capture_layout found,
     not merely equal-looking ones, and the census must be their view."""
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "default.json")
-    sentinel_sessions = sessions_at({r"c:\repos\app-a": 1})
-    sentinel_title_map = {"sentinel": "title"}
-    monkeypatch.setattr(main_mod.discover_mod, "sessions", lambda: sentinel_sessions)
-    monkeypatch.setattr(
-        main_mod.discover_mod, "title_to_cwd", lambda index: sentinel_title_map
-    )
-    monkeypatch.setattr(main_mod.discover_mod, "transcript_index", lambda: {})
+    found, titles, got = sessions_at({r"c:\repos\app-a": 1}), {"sentinel": "title"}, {}
+    stub_capture_world(monkeypatch, tmp_path,
+                       lambda root, previous=None, **kw: got.update(kw) or make_layout([]),
+                       sessions=lambda: found, title_to_cwd=lambda index: titles)
 
-    captured = {}
+    _lo, _path, census, title_map = main_mod._capture_layout(cli_args())
 
-    def fake_capture_live(repos_root, previous=None, *, live=None, title_map=None,
-                          sessions=None):
-        captured.update(live=live, title_map=title_map, sessions=sessions)
-        return _fake_captured_layout()
-
-    monkeypatch.setattr(main_mod.capture_mod, "capture_live", fake_capture_live)
-
-    lo, path, census, title_map = main_mod._capture_layout(cli_args())
-
-    assert captured["sessions"] is sentinel_sessions
-    assert captured["title_map"] is sentinel_title_map
-    assert captured["live"] == census.live() == {r"c:\repos\app-a": 1}
-    assert title_map is sentinel_title_map
+    assert got["sessions"] is found
+    assert got["title_map"] is titles is title_map
+    assert got["live"] == census.live() == {r"c:\repos\app-a": 1}
 
 
 def test_a_capture_walks_the_processes_once(tmp_path, monkeypatch):
@@ -176,7 +130,7 @@ def test_a_capture_walks_the_processes_once(tmp_path, monkeypatch):
     for walk in ("census", "running", "live_sessions"):
         monkeypatch.setattr(main_mod.discover_mod, walk,
                             lambda walk=walk: walks.append(walk))
-    stub_capture_world(monkeypatch, tmp_path, lambda *a, **k: _fake_captured_layout(),
+    stub_capture_world(monkeypatch, tmp_path, lambda *a, **k: one_window_layout("app-a"),
                        sessions=lambda: walks.append("sessions") or [])
 
     main_mod.cmd_capture(cli_args())
@@ -184,113 +138,44 @@ def test_a_capture_walks_the_processes_once(tmp_path, monkeypatch):
     assert walks == ["sessions"]
 
 
-def test_cmd_restart_reports_a_missing_uiautomation_instead_of_a_traceback(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "default.json")
-
-    def raises(*a, **k):
-        raise UIAUnavailable("uiautomation is not installed")
-
-    monkeypatch.setattr(main_mod.capture_mod, "capture_live", raises)
-    rc = main_mod.cmd_restart(cli_args(dry_run=False))
-    assert rc == 1
-    out = capsys.readouterr().out
-    assert "pip install uiautomation" in out
+# ── restart ──────────────────────────────────────────────────────────────
 
 
-def test_cmd_restart_reports_nothing_to_restart_when_no_live_tabs(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "default.json")
-    monkeypatch.setattr(main_mod.capture_mod, "capture_live", lambda *a, **k: make_layout([]))
+def test_restart_with_no_live_tabs_has_nothing_to_restart(desk, capsys):
+    desk.layout = make_layout([])
 
-    rc = main_mod.cmd_restart(cli_args(dry_run=False))
-    assert rc == 1
-    assert "nothing to restart" in capsys.readouterr().out.lower()
-
-
-def test_cmd_restart_dry_run_captures_nothing_and_sends_nothing(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "default.json")
-    monkeypatch.setattr(main_mod.capture_mod, "capture_live", lambda *a, **k: _fake_captured_layout())
-
-    def must_not_run(*a, **k):
-        raise AssertionError("dry-run must not save, exit, or relaunch anything")
-
-    monkeypatch.setattr(main_mod.layout_mod, "save", must_not_run)
-    monkeypatch.setattr(main_mod.teardown_mod, "plan_down", must_not_run)
-    monkeypatch.setattr(main_mod, "_deploy_layout", must_not_run)
-
-    rc = main_mod.cmd_restart(cli_args(dry_run=True))
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert "app-a" in out
-    assert "Dry run" in out
+    assert main_mod.cmd_restart(cli_args()) == 1
+    assert "nothing to restart" in capsys.readouterr().out
+    assert desk.events == []
 
 
-def test_cmd_restart_saves_the_fresh_capture_before_exiting(tmp_path, monkeypatch, capsys):
-    """The capture must be saved BEFORE anything is exited - it's the only
-    record of "exactly as it was", and would be lost if sessions closed first."""
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "default.json")
-    lo = _fake_captured_layout()
-    monkeypatch.setattr(main_mod.capture_mod, "capture_live", lambda *a, **k: lo)
+@pytest.mark.parametrize("exits", [True, False])
+def test_a_restart_saves_quits_and_relaunches_in_that_order(desk, capsys, exits):
+    """The capture is the only record of "exactly as it was", and would be
+    lost if sessions closed first. A session that will not quit costs the exit
+    code, not the relaunch of the others."""
+    desk.exits = exits
 
-    order = []
-    monkeypatch.setattr(
-        main_mod.layout_mod, "save", lambda layout, path: order.append(("save", layout))
-    )
-    monkeypatch.setattr(
-        main_mod.teardown_mod,
-        "plan_down",
-        lambda repos_root, **kw: order.append("plan_down") or [],
-    )
-    monkeypatch.setattr(main_mod, "_deploy_layout", lambda layout, args: order.append("deploy") or 0)
-
-    rc = main_mod.cmd_restart(cli_args(dry_run=False))
-    assert rc == 0
-    assert order[0] == ("save", lo)
-    assert order[1] == "plan_down"
-    assert order[2] == "deploy"
+    assert main_mod.cmd_restart(cli_args()) == (0 if exits else 1)
+    assert desk.events == [("plan", desk.layout.windows), "quit", ("deploy", desk.layout)]
+    assert ("did not exit in time" in capsys.readouterr().out) is not exits
 
 
-def test_cmd_restart_relaunches_from_the_captured_layout_even_if_a_session_times_out(
-    tmp_path, monkeypatch, capsys
-):
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "default.json")
-    monkeypatch.setattr(main_mod.capture_mod, "capture_live", lambda *a, **k: _fake_captured_layout())
-    monkeypatch.setattr(main_mod.layout_mod, "save", lambda layout, path: None)
-    monkeypatch.setattr(main_mod.teardown_mod, "plan_down", lambda repos_root, **kw: [_fake_plan()])
-    monkeypatch.setattr(
-        main_mod.teardown_mod,
-        "execute_down",
-        lambda plans, **kw: {
-            "exited": [],
-            "timed_out": [("app-a", r"C:\repos\app-a")],
-            "closed": [],
-            "left_open": [0x100],
-        },
-    )
-    deployed = []
-    monkeypatch.setattr(
-        main_mod, "_deploy_layout", lambda layout, args: deployed.append(layout) or 0
-    )
+def test_a_restart_quits_each_session_by_the_kind_its_census_found(
+        monkeypatch, tmp_path, fake_desktop, fake_processes):
+    """`/exit` and Enter typed into a Codex TUI are ignored. The kind is the
+    one the capture's own walk found, carried by the target."""
+    fake_desktop.window(1, "app")
+    fake_processes.add(222, "codex.exe", created=4.0)
+    fake_desktop.on_key(lambda tab, key: key == "{Ctrl}c" and fake_processes.end(222))
+    stub_capture_world(monkeypatch, tmp_path, lambda *a, **k: one_window_layout("app"),
+                       sessions=lambda: [main_mod.discover_mod.Session(
+                           222, r"C:\repos\app", "codex", 4.0, None)])
+    monkeypatch.setattr(main_mod, "_deploy_layout", lambda layout, args: 0)
 
-    rc = main_mod.cmd_restart(cli_args(dry_run=False))
-    assert rc == 1  # nonzero because of the timeout, even though deploy itself "succeeded"
-    assert len(deployed) == 1
-    out = capsys.readouterr().out
-    assert "did not exit in time" in out
+    main_mod.cmd_restart(cli_args())
 
-
-def test_cmd_restart_reports_teardown_uiautomation_failure(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: tmp_path / "default.json")
-    monkeypatch.setattr(main_mod.capture_mod, "capture_live", lambda *a, **k: _fake_captured_layout())
-    monkeypatch.setattr(main_mod.layout_mod, "save", lambda layout, path: None)
-
-    def raises(repos_root, **kw):
-        raise UIAUnavailable("uiautomation is not installed")
-
-    monkeypatch.setattr(main_mod.teardown_mod, "plan_down", raises)
-
-    rc = main_mod.cmd_restart(cli_args(dry_run=False))
-    assert rc == 1
-    assert "pip install uiautomation" in capsys.readouterr().out
+    assert fake_desktop.keys() == ["{Esc}", "{Ctrl}c"]
 
 
 def test_the_repos_root_is_normalized_as_it_is_parsed():

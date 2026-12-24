@@ -13,73 +13,42 @@ import time
 import pytest
 
 import reloaded.__main__ as main_mod
-import reloaded.paths as paths_mod
 from reloaded.deploy import RESTART_MARKER_TTL_SECONDS
+from reloaded.paths import restart_marker_dir, shell_marker
+
+STALE = RESTART_MARKER_TTL_SECONDS + 60
 
 
-@pytest.fixture
-def markers(monkeypatch, tmp_path):
-    d = tmp_path / "restart"
-    d.mkdir()
-    monkeypatch.setattr(main_mod, "restart_marker_dir", lambda: d)
-
-    def write(name: str, age_seconds: float):
-        p = d / name
-        p.write_text("restart", encoding="utf-8")
-        if age_seconds:
-            old = time.time() - age_seconds
-            os.utime(p, (old, old))
-        return p
-
-    return d, write
-
-
-def test_a_marker_just_written_is_left_alone(markers):
-    """The one that matters. Swept, a restart would silently not happen."""
-    _d, write = markers
-    fresh = write("fresh.marker", 0)
-
-    main_mod._sweep_stale_markers()
-
-    assert fresh.exists()
-
-
-def test_a_marker_past_the_ttl_is_removed(markers):
-    _d, write = markers
-    old = write("old.marker", RESTART_MARKER_TTL_SECONDS + 60)
+@pytest.mark.parametrize("beside, age, kept", [
+    # The one that matters. Swept, a restart would silently not happen.
+    ("", 0, True),
+    # The sweep must agree with the shell about what is still good, or one
+    # would obey a marker the other had already thrown away.
+    ("", RESTART_MARKER_TTL_SECONDS - 30, True),
+    ("", STALE, False),
+    # A taken request a loop could not delete, and the temporary file of a
+    # writer that died (paths.write_atomic): judged by the same TTL.
+    (".taken", 0, True),
+    (".taken", STALE, False),
+    (".4242.tmp", 0, True),
+    (".4242.tmp", STALE, False),
+])
+def test_a_marker_is_swept_once_past_its_ttl(beside, age, kept):
+    marker = shell_marker(1)
+    marker = marker.with_name(marker.name + beside)
+    marker.write_text("restart", encoding="utf-8")
+    then = time.time() - age
+    os.utime(marker, (then, then))
 
     main_mod._sweep_stale_markers()
 
-    assert not old.exists()
+    assert marker.exists() is kept
 
 
-def test_a_marker_just_inside_the_ttl_survives(markers):
-    """The sweep must agree with the shell about what is still good, or one
-    would obey a marker the other had already thrown away."""
-    _d, write = markers
-    edge = write("edge.marker", RESTART_MARKER_TTL_SECONDS - 30)
-
-    main_mod._sweep_stale_markers()
-
-    assert edge.exists()
-
-
-@pytest.mark.parametrize("beside", [".taken", ".4242.tmp"], ids=["taken", "half-written"])
-def test_what_a_loop_or_a_writer_left_beside_a_marker_goes_too(markers, beside):
-    """A taken request a loop could not delete, and the temporary file of a
-    writer that died (paths.write_atomic): judged by the same TTL."""
-    _d, write = markers
-    old = write(paths_mod.shell_marker(1).name + beside, RESTART_MARKER_TTL_SECONDS + 60)
-    fresh = write(paths_mod.shell_marker(2).name + beside, 0)
-
-    main_mod._sweep_stale_markers()
-
-    assert not old.exists() and fresh.exists()
-
-
-def test_the_sweep_ignores_files_that_are_not_markers(markers):
-    _d, write = markers
-    other = write("notes.txt", RESTART_MARKER_TTL_SECONDS + 60)
+def test_the_sweep_ignores_files_that_are_not_markers():
+    other = restart_marker_dir() / "notes.txt"
+    other.write_text("", encoding="utf-8")
+    os.utime(other, (0, 0))
 
     main_mod._sweep_stale_markers()
 

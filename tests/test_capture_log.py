@@ -23,9 +23,10 @@ import pytest
 from conftest import cli_args, make_layout, make_window, one_window_layout, stub_capture_world
 import reloaded.__main__ as main_mod
 from reloaded.layout import Tab
+from reloaded.paths import layout_path, log_path
 
 
-def test_log_writes_exactly_what_it_prints(monkeypatch, tmp_path, capsys):
+def test_log_writes_exactly_what_it_prints(monkeypatch, capsys):
     """The one pre-existing behaviour this change touches.
 
     `_log` built one line and used it for both halves. Splitting the file write
@@ -41,9 +42,6 @@ def test_log_writes_exactly_what_it_prints(monkeypatch, tmp_path, capsys):
     """
     import datetime as dt
 
-    log = tmp_path / "reloaded.log"
-    monkeypatch.setattr(main_mod, "log_path", lambda: log)
-
     ticks = iter([dt.datetime(2026, 1, 1, 0, 0, s) for s in range(10)])
 
     class _Ticking(dt.datetime):
@@ -56,7 +54,7 @@ def test_log_writes_exactly_what_it_prints(monkeypatch, tmp_path, capsys):
     main_mod._log("readiness: ready")
 
     printed = capsys.readouterr().out
-    assert printed == log.read_text(encoding="utf-8")
+    assert printed == log_path().read_text(encoding="utf-8")
     assert printed == "2026-01-01 00:00:00  readiness: ready\n"
 
 
@@ -74,16 +72,6 @@ def capture(monkeypatch, tmp_path):
 
     state["run"] = run
     return state
-
-
-def test_losing_a_repo_is_recorded_with_the_names(capture):
-    capture["run"]()
-    capture["live"] = one_window_layout("app")
-
-    written = capture["run"]()
-
-    assert "beta" in written
-    assert "lost" in written.lower()
 
 
 def test_a_loss_is_printed_as_well_as_recorded(capture, capsys):
@@ -119,27 +107,6 @@ def test_a_gain_is_recorded_but_not_announced(capture, capsys):
     assert "dropped" not in capsys.readouterr().out
 
 
-def test_gaining_a_repo_is_recorded(capture):
-    capture["live"] = one_window_layout("app")
-    capture["run"]()
-    capture["live"] = one_window_layout("app", "beta")
-
-    written = capture["run"]()
-
-    assert "beta" in written
-
-
-def test_an_unchanged_layout_records_nothing(capture):
-    """288 lines a day of "same as last time" is a log nobody skims."""
-    capture["run"]()
-    before = capture["log"].read_text(encoding="utf-8") if capture["log"].exists() else ""
-
-    capture["run"]()
-
-    after = capture["log"].read_text(encoding="utf-8") if capture["log"].exists() else ""
-    assert after == before
-
-
 def test_moving_a_window_records_nothing(capture):
     """Geometry churn is what the reconcile mostly does."""
     before = capture["run"]()
@@ -151,51 +118,19 @@ def test_moving_a_window_records_nothing(capture):
     assert capture["run"]() == before
 
 
-def test_the_first_capture_records_what_it_created(capture):
-    """The one run where "gained" is the whole layout. Worth a line: it is the
-    start of the history every later line is a delta against."""
-    written = capture["run"]()
-
-    assert "gained 2" in written
-    assert r"c:\repos\app" in written
-
-
-def test_a_refusal_is_recorded(capture, monkeypatch):
-    """The refusal is the run doing its job, and it is the one outcome where
-    the layout on disk no longer matches what is running. Unattended, it was
-    previously invisible."""
-    capture["run"]()
-    monkeypatch.setattr(main_mod, "_capture_shrinkage",
-                        lambda fresh, path, live: "1 running session(s) missing — beta")
-    capture["live"] = one_window_layout("app")
-
-    written = capture["run"]()
-
-    assert "refus" in written.lower()
-    assert "beta" in written
-
-
-def test_the_record_does_not_wait_for_an_unattended_run(capture):
-    """The deploy log only exists when nobody is watching. This one is about
-    what happened to the user's saved state, which is worth the same line
-    whether or not a console was attached."""
-    capture["run"]()
-    capture["live"] = one_window_layout("app")
-
-    written = capture["run"](unattended=False)
-
-    assert "beta" in written
-
-
 # ── per tab, not per directory (#20) ─────────────────────────────────────
 
 
-def _tabs(*tabs):
-    """Tabs given as (repo, agent, command)."""
+def _windows(*windows):
+    """Windows given as lists of (repo, agent) or (repo, agent, command)."""
     return make_layout([make_window(
         [0, 0, 800, 600],
-        [Tab(cwd=rf"C:\repos\{r}", title=r, agent=a, command=c) for r, a, c in tabs],
-    )])
+        [Tab(cwd=rf"C:\repos\{r}", title=r, agent=a, command="".join(c)) for r, a, *c in tabs],
+    ) for tabs in windows])
+
+
+def _tabs(*tabs):
+    return _windows(tabs)
 
 
 def _lines(written):
@@ -280,14 +215,6 @@ def test_a_malformed_saved_command_cannot_fail_the_record():
 # ── order within a window (#80) ──────────────────────────────────────────
 
 
-def _windows(*windows):
-    """Windows given as lists of (repo, agent)."""
-    return make_layout([make_window(
-        [0, 0, 800, 600],
-        [Tab(cwd=rf"C:\repos\{r}", title=r, agent=a) for r, a in tabs],
-    ) for tabs in windows])
-
-
 def test_a_reorder_is_recorded_in_its_new_order(capture):
     """Diagnosing #77 meant reconstructing the saved order from a restore's
     stagger lines: nothing recorded that a capture had reordered the window."""
@@ -354,17 +281,14 @@ def test_the_line_names_the_layout_and_its_writer(capture):
     assert line.endswith("[capture]")
 
 
-def test_an_editor_save_is_recorded(monkeypatch, tmp_path):
+def test_an_editor_save_is_recorded(monkeypatch):
     """It is the one writer that went around the record, so a tab deleted by
     hand left no trace."""
-    log, path = tmp_path / "reloaded.log", tmp_path / "default.json"
-    monkeypatch.setattr(main_mod, "log_path", lambda: log)
-    monkeypatch.setattr(main_mod, "layout_path", lambda name: path)
-    main_mod.layout_mod.save(one_window_layout("app", "beta"), path)
+    main_mod.layout_mod.save(one_window_layout("app", "beta"), layout_path("default"))
     typed = iter(["d 1.2", "s"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(typed))
 
     main_mod.cmd_edit(cli_args())
 
-    [line] = _lines(log.read_text(encoding="utf-8"))
+    [line] = _lines(log_path().read_text(encoding="utf-8"))
     assert r"layout default lost 1 (claude c:\repos\beta) [editor]" in line

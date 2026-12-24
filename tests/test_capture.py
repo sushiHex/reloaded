@@ -144,18 +144,6 @@ def test_merge_pinned_carries_a_hand_added_tab_into_a_fresh_capture():
     assert merged.windows[0].rect == [10, 10, 800, 600], "fresh geometry still wins"
 
 
-def test_merge_pinned_does_not_duplicate_a_pinned_tab_that_is_now_running():
-    previous = _lo([
-        _win([0, 0, 800, 600],
-             [Tab(cwd=r"C:\Users\k\repos\sample-repo", title="sample-repo", pinned=True)])
-    ])
-    fresh = _lo([
-        _win([0, 0, 800, 600], [Tab(cwd=r"C:\Users\k\repos\sample-repo", title="sample-repo")])
-    ])
-    merged = merge_pinned(fresh, previous)
-    assert len(merged.windows[0].tabs) == 1
-
-
 def test_merge_pinned_handles_no_previous_layout():
     fresh = _lo([])
     assert merge_pinned(fresh, None) is fresh

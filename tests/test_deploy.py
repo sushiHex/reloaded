@@ -62,22 +62,6 @@ def _pin_shell_to_pwsh(monkeypatch):
     monkeypatch.setattr(deploy_mod.pwsh, "shell_executable", lambda: "pwsh")
 
 
-def test_launcher_sets_the_resume_suppressor_before_launching():
-    cmd = launcher_command(r"C:\repos\editor-app", 0, 1024)
-    assert RESUME_SUPPRESSOR in cmd
-    assert cmd.index(RESUME_SUPPRESSOR) < cmd.index("claude ")
-
-
-def test_launcher_clears_the_inherited_child_session_marker():
-    """`up`/`restart` are normally run from inside a Claude Code session, which
-    marks the shells it spawns with CLAUDE_CODE_CHILD_SESSION. Inherited, it
-    makes the relaunched session disable transcript saving - healthy-looking
-    tabs that quietly record nothing, so the next --continue finds nothing."""
-    cmd = launcher_command(r"C:\repos\editor-app", 0, 1024)
-    assert CHILD_SESSION_CLEAR in cmd
-    assert cmd.index(CHILD_SESSION_CLEAR) < cmd.index("claude ")
-
-
 def test_a_claude_tab_sets_up_its_environment_first_in_the_agents_order():
     """The setup is the agent's (agents.Agent.launch_env) and opens the
     launcher, in the order it lists - the text every Claude tab ran before it

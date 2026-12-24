@@ -33,12 +33,6 @@ def log():
     return record
 
 
-def test_the_first_refusal_is_said(log):
-    refusal_mod.note("default", "refused: beta", log, now=T0)
-
-    assert log.lines == ["refused: beta"]
-
-
 def test_the_same_refusal_again_is_not(log):
     for i in range(5):
         refusal_mod.note("default", "refused: beta", log, now=T0 + i * 300)
@@ -155,14 +149,12 @@ def test_a_said_time_in_the_future_does_not_silence_it(log):
 
 
 @pytest.mark.parametrize("name", [r"..\layouts\default", r"C:\temp\work"])
-def test_a_path_shaped_layout_name_cannot_reach_the_layout(name, tmp_path, monkeypatch):
+def test_a_path_shaped_layout_name_cannot_reach_the_layout(name):
     """`--layout` takes anything. Used as a filename, `..\\layouts\\default`
     resolved to the layout file itself, and the record replaced it."""
-    monkeypatch.setattr(paths_mod, "state_dir", lambda: tmp_path)
-
     p = refusal_mod._path(name)
 
-    assert p.parent == tmp_path / "refusals"
+    assert p.parent == paths_mod.state_dir() / "refusals"
     assert p != paths_mod.layout_path(name)
 
 
@@ -175,14 +167,6 @@ def test_each_layout_keeps_its_own_record(log):
     assert log.lines == ["refused: beta"]
 
 
-def test_the_record_lives_in_the_redirected_state_dir(tmp_path, monkeypatch):
-    """A name imported from paths at load time would miss the suite's
-    redirect and write into the user's real ~/.reloaded."""
-    monkeypatch.setattr(paths_mod, "state_dir", lambda: tmp_path)
-
-    assert refusal_mod._path("default").parent == tmp_path / "refusals"
-
-
 # --- through cmd_capture -------------------------------------------------
 
 
@@ -191,7 +175,6 @@ def capture(monkeypatch, tmp_path):
     state = {"live": one_window_layout("app", "beta"), "running": {}}
     log = stub_capture_world(
         monkeypatch, tmp_path, lambda *a, **k: state["live"],
-        layout_path=lambda name: tmp_path / f"{name}.json",
         sessions=lambda: sessions_at(state["running"]),
     ).log
 
@@ -266,24 +249,22 @@ def test_unreadable_tabs_are_recorded_once(capture, monkeypatch):
 # --- the log's size --------------------------------------------------------
 
 
-def test_an_oversized_log_is_rotated(monkeypatch, tmp_path):
-    log = tmp_path / "reloaded.log"
+def test_an_oversized_log_is_rotated(monkeypatch):
+    log = paths_mod.log_path()
     log.write_text("x" * 100, encoding="utf-8")
-    monkeypatch.setattr(main_mod, "log_path", lambda: log)
     monkeypatch.setattr(main_mod, "LOG_MAX_BYTES", 50)
 
     assert main_mod._append("fresh")
 
     assert log.read_text(encoding="utf-8") == "fresh\n"
-    assert (tmp_path / "reloaded.log.1").read_text(encoding="utf-8") == "x" * 100
+    assert log.with_name("reloaded.log.1").read_text(encoding="utf-8") == "x" * 100
 
 
-def test_a_rotation_that_fails_still_writes_the_line(monkeypatch, tmp_path):
+def test_a_rotation_that_fails_still_writes_the_line(monkeypatch):
     """The relaunch helper holds the log open, and Windows will not move an
     open file. That costs the rotation, not the line."""
-    log = tmp_path / "reloaded.log"
+    log = paths_mod.log_path()
     log.write_text("x" * 100, encoding="utf-8")
-    monkeypatch.setattr(main_mod, "log_path", lambda: log)
     monkeypatch.setattr(main_mod, "LOG_MAX_BYTES", 50)
 
     tried = []

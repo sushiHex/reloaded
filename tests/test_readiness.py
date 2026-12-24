@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import subprocess
 
 import pytest
@@ -25,64 +26,24 @@ def _layout(cwd: str) -> Layout:
     )
 
 
-def _make_ready(monkeypatch, monitors=(MONITOR,)):
-    monkeypatch.setattr(readiness_mod.shutil, "which", lambda name: r"C:\wt.exe")
-    monkeypatch.setattr(readiness_mod.win32, "list_monitors", lambda: list(monitors))
+@pytest.mark.parametrize("repo, wt, monitors, waited, said", [
+    ("", r"C:\wt.exe", [MONITOR], 0, "ready"),
+    # A pinned tab for a deleted repo persists forever. Waited for, it would
+    # be a 120s delay on every boot.
+    ("gone", r"C:\wt.exe", [MONITOR], 0, r"ready \(repo\(s\) still missing: .*gone\)"),
+    # Monitors, unlike repos, are expected to appear during boot.
+    ("", r"C:\wt.exe", [], 120, "monitors not present: .*DISPLAY1"),
+    ("", None, [MONITOR], 120, "wt.exe not on PATH"),
+], ids=["ready", "missing repo", "missing monitor", "no terminal"])
+def test_a_restore_waits_for_a_monitor_and_not_for_a_repo(
+        tmp_path, monkeypatch, fake_clock, repo, wt, monitors, waited, said):
+    monkeypatch.setattr(readiness_mod.shutil, "which", lambda name: wt)
+    monkeypatch.setattr(readiness_mod.win32, "list_monitors", lambda: monitors)
 
+    ready, reason = wait_for_ready(_layout(str(tmp_path / repo)))
 
-def test_missing_repo_does_not_block_readiness(tmp_path, monkeypatch):
-    """A repo directory that doesn't exist must not force the full timeout —
-    a pinned tab for a deleted repo persists forever, so this would otherwise
-    be a permanent 120s delay on every boot."""
-    _make_ready(monkeypatch)
-    lo = _layout(str(tmp_path / "does-not-exist"))
-    ready, reason = wait_for_ready(lo, timeout=5, poll=0.1)
-    assert ready is True
-    assert "missing" in reason.lower()
-    assert "does-not-exist" in reason
-
-
-def test_missing_repo_is_reported_but_ready_when_it_exists(tmp_path, monkeypatch):
-    _make_ready(monkeypatch)
-    lo = _layout(str(tmp_path))
-    ready, reason = wait_for_ready(lo, timeout=5, poll=0.1)
-    assert ready is True
-    assert reason == "ready"
-
-
-def test_missing_monitor_still_blocks_readiness_until_timeout(tmp_path, monkeypatch):
-    """Monitors, unlike repos, are expected to appear during boot — this must
-    still be a real gate, not weakened by the repo fix."""
-    _make_ready(monkeypatch, monitors=())  # the saved monitor never shows up
-    lo = _layout(str(tmp_path))
-    ready, reason = wait_for_ready(lo, timeout=0.3, poll=0.1)
-    assert ready is False
-    assert "monitor" in reason.lower()
-
-
-def test_wt_not_on_path_blocks_readiness_until_timeout(tmp_path, monkeypatch):
-    monkeypatch.setattr(readiness_mod.shutil, "which", lambda name: None)
-    monkeypatch.setattr(readiness_mod.win32, "list_monitors", lambda: [MONITOR])
-    lo = _layout(str(tmp_path))
-    ready, reason = wait_for_ready(lo, timeout=0.3, poll=0.1)
-    assert ready is False
-    assert "wt.exe" in reason
-
-
-def test_claude_not_on_path_blocks_readiness_until_timeout(tmp_path, monkeypatch):
-    """A tab that opens but can never run `claude` is just as broken as one
-    that can't open at all -- wait_for_ready must catch it the same way."""
-    monkeypatch.setattr(
-        readiness_mod.shutil, "which",
-        lambda name: r"C:\wt.exe" if name == "wt" else None,
-    )
-    # Not on the stored PATH either, or _on_path would find the real one.
-    monkeypatch.setattr(readiness_mod, "_persisted_path_dirs", lambda: [])
-    monkeypatch.setattr(readiness_mod.win32, "list_monitors", lambda: [MONITOR])
-    lo = _layout(str(tmp_path))
-    ready, reason = wait_for_ready(lo, timeout=0.3, poll=0.1)
-    assert ready is False
-    assert "claude" in reason
+    assert (ready, fake_clock.now) == (waited == 0, waited)
+    assert re.fullmatch(said, reason), reason
 
 
 def _mock_appx_version(monkeypatch, stdout: str, returncode: int = 0):

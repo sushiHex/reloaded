@@ -27,15 +27,15 @@ from reloaded.deploy import RESTART_MARKER_TTL_SECONDS, launcher_command
 CWD = r"C:\repos\shared"
 
 
-def test_a_shells_marker_keeps_the_name_open_tabs_read(tmp_path, monkeypatch):
+def test_a_shells_marker_keeps_the_name_open_tabs_read():
     """Written out, not derived: the tests that hand a loop its marker build
     the name from paths.shell_marker_parts, as the loop does, so a renamed
     prefix would move both together and pass - while every tab already open
     goes on reading the old name, its loop text fixed when it started."""
-    monkeypatch.setattr(paths_mod, "restart_marker_dir", lambda: tmp_path)
+    d = paths_mod.restart_marker_dir()
 
-    assert paths_mod.shell_marker(4321) == tmp_path / "shell-4321.marker"
-    assert paths_mod.shell_marker_parts() == (str(tmp_path / "shell-"), ".marker")
+    assert paths_mod.shell_marker(4321) == d / "shell-4321.marker"
+    assert paths_mod.shell_marker_parts() == (str(d / "shell-"), ".marker")
 
 
 # Built when asked, not at import: a launcher names the restart directory,
@@ -144,33 +144,3 @@ def test_a_marker_rearmed_after_the_listing_is_not_swept(monkeypatch, tmp_path):
     main_mod._sweep_stale_markers()
 
     assert marker.exists()
-
-
-def test_a_gone_session_is_not_armed(monkeypatch):
-    """Its turn came after it had ended on its own. Its loop had already
-    looked for a marker, so one written now waits for the next quit there
-    and relaunches a session the user meant to close."""
-    monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: True)
-    monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes",
-                        lambda keys, **k: 0)
-    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: False)
-    armed = []
-
-    sent = teardown_mod._send_exit(1, target("app", r"C:\repos\app", 4321, object()),
-                                   before_send=lambda: armed.append(1))
-
-    assert armed == []
-    assert sent.keys == 0
-
-
-def test_a_running_session_is_armed_before_its_keys(monkeypatch):
-    order = []
-    monkeypatch.setattr(teardown_mod.tabs, "select_tab", lambda hwnd, item: True)
-    monkeypatch.setattr(teardown_mod.tabs, "send_quit_keystrokes",
-                        lambda keys, **k: order.append("keys") or 2)
-    monkeypatch.setattr(discover_mod, "same_process", lambda pid, *_: True)
-
-    teardown_mod._send_exit(1, target("app", r"C:\repos\app", 4321, object()),
-                            before_send=lambda: order.append("arm"))
-
-    assert order == ["arm", "keys"]

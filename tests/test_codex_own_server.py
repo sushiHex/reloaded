@@ -113,55 +113,49 @@ def test_unreadable_handles_or_files_hold_nothing(tmp_path, fake_processes):
 # ── restart --self names the thread ──────────────────────────────────────
 
 
-class _Session:
-    pid = 20
-
-    def __init__(self, argv):
-        self._argv = argv
-
-    def cmdline(self):
-        return self._argv
-
-
-ARGV = ["codex.exe", "resume", "--last", "--dangerously-bypass-approvals-and-sandbox"]
+@pytest.fixture
+def codex(tmp_path, fake_processes):
+    """A running Codex, holding the record of each thread named."""
+    def add(*threads, argv=("codex.exe", "resume", "--last",
+                            "--dangerously-bypass-approvals-and-sandbox")):
+        return fake_processes.add(20, "codex.exe", argv=argv,
+                                  files=[_rollout(tmp_path, t, t) for t in threads])
+    return add
 
 
-def test_a_codex_comes_back_to_the_thread_it_holds(monkeypatch):
+def test_a_codex_comes_back_to_the_thread_it_holds(monkeypatch, codex):
     monkeypatch.setenv("CODEX_SESSION_ID", "T1")
-    monkeypatch.setattr(discover_mod, "held_threads", lambda pid, kind: ["T1"] if pid == 20 else [])
 
-    assert relaunch_mod._resume_command(_Session(ARGV), "codex") == (
+    assert relaunch_mod._resume_command(codex("T1"), "codex") == (
         "codex resume --no-daemon T1 --dangerously-bypass-approvals-and-sandbox")
 
 
-def test_an_id_its_process_does_not_hold_is_not_taken(monkeypatch):
+def test_an_id_its_process_does_not_hold_is_not_taken(monkeypatch, codex):
     """Inherited from some other Codex - a variable alone says nothing about
     whose it is. The restart resumes as the command does, as before."""
     monkeypatch.setenv("CODEX_SESSION_ID", "T-other")
-    monkeypatch.setattr(discover_mod, "held_threads", lambda pid, kind: ["T1"])
 
-    assert relaunch_mod._resume_command(_Session(ARGV), "codex") == (
+    assert relaunch_mod._resume_command(codex("T1"), "codex") == (
         "codex resume --no-daemon --last --dangerously-bypass-approvals-and-sandbox")
 
 
-def test_an_unconfirmed_id_with_nothing_to_resume_is_refused(monkeypatch):
+def test_an_unconfirmed_id_with_nothing_to_resume_is_refused(monkeypatch, codex):
     """Started as plain `codex`: without the id, the restart would end this
     conversation and open an empty one."""
     monkeypatch.setenv("CODEX_SESSION_ID", "T1")
-    monkeypatch.setattr(discover_mod, "held_threads", lambda pid, kind: [])
 
     with pytest.raises(relaunch_mod.Unconfirmed):
-        relaunch_mod._resume_command(_Session(["codex.exe", "--yolo"]), "codex")
+        relaunch_mod._resume_command(codex(argv=["codex.exe", "--yolo"]), "codex")
 
 
-def test_claude_still_needs_its_own_pid_beside_the_id(monkeypatch):
+def test_claude_still_needs_its_own_pid_beside_the_id(monkeypatch, fake_processes):
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "S1")
     monkeypatch.setenv("CLAUDE_PID", "999")
-    argv = ["claude.exe", "--continue"]
+    session = fake_processes.add(20, argv=["claude.exe", "--continue"])
 
-    assert "--resume" not in relaunch_mod._resume_command(_Session(argv), "claude")
+    assert "--resume" not in relaunch_mod._resume_command(session, "claude")
     monkeypatch.setenv("CLAUDE_PID", "20")
-    assert relaunch_mod._resume_command(_Session(argv), "claude").endswith("--resume S1")
+    assert relaunch_mod._resume_command(session, "claude").endswith("--resume S1")
 
 
 # ── capture records the thread; the launch resumes it ────────────────────

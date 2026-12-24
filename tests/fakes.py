@@ -11,7 +11,6 @@ typed into live sessions (conftest's blast door).
 """
 from __future__ import annotations
 
-import time
 import types
 
 import psutil
@@ -76,10 +75,6 @@ class FakeClock:
         for hook in list(self._hooks):
             hook(self)
 
-    def advance(self, seconds: float) -> None:
-        self._reads = 0
-        self.now += seconds
-
     def on_sleep(self, hook) -> None:
         """Call `hook(clock)` after every sleep: something the test's world
         does while the code under test waits."""
@@ -136,33 +131,6 @@ class FakeProcess:
         self._raise_if("create_time")
         return self.created
 
-    def parent(self):
-        # As psutil does: a parent pid younger than its child has been
-        # handed out again, and names a stranger.
-        proc = self._machine.procs.get(self.ppid)
-        return proc if proc is not None and proc.created <= self.created else None
-
-    def parents(self):
-        line, seen, proc = [], {self.pid}, self.parent()
-        while proc is not None and proc.pid not in seen:
-            line.append(proc)
-            seen.add(proc.pid)
-            proc = proc.parent()
-        return line
-
-    def children(self, recursive: bool = False):
-        self._raise_if("children")
-        found, frontier = [], [self.pid]
-        while frontier:
-            pid = frontier.pop(0)
-            for p in self._machine.procs.values():
-                if (p.ppid == pid and p.pid != pid and p not in found
-                        and p.parent() is not None):
-                    found.append(p)
-                    if recursive:
-                        frontier.append(p.pid)
-        return found
-
     def terminate(self):
         """Ended: `ended` says it was asked, and the process is gone from
         both readers, as one that exits is."""
@@ -201,8 +169,7 @@ class FakeProcesses:
 
         self.psutil = types.SimpleNamespace(
             Process=_process, NoSuchProcess=psutil.NoSuchProcess,
-            AccessDenied=psutil.AccessDenied, Error=psutil.Error,
-            pid_exists=lambda pid: pid in machine.procs)
+            AccessDenied=psutil.AccessDenied, Error=psutil.Error)
 
     def add(self, pid: int, image: str = "claude.exe", *, ppid: int = 0,
             created: float | None = None, argv=None, cwd=None, files=(),

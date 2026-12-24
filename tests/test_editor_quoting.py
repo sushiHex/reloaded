@@ -77,20 +77,6 @@ def test_a_trailing_separator_reaches_the_resolver_intact(editor):
     assert dirs == ["C:\\work repos\\client\\"]
 
 
-def test_unquoted_commands_behave_as_before(editor):
-    run, _lo, _dirs = editor
-    lo = run("o 1.2 1", "a 1 three", "d 1.1")
-
-    assert [t.title for t in lo.windows[0].tabs] == ["one", "three"]
-
-
-def test_a_move_still_works(editor):
-    run, _lo, _dirs = editor
-    lo = run("n", "m 1.2 2")
-
-    assert [[t.title for t in w.tabs] for w in lo.windows] == [["one"], ["two"]]
-
-
 def test_malformed_quoting_changes_nothing(editor, capsys):
     run, lo, dirs = editor
     before = copy.deepcopy(lo)
