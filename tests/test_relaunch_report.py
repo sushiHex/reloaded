@@ -409,6 +409,14 @@ def test_the_helper_records_how_it_ended(helper, status):
     assert record.read_text(encoding="utf-8") == f"{status}\nwhat happened\n"
 
 
+def test_a_helper_given_no_record_only_logs(helper, capsys):
+    helper.ending.update(status="ok", said="what happened")
+
+    helper.run("")
+
+    assert capsys.readouterr().out.count("[relaunch]") == 1
+
+
 def test_a_helper_that_crashes_records_that_and_still_raises(helper):
     record = _record()
     helper.ending["raise"] = RuntimeError("boom")
