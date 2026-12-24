@@ -114,8 +114,11 @@ def setup(*specs: str) -> None:
     if ROOT.exists():
         sys.exit(f"{ROOT} exists: `teardown` the last run first, which deletes "
                  "it - or move it, if it is not a smoke run's")
+    for spec in specs:
+        if not _is_smoke(str(ROOT / spec.partition(":")[0])):
+            sys.exit(f"{spec} is not under {ROOT}")
+    BACKUP.parent.mkdir(parents=True)
     fakes = _build_fakes() if fake else None
-    BACKUP.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(layout_path(), BACKUP)
     print("backed up default.json", _digest(BACKUP))
     tabs_ = []
@@ -256,11 +259,16 @@ def _delete_conversations(repo: str) -> None:
         # Its subagents and tool results are in a folder of its name.
         shutil.rmtree(transcript.with_suffix(""), ignore_errors=True)
         transcript.unlink()
-    if any(p.is_file() for p in folder.rglob("*")):
+    # Empty folders only, whatever has appeared in one since it was listed.
+    for left in sorted((p for p in folder.rglob("*") if p.is_dir()), reverse=True) + [folder]:
+        try:
+            left.rmdir()
+        except OSError:
+            pass
+    if folder.exists():
         print(f"left {folder}: it holds more than the smoke run's conversations")
-        return
-    shutil.rmtree(folder)
-    print("removed", folder.name)
+    else:
+        print("removed", folder.name)
 
 
 def teardown() -> None:
@@ -269,6 +277,10 @@ def teardown() -> None:
     fixtures; list what the agents themselves kept about them."""
     if _sessions():
         sys.exit("smoke sessions are still running; `end` them first")
+    # Made by `setup` and deleted last, below: without it, nothing says that a
+    # smoke run made this root.
+    if ROOT.exists() and not BACKUP.parent.exists():
+        sys.exit(f"{ROOT} was not made by `setup`; nothing deleted")
     live = layout_path()
     # The backup lives under the root, so a teardown stopped by a fixture
     # held open has already restored and lost it: run again, it only cleans.
@@ -288,7 +300,11 @@ def teardown() -> None:
     # An agent's MCP servers can outlive it by a few seconds, holding a
     # fixture as their working directory.
     for _ in range(10):
-        shutil.rmtree(ROOT, ignore_errors=True)
+        for made in ROOT.glob("*"):
+            if made != BACKUP.parent:
+                shutil.rmtree(made, ignore_errors=True)
+        if not [p for p in ROOT.glob("*") if p.is_dir() and p != BACKUP.parent]:
+            shutil.rmtree(ROOT, ignore_errors=True)
         if not ROOT.exists():
             break
         time.sleep(2)

@@ -226,3 +226,38 @@ def test_setup_leaves_a_root_it_did_not_make(run, capsys):
 
     assert not smoke.BACKUP.exists()
     assert smoke.layout_path("smoke").read_bytes() == layout
+
+
+def test_teardown_leaves_a_root_setup_did_not_make(run):
+    run.converse(run.alpha, "real1")
+    smoke.BACKUP.unlink()
+    smoke.BACKUP.parent.rmdir()
+
+    with pytest.raises(SystemExit, match="not made by `setup`"):
+        smoke.teardown()
+
+    assert run.alpha.exists()
+
+
+def test_a_teardown_a_fixture_held_open_can_be_run_again(run, monkeypatch, fake_clock):
+    """The mark of a run goes last: gone with the first try, the second would
+    not know the root for its own."""
+    real = smoke.shutil.rmtree
+    monkeypatch.setattr(smoke.shutil, "rmtree",
+                        lambda path, **k: None if "alpha" in str(path) else real(path, **k))
+    with pytest.raises(SystemExit, match="still held open"):
+        smoke.teardown()
+
+    monkeypatch.setattr(smoke.shutil, "rmtree", real)
+    smoke.teardown()
+
+    assert not run.root.exists()
+
+
+def test_setup_makes_nothing_outside_its_root(run, tmp_path):
+    smoke.shutil.rmtree(run.root)
+
+    with pytest.raises(SystemExit, match="is not under"):
+        smoke.setup("--real", "../elsewhere:claude")
+
+    assert not (tmp_path / "elsewhere").exists() and not run.root.exists()
