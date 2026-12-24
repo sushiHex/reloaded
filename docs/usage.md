@@ -172,7 +172,8 @@ a particular conversation. Capture saves the id of the conversation a tab is
 in (`session_id`) where its session says so, and the launch resumes it by id
 (`codex resume <id>`, `claude --resume <id>`) instead of the directory's
 newest; one that has gone fails on screen rather than being swapped for
-another. A Codex says so by holding exactly one root thread open, which one on
+another. The only Claude Code session in a directory keeps `--continue` if it
+runs that: the newest conversation there is its own. A Codex says so by holding exactly one root thread open, which one on
 its own server does. A Claude Code says so in the record it keeps of its
 process, which follows `/clear`; one that nothing has been sent in yet has
 nothing to resume, and is saved without an id.
@@ -232,7 +233,8 @@ keystrokes serially. A window closes only when all its original tabs were
 recognized targets and exited; ordinary tabs or unresponsive sessions keep it
 open. Where more than one session could be the one in a tab - two of one kind in
 one directory and window, or a tab opened by hand in a directory with two
-sessions - they are left running, and a line names them. Quit attempts wait up to 20 seconds per session and include a retry.
+sessions - the tab is left alone, and a line says so. Quit attempts wait up to 20
+seconds per session and include a retry.
 Prompts or active work may consume the keystrokes instead of exiting.
 
 Full `restart` saves a fresh capture **before** teardown, then deploys it and
@@ -240,7 +242,7 @@ skips sessions that stayed alive. If that capture loses a repository that is
 still running — a window that read as empty rather than a session that went
 away — the restart refuses before saving anything and before exiting anything.
 The relaunch deploys from that capture, so a session it missed is dropped from
-the layout. A session the capture has no tab for is never exited.
+the layout. Only sessions the relaunch will start again are exited.
 
 Prefer `reloaded restart <repo>` in that state: a named restart takes no
 capture and cannot rewrite the layout. `restart --force` accepts the capture

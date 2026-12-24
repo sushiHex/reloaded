@@ -57,8 +57,7 @@ mark names. The target carries that session's pid, agent - and so its quit
 keys - and start time, and teardown waits on the pid only while it still names
 the process that started then (`discover.same_process`). A tab no session fits
 is not a target, and one that several fit - two of its kind in one window, or
-for a tab with no mark any two - is left alone, and so are they, with a line
-saying so. A directory's marked Claude and Codex tabs are each their own
+for a tab with no mark any two - is left alone, with a line saying so. A directory's marked Claude and Codex tabs are each their own
 target. Restart's completion wait is still keyed by directory. `status` notes
 any directory hosting more than one agent, since `restart` refuses one.
 
@@ -73,13 +72,23 @@ its session showed which one it was in (`discover.held_threads`):
   2.1.357, it is there within two seconds of the start and follows the session:
   after `/clear` it names the new conversation, which the command line never
   does. It is believed only if its `procStart` is the process's own start time,
-  and only for a conversation that has a transcript: `--resume` exits for one
-  with none, which is one nothing was ever sent in. The file is Claude Code's own and
-  undocumented; if it changes, a tab comes back by its command, as before.
+  and only for a conversation that has a transcript in the process's own
+  directory: `--resume` exits for one with none, which is one nothing was ever
+  sent in. The file is Claude Code's own and undocumented; if it changes, a tab
+  comes back by its command, as before.
+
+The command is saved naming that conversation (`agents.bringing_back`), with one
+exception: the only Claude in a directory that runs `--continue` keeps it. Its
+tab's Enter prompt runs the same command for as long as the tab is open, and a
+name there would go back to the conversation from before the next `/clear`. A
+tab whose command names a conversation does go back to it on Enter. Named
+restart reads the conversation while the session runs and asks the loop for it.
 
 `up` and `status` use the same IDs to tell which of several saved tabs of one
 directory and kind are running (`deploy.tab_states`): first those whose
-conversation a running session holds, then by count.
+conversation a running session holds, then by count. A full restart does not
+need to tell: its capture says which tab each session got, and such a tab is
+running while that process is.
 
 `restart <repo>` refuses such a directory outright, and refuses the whole batch
 rather than the one repository. A tab's kind mark tells a Claude tab from a
@@ -139,9 +148,11 @@ restart, differing in what it says proceeding would cost and what it offers
 instead. A restart's relaunch deploys from the
 capture, so a repository the capture missed is dropped from the layout for
 certain. The refusal therefore lands before the save and before any keystroke.
-A session the capture missed that was never saved refuses nothing, so teardown
-also exits only the sessions that got a tab in the capture, by pid, and the
-relaunch does not count the others as any of its tabs. `--force` accepts the
+A session the capture missed that was never saved refuses nothing. So a full
+restart works out its relaunch first, and exits only the sessions whose own tab
+that starts again (`deploy.brought_back`): not one the capture has no tab for,
+one whose directory is gone, or one whose tab a parked conversation takes.
+`--force` accepts the
 capture deliberately in both commands; for a restart the message names
 `restart <repo>`, which takes no capture, before it names `--force`.
 

@@ -166,7 +166,7 @@ def test_a_tab_two_sessions_fit_is_left_alone(fake_desktop, capsys, title, kinds
                                          for n, kind in enumerate(kinds, 2)))) == []
 
     out = capsys.readouterr().out
-    assert out.count("leaving app-a running") == 1
+    assert out.count("leaving the tab app-a alone") == 1
     assert "nothing says which" in out
 
 
@@ -189,14 +189,14 @@ def test_a_session_in_another_window_is_not_this_tab_s(fake_desktop):
     assert (plan.hwnd, [t.pid for t in plan.targets]) == (2, [222])
 
 
-def test_only_captured_sessions_are_targets_when_asked(fake_desktop, capsys):
+def test_only_sessions_that_come_back_are_targets_when_asked(fake_desktop, capsys):
     fake_desktop.window(1, "app-a", "app-b")
 
-    [plan] = _planned(captured={111})
+    [plan] = _planned(returning={111})
 
     assert [t.pid for t in plan.targets] == [111]
     assert plan.total_tabs == 2, "the one left running still occupies the window"
-    assert f"leaving app-b running  [{CWD_B}]" in capsys.readouterr().out
+    assert f"leaving the tab app-b alone  [{CWD_B}]" in capsys.readouterr().out
 
 
 def test_a_marked_tab_whose_kind_is_not_running_there_is_no_target(fake_desktop):

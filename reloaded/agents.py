@@ -370,8 +370,8 @@ def resuming_exactly(kind, command: str, session_id: str) -> str:
 
 
 def conversation(kind, command: str) -> str:
-    """The conversation `command` names, or "" - one that resumes the latest,
-    opens a picker or starts a new one names none."""
+    """The conversation `command` comes back to, or "" where it names none: it
+    resumes the latest, opens a picker or starts a new one, as a fork does."""
     agent = for_kind(kind)
     values = [value for _text, value in _ps_tokens(command)[1:]]
     roles = _roles(agent, values)
@@ -384,6 +384,8 @@ def conversation(kind, command: str) -> str:
     for value, (role, option) in zip(values, roles):
         if option in agent.resume_by_id:
             named = value if role == "value" else value[len(option):].lstrip("=")
+    if ("option", "--fork-session") in roles:
+        return ""
     return named if _SESSION_ID.fullmatch(named) else ""
 
 
@@ -461,6 +463,28 @@ def fresh(kind, invocation: str) -> str:
                                       in zip(tokens[1:], roles)
                                       if not (role == "option"
                                               and option in agent.resume_tokens)])
+
+
+def follows_latest(kind, command: str) -> bool:
+    """Whether reloaded launches `command` into whatever its directory's latest
+    conversation is by then (`resuming`), not into one it names."""
+    return bool(fresh(kind, launching(kind, command)))
+
+
+def bringing_back(kind, command: str, session_id: str, alone: bool) -> str:
+    """The command that brings back a session running `command` and seen in
+    conversation `session_id`.
+
+    By name (`resuming_exactly`): its command names the one it started in,
+    which `/clear` leaves behind, or the directory's latest, which may be
+    another session's. But the only session of its kind there (`alone`) that
+    follows the latest goes on following it. Its tab's loop starts it again
+    with this same command for as long as the tab is open, and a name would
+    go back to the conversation from before the next `/clear`.
+    """
+    if alone and follows_latest(kind, command):
+        return command
+    return resuming_exactly(kind, command, session_id)
 
 
 def own_server(kind, command: str) -> str:

@@ -227,6 +227,26 @@ def test_a_codex_session_comes_back_with_the_command_it_was_running(world):
     assert "--dangerously-bypass-approvals-and-sandbox" not in script
 
 
+@pytest.mark.parametrize("kind, argv, asked", [
+    ("claude", ["claude", "--resume", "11111111-old", "--chrome"],
+     "claude --chrome --resume 22222222-new"),
+    ("codex", ["codex", "resume", "--last"], "codex resume --no-daemon 22222222-new"),
+    # Its loop's own command opens the latest, which is that one - and after
+    # the next `/clear` too.
+    ("claude", ["claude", "--continue"], "restart"),
+])
+def test_a_session_comes_back_in_the_conversation_it_is_in(world, monkeypatch, kind, argv, asked):
+    """After `/clear`. Its loop's own command is how the tab was launched, and
+    run again it brought back the conversation from before."""
+    a = world.tab("app-a", kind=kind, argv=argv)
+    monkeypatch.setattr(main_mod.discover_mod, "held_threads", lambda pid, kind: ["22222222-new"])
+
+    rc, out = world.restart("app-a")
+
+    assert rc == 0, out
+    assert world.armed == [[f"{asked} {shell_marker(a.shell).name}"]]
+
+
 def test_a_session_that_will_come_back_empty_is_named_before_it_quits(world):
     """Said afterwards it is a post-mortem: the choice it offers is gone."""
     world.tab("app-a", kind="codex", argv=["codex"])

@@ -228,8 +228,8 @@ def _capture_layout(args):
     arrangement. Returns (Layout, path, census, title_map, captured) - the
     discovery snapshot capture_live used, so a caller doing more work against
     the same live state (the shrinkage guard, restart's teardown plan) can
-    reuse it instead of re-scanning, and the pids that got a tab. Raises UIAUnavailable; callers
-    report it via _report_uia_unavailable.
+    reuse it instead of re-scanning, and the tab each session got, by pid.
+    Raises UIAUnavailable; callers report it via _report_uia_unavailable.
 
     One process walk per capture: `sessions()`, which placing the tabs needs
     anyway, and the census is its view. The capture, the guard and the
@@ -241,7 +241,7 @@ def _capture_layout(args):
     found = discover_mod.sessions()
     census = discover_mod.Census.of(found)
     title_map = discover_mod.title_to_cwd(discover_mod.transcript_index())
-    captured: set = set()
+    captured: dict = {}
     lo = capture_mod.capture_live(args.repos_root, previous, title_map=title_map,
                                   sessions=found, captured=captured)
     return lo, path, census, title_map, captured
@@ -494,16 +494,15 @@ def _reporter(args):
     return say
 
 
-def _deploy_layout(lo, args, apart=frozenset()) -> int:
+def _deploy_layout(lo, args, captured=None) -> int:
     """Deploy an already-loaded Layout: plan, print, launch, and place. Shared
     by `up` (loads the saved layout from disk) and `restart` (deploys a layout
-    it just captured in the same run). A running session whose pid is in
-    `apart` is known not to be any of the layout's tabs."""
+    it just captured in the same run, with the tab each session got)."""
     say = _reporter(args)
     monitors = win32_mod.list_monitors()
     before = discover_mod.census()
-    plan = deploy_mod.plan_deploy(lo, before.without(apart), monitors, _transcript_sizes(
-        discover_mod.transcript_index(need_title=False)))
+    plan = deploy_mod.plan_deploy(lo, before, monitors, _transcript_sizes(
+        discover_mod.transcript_index(need_title=False)), captured)
 
     if not plan:
         say(f"All {len(list(lo.tabs()))} session(s) already running — nothing to do.")
@@ -888,8 +887,13 @@ def cmd_restart_one(args, repos: list[str]) -> int:
         # by its command line, which does not show the loop an earlier restart
         # put in a hand-started one. Written whole: a loop that read a
         # half-written one would take it for no request.
+        #
+        # One that names its conversation is asked for by its command: the
+        # loop's own is how the tab was first launched.
         s = by_key[norm(cwd)]
-        write_atomic(s.marker, b"restart")
+        request = (agents_mod.launching(s.agent, s.command)
+                   if agents_mod.conversation(s.agent, s.command) else "restart")
+        write_atomic(s.marker, request.encode("utf-8"))
         armed.add(s.key)
 
     _warn_about_empty_relaunches(sessions)
@@ -1071,6 +1075,9 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
                 # capture would otherwise hand claude's flags to a Codex tab,
                 # and launcher_command trusts the command over the agent.
                 command = saved.command
+            # Alone there: a directory with two sessions was refused.
+            command = agents_mod.bringing_back(
+                agent, command, discover_mod.held_thread(t.pid, agent), alone=True)
             sessions.append(_Restarting(
                 hwnd=plan.hwnd,
                 window_tabs=plan.total_tabs,
@@ -1315,7 +1322,7 @@ def cmd_restart(args) -> int:
 
     # Before the save, and before anything is exited. The harm is the layout:
     # the relaunch deploys from this capture, so a session it missed is dropped
-    # from it. That session is not exited: only what was `captured` is.
+    # from it. That session is not exited: only what is `returning` is.
     refused = _refused_for_shrinkage(
         lo, path, census, args,
         cost="Restarting now would relaunch from this capture, so a session it "
@@ -1343,8 +1350,11 @@ def cmd_restart(args) -> int:
         return 1
 
     try:
-        plans = teardown_mod.plan_down(args.repos_root, census=census, title_map=title_map,
-                                       captured=captured)
+        # The relaunch is worked out first, and only what it starts again is
+        # exited.
+        plans = teardown_mod.plan_down(
+            args.repos_root, census=census, title_map=title_map,
+            returning=deploy_mod.brought_back(lo, census, captured))
     except tabs_mod.UIAUnavailable as exc:
         return _report_uia_unavailable(exc)
 
@@ -1356,10 +1366,7 @@ def cmd_restart(args) -> int:
     )
 
     print("\nRelaunching...")
-    # Running, but not in this capture: counted, one would pass for the
-    # session of its directory and kind that was just exited to be relaunched.
-    apart = {pid for there in census.found.values() for pid, _k in there} - captured
-    rc = _deploy_layout(lo, args, apart)
+    rc = _deploy_layout(lo, args, captured)
     return 1 if (rc or down_result["timed_out"]) else 0
 
 

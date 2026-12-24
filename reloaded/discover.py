@@ -234,8 +234,10 @@ def _recorded_thread(pid: int, kind: str) -> str:
     Windows file time: a record outlives a session that crashed, and its pid
     is handed out again.
 
-    "" too where that conversation has no transcript. Claude writes one with
-    the first message, and `--resume` with an id that has none exits.
+    "" too where that conversation has no transcript under the directory the
+    process is in. Claude writes one with the first message, and `--resume`
+    with an id that has none there exits. And "" for anything unexpected: the
+    file is Claude Code's own, and undocumented.
     """
     folder = agents_mod.for_kind(kind).process_records_dir
     if not folder:
@@ -243,14 +245,14 @@ def _recorded_thread(pid: int, kind: str) -> str:
     try:
         with open(os.path.join(folder, f"{pid}.json"), encoding="utf-8") as fh:
             record = json.load(fh)
-        started = int(record["procStart"]) / 1e7 - 11_644_473_600
         thread = record["sessionId"]
-        transcripts = agents_mod.conversations_dir(kind, record["cwd"])
-        there = bool(transcripts) and os.path.isfile(
+        proc = opened(pid, int(record["procStart"]) / 1e7 - 11_644_473_600)
+        transcripts = proc and agents_mod.conversations_dir(kind, proc.cwd())
+        there = transcripts and os.path.isfile(
             os.path.join(transcripts, thread + ".jsonl"))
-    except (OSError, ValueError, KeyError, TypeError):
+    except Exception:
         return ""
-    return thread if there and opened(pid, started) is not None else ""
+    return thread if there else ""
 
 
 def held_thread(pid: int, kind: str) -> str:
@@ -578,6 +580,9 @@ class Census(NamedTuple):
         cwd, kind = key
         held = (held_thread(pid, k) for pid, k in self.found.get(cwd, []) if k == kind)
         return [thread for thread in held if thread]
+
+    def holds(self, pid: int) -> bool:
+        return any(p == pid for there in self.found.values() for p, _k in there)
 
     def without(self, pids) -> "Census":
         """This census less the sessions `pids`."""

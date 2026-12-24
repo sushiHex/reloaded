@@ -7,7 +7,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Iterator
 
-from .agents import DEFAULT_KIND, conversation
+from .agents import DEFAULT_KIND
 from .paths import norm, write_atomic
 
 LAYOUT_VERSION = 1
@@ -63,11 +63,6 @@ class Tab:
             self.command = ""
         if not self.session_id:
             self.session_id = ""
-
-    @property
-    def conversation(self) -> str:
-        """The conversation this tab comes back to by name, or ""."""
-        return self.session_id or conversation(self.agent, self.command)
 
 
 @dataclass
@@ -152,7 +147,7 @@ def tab_flags(t: Tab) -> str:
     ]
     if t.agent and t.agent != DEFAULT_KIND:
         flags.insert(0, t.agent)
-    # Which conversation the launch resumes by name, where capture knew it.
+    # Which conversation capture saw it in, where it knew.
     if t.session_id:
         flags.append(f"thread {t.session_id[:8]}")
     return f"  [{', '.join(flags)}]" if flags else ""

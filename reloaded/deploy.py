@@ -318,7 +318,8 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
 
     `command` is what capture read off the live process; empty falls back to
     the kind's default. `session_id` is the conversation capture saw it in,
-    which it resumes by name where known. What differs between agent kinds -
+    which it resumes by name, unless `command` follows the directory's latest
+    (agents.bringing_back). What differs between agent kinds -
     the invocation, the environment set up ahead of it
     (agents.Agent.launch_env), and the fallback where it finds nothing to
     resume (agents.nothing_to_resume) - is asked of the agent. The restart
@@ -340,6 +341,8 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
 
     kind = agents_mod.for_kind(agent)
     # The agent command alone, for a park to record (park_write).
+    if agents_mod.follows_latest(agent, command):
+        session_id = ""
     agent_command = invocation = agents_mod.launching(agent, command, session_id)
     none_found = agents_mod.nothing_to_resume(agent, cwd)
     fresh = agents_mod.fresh(agent, invocation) if none_found else ""
@@ -536,15 +539,16 @@ def _claimed(tabs: list[Tab], running: int, held: list[str]) -> list[Tab]:
     session on the one that was not."""
     held, named, rest = list(held), [], []
     for tab in tabs:
-        if tab.conversation in held:
-            held.remove(tab.conversation)
+        if tab.session_id in held:
+            held.remove(tab.session_id)
             named.append(tab)
         else:
             rest.append(tab)
     return (named + rest)[:running]
 
 
-def tab_states(lo: Layout, census: discover.Census) -> list[list[tuple[str, Tab]]]:
+def tab_states(lo: Layout, census: discover.Census,
+               captured: dict | None = None) -> list[list[tuple[str, Tab]]]:
     """What `up` does with each saved tab, by window and in order: a state,
     and the tab as it would be launched. The one answer `up` acts on and
     `status` reports.
@@ -562,27 +566,37 @@ def tab_states(lo: Layout, census: discover.Census) -> list[list[tuple[str, Tab]
     A session answers one tab of its directory and kind: a Codex tab is not
     running because the directory's Claude one is, and two saved Claude tabs
     are not both answered by one live session. Which one it is, see _claimed.
+
+    `captured` (capture.build_layout) says it for a layout just captured, by
+    pid: such a tab is running while its own session is, and no other tab is
+    answered by it.
     """
     held = parked_mod.by_key(parked_mod.load_all())
     table = win32.process_table() if held else {}
     # One record is one tab: of a directory's saved tabs of its kind, the one
-    # saved parked, else the first. Its siblings are ordinary sessions.
+    # saved parked, else the one in the conversation it takes back, else the
+    # first. Its siblings are ordinary sessions.
     owner: dict = {}
-    for prefer_parked in (True, False):
+    for its in (lambda tab, record: tab.parked,
+                lambda tab, record: tab.session_id and tab.session_id
+                == agents_mod.conversation(record.agent, record.command),
+                lambda tab, record: True):
         for tab in lo.tabs():
             key = session_key(tab)
-            if key in held and key not in owner and (tab.parked or not prefer_parked):
+            if key in held and key not in owner and its(tab, held[key]):
                 owner[key] = id(tab)
 
+    own = {id(tab): pid for pid, tab in (captured or {}).items()}
+    live = {i for i, pid in own.items() if census.holds(pid)}
+    others = census.without(own.values())
     saved: dict = {}
     for tab in lo.tabs():
-        if owner.get(session_key(tab)) != id(tab):
+        if owner.get(session_key(tab)) != id(tab) and id(tab) not in own:
             saved.setdefault(session_key(tab), []).append(tab)
-    counts = census.running()
-    live = set()
+    counts = others.running()
     for key, alike in saved.items():
         # Asked of the processes only where it decides anything.
-        open_now = census.conversations(key) if 0 < counts[key] < len(alike) else []
+        open_now = others.conversations(key) if 0 < counts[key] < len(alike) else []
         live.update(id(tab) for tab in _claimed(alike, counts[key], open_now))
 
     def state(tab: Tab) -> tuple[str, Tab]:
@@ -605,17 +619,28 @@ def tab_states(lo: Layout, census: discover.Census) -> list[list[tuple[str, Tab]
     return [[state(tab) for tab in window.tabs] for window in lo.windows]
 
 
+def brought_back(lo: Layout, census: discover.Census, captured: dict) -> set[int]:
+    """The pids of the `captured` sessions that deploying `lo` starts again once
+    they have all ended: those whose own tab it launches. Not one whose
+    directory is gone, or whose tab a parked conversation takes."""
+    states = tab_states(lo, census.without(captured), captured)
+    launched = {id(tab) for window, there in zip(lo.windows, states)
+                for tab, (state, _t) in zip(window.tabs, there) if state == "launch"}
+    return {pid for pid, tab in captured.items() if id(tab) in launched}
+
+
 def plan_deploy(
     lo: Layout,
     census: discover.Census,
     monitors: list[Monitor],
     sizes: dict[str, int],
+    captured: dict | None = None,
 ) -> list[PlanEntry]:
     """Compute exactly what would be launched (tab_states), without launching
     it."""
     plan: list[PlanEntry] = []
     index = 0
-    states = tab_states(lo, census)
+    states = tab_states(lo, census, captured)
     for position, (window, tabs) in enumerate(zip(lo.windows, states)):
         to_launch = [tab for state, tab in tabs if state in ("launch", "reopen")]
         if not to_launch:

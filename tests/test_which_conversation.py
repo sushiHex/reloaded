@@ -71,7 +71,8 @@ def test_a_claude_s_record_names_its_conversation(claude):
     # Nothing sent yet: `--resume` exits, for an id with no transcript.
     {"messages": False},
     # Not as measured.
-    {"procStart": None}, {"procStart": "soon"}, {"sessionId": None}, {"cwd": 7},
+    {"procStart": None}, {"procStart": "soon"}, {"procStart": 1e999}, {"procStart": 10 ** 400},
+    {"sessionId": None}, {"sessionId": [A]},
 ])
 def test_a_record_that_does_not_settle_it_says_nothing(claude, record):
     claude(20, A, **record)
@@ -79,7 +80,16 @@ def test_a_record_that_does_not_settle_it_says_nothing(claude, record):
     assert discover_mod.held_threads(20, "claude") == []
 
 
-@pytest.mark.parametrize("written", ["", "{", "[]", "7", "\ufeff{}"])
+def test_a_conversation_held_in_another_directory_says_nothing(claude, fake_processes):
+    """`--resume` looks for it where the tab is."""
+    claude(20, A)
+    fake_processes.procs[20].cwd_path = r"C:\repos\other"
+
+    assert discover_mod.held_threads(20, "claude") == []
+
+
+@pytest.mark.parametrize("written", [
+    "", "{", "[]", "7", "\ufeff{}", pytest.param("[" * 100_000, id="nested")])
 def test_a_record_that_is_no_record_says_nothing(claude, written):
     claude(20, A)
     (claude.home / "sessions" / "20.json").write_text(written, encoding="utf-8")
@@ -110,9 +120,9 @@ def test_two_claudes_in_one_directory_each_come_back_to_their_own(claude):
 
     lo = _capture()
 
-    assert [t.conversation for t in lo.tabs()] == [A, B]
+    assert [t.session_id for t in lo.tabs()] == [A, B]
     argv = _launched(lo)
-    assert f"claude --resume {A}" in argv and f"claude --resume {B}" in argv
+    assert 0 < argv.index(f"claude --resume {A}") < argv.index(f"claude --resume {B}")
     assert "--continue" not in argv
 
 
@@ -125,6 +135,18 @@ def test_a_claude_cleared_since_it_started_comes_back_to_what_it_shows(claude):
 
     assert f"claude --resume {B}" in argv
     assert A not in argv
+
+
+def test_a_claude_alone_goes_on_following_the_latest_conversation(claude):
+    """Saved by name, its tab's Enter prompt went back to the conversation from
+    before a `/clear`; its own command opens the one after."""
+    claude(20, A)
+
+    lo = _capture()
+
+    assert [(t.command, t.session_id) for t in lo.tabs()] == [("claude --continue", A)]
+    argv = _launched(lo)
+    assert "claude --continue" in argv and A not in argv
 
 
 # ── which of the saved ones is running ───────────────────────────────────
@@ -164,33 +186,39 @@ def test_one_session_answers_one_of_two_tabs_naming_its_conversation(claude):
     assert _states(_saved(A, B, B)) == ["launch", "running", "launch"]
 
 
-def test_a_tab_saved_before_conversations_were_is_matched_by_its_command(claude):
+def test_a_saved_command_is_not_a_conversation_seen(claude):
+    """It says what the tab started in. A fork of B is not B, and a session
+    started in B may have left it: these count, as they did."""
     claude(20, B)
 
-    assert _states([Tab(cwd=APP, command=f"claude --resume {t}") for t in (A, B)]) == [
-        "launch", "running"]
+    assert _states([Tab(cwd=APP, command="claude --continue"),
+                    Tab(cwd=APP, command=f"claude --resume {B} --fork-session")]) == [
+        "running", "launch"]
 
 
 # ── a parked tab beside another conversation ─────────────────────────────
 
 
-@pytest.mark.parametrize("live, saved_parked, kept", [
+@pytest.mark.parametrize("live, saved, kept", [
     # Another conversation: the parked tab is not in the capture, and dropped
     # here it could never be reopened.
-    (B, True, True),
+    (dict(session_id=B), dict(parked=True), True),
+    # Parked and closed before a capture saw it parked.
+    (dict(session_id=B), dict(session_id=A), True),
     # The parked one itself, resumed by hand.
-    (A, True, False),
-    # A session that does not say may be it.
-    ("", True, False),
+    (dict(session_id=A), dict(parked=True), False),
+    # A session that does not say may be it, whatever it was started with.
+    (dict(), dict(parked=True), False),
+    (dict(command=f"codex resume {B}"), dict(parked=True), False),
     # And nothing says this saved tab was the parked one.
-    (B, False, False),
+    (dict(session_id=B), dict(), False),
 ])
-def test_a_parked_tab_is_kept_beside_a_session_known_to_be_another(live, saved_parked, kept):
+def test_a_parked_tab_is_kept_beside_a_session_known_to_be_another(live, saved, kept):
     record = Record(APP, "codex", f"codex resume {A}", 7, 7.0)
     previous = make_layout([make_window([0, 0, 800, 600], [
-        Tab(cwd=APP, title="parked", agent="codex", parked=saved_parked)])])
+        Tab(cwd=APP, title="parked", agent="codex", **saved)])])
     fresh = make_layout([make_window([0, 0, 800, 600], [
-        Tab(cwd=APP, title="live", agent="codex", session_id=live)])])
+        Tab(cwd=APP, title="live", agent="codex", **live)])])
 
     out = capture_mod.carry_parked(fresh, previous, {record.key: record})
 

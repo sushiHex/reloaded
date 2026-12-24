@@ -62,7 +62,7 @@ def build_layout(
     now_iso: str,
     previous: Layout | None = None,
     parked: dict | None = None,
-    captured: set | None = None,
+    captured: dict | None = None,
 ) -> Layout:
     """One tab per live session, in the window its tab is in.
 
@@ -77,15 +77,16 @@ def build_layout(
     that are a parked tab's shell rather than an agent: placed the same way,
     saved as parked, with the command its record takes back.
 
-    `captured`, where given, is filled with the pid of every session that got
-    a tab: what a layout does not record, and a restart needs to know.
+    `captured`, where given, is filled with the tab each session got, by pid:
+    what a layout does not record, and a restart needs to know.
     """
     parked = parked or {}
     pool = sorted(sessions, key=lambda s: s.started)
     live = {norm(s.cwd) for s in pool}
+    alike = Counter((norm(s.cwd), s.kind) for s in pool)
     # Once each, across the whole layout: two titles can resolve to one
     # session, and a duplicate would launch it twice against one transcript.
-    taken: set[int] = set() if captured is None else captured
+    taken: set[int] = set()
     # Each window's titles, in strip order: (bare title, kind or None, cwd,
     # low_confidence), cwd None where the title names no live repo.
     placed: list[list[tuple]] = []
@@ -150,13 +151,17 @@ def build_layout(
                                     parked=True))
                 return
             # The command is read off the live process so the tab comes back
-            # with the flags it was actually running, and the conversation
-            # when the process says which.
-            tab_objs.append(Tab(cwd=cwd, title=title, low_confidence=low,
-                                agent=session.kind,
-                                command=discover.session_command(session.pid),
-                                session_id=discover.held_thread(session.pid,
-                                                                session.kind)))
+            # with the flags it was actually running, and in the conversation
+            # it is in when the process says which.
+            thread = discover.held_thread(session.pid, session.kind)
+            tab = Tab(cwd=cwd, title=title, low_confidence=low, agent=session.kind,
+                      command=agents.bringing_back(
+                          session.kind, discover.session_command(session.pid), thread,
+                          alone=alike[norm(session.cwd), session.kind] == 1),
+                      session_id=thread)
+            tab_objs.append(tab)
+            if captured is not None:
+                captured[session.pid] = tab
 
         # Placed by a title that does not say which kind it holds.
         unmarked = set()
@@ -274,7 +279,7 @@ def capture_live(
     *,
     title_map: dict[str, str] | None = None,
     sessions: list | None = None,
-    captured: set | None = None,
+    captured: dict | None = None,
 ) -> Layout:
     """Snapshot the current arrangement. Raises if the UIA scan fails.
 
@@ -345,8 +350,9 @@ def carry_parked(fresh: Layout, previous: Layout | None, records: dict) -> Layou
     now sits at its position. `records` (parked.by_key) holds every record.
 
     Another tab of its directory and kind that was captured is taken for it,
-    unless that is known to be wrong: it is saved as parked, and every such
-    tab holds a conversation other than the one its record takes back.
+    unless that is known to be wrong: this one was saved as parked, or in the
+    conversation its record takes back, and every captured one was seen in
+    another.
     """
     if previous is None or not records:
         return fresh
@@ -359,8 +365,8 @@ def carry_parked(fresh: Layout, previous: Layout | None, records: dict) -> Layou
         captured = alike.get(key, [])
         takes_back = agents.conversation(key[1], records[key].command)
         return bool(captured) and not (
-            tab.parked and takes_back
-            and all(not t.parked and t.conversation not in ("", takes_back)
+            takes_back and (tab.parked or tab.session_id == takes_back)
+            and all(not t.parked and t.session_id not in ("", takes_back)
                     for t in captured))
 
     for old_window in previous.windows:

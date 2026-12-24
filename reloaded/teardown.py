@@ -116,7 +116,7 @@ def plan_down(
     census: discover.Census | None = None,
     title_map: dict[str, str] | None = None,
     only: list[str] | None = None,
-    captured: set | None = None,
+    returning: set | None = None,
 ) -> list[WindowPlan]:
     """Every WT window with at least one live agent tab, and which of its tabs
     those are. Read-only: selects, types, and closes nothing.
@@ -130,8 +130,8 @@ def plan_down(
     (agents.title_kind). Its pid, its kind - and so its quit keys - and its
     start time all come from that one entry. A tab no session fits holds none:
     one of another kind there is in another tab. A tab that more than one
-    fits is left alone, and so are they: two of its kind, or for a tab with no
-    mark any two. Aimed at a guess, the quit keys reach one session while the
+    fits is left alone: two of its kind, or for a tab with no mark any two.
+    Aimed at a guess, the quit keys reach one session while the
     wait watches another, and are typed again at the prompt the first left.
 
     The mark is the kind the tab was opened for. A different CLI typed at its
@@ -145,9 +145,9 @@ def plan_down(
     the untouched tabs still occupy their window, and execute_down relies on
     that count to decide the window is not empty enough to close.
 
-    ``captured`` narrows them to those pids, and names what it leaves out: a
-    full restart brings back only what its capture placed in a tab, so
-    anything else it quit would be gone.
+    ``returning`` narrows them to those pids, and names what it leaves out:
+    the sessions a full restart starts again (deploy.brought_back). Anything
+    else it quit would be gone.
     """
     if census is None:
         census = discover.Census.of(discover.sessions())
@@ -162,14 +162,13 @@ def plan_down(
     # that types the quit keys twice for one session, and arms `restart`'s
     # marker twice with the second arming landing after the first was consumed.
     seen: set = set()
-    # What has been said about a session left running, once however many tabs
-    # could be its.
+    # What has been said about a tab left alone, once however many are alike.
     said: set = set()
 
-    def leave(name, cwd, why):
+    def skip(name, cwd, why):
         if (norm(cwd), why) not in said:
             said.add((norm(cwd), why))
-            print(f"    [warn] leaving {name} running  [{cwd}]: {why}")
+            print(f"    [warn] leaving the tab {name} alone  [{cwd}]: {why}")
 
     plans: list[WindowPlan] = []
     for hwnd in win32.list_wt_windows():
@@ -195,13 +194,12 @@ def plan_down(
                 continue
             if len(fits) > 1:
                 kinds = ", ".join(sorted(k for _p, k in fits))
-                leave(name, cwd, f"{len(fits)} sessions there ({kinds}) could be the "
-                      "one in its tab, and nothing says which. Quit them yourself.")
+                skip(name, cwd, f"{len(fits)} sessions there ({kinds}) could be the "
+                     "one in it, and nothing says which. Quit it yourself.")
                 continue
             [(pid, kind)] = fits
-            if captured is not None and pid not in captured:
-                leave(name, cwd, "it is not in the layout just captured, so it "
-                      "would not come back.")
+            if returning is not None and pid not in returning:
+                skip(name, cwd, "this restart would not bring its session back.")
                 continue
             # Deliberately NOT counted against total_tabs: a duplicate tab still
             # occupies the window, and execute_down relies on that count to know

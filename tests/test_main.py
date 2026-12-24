@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import (MONITORS, cli_args, make_layout, make_window, one_window_layout,
-                      sessions_at, stub_capture_world, target)
+from conftest import (cli_args, make_layout, one_window_layout, sessions_at,
+                      stub_capture_world, target)
 import reloaded.__main__ as main_mod
-from reloaded.layout import Tab, load
+from reloaded.layout import load
 from reloaded.tabs import UIAUnavailable
 
 
@@ -37,7 +37,7 @@ def desk(monkeypatch, tmp_path):
     monkeypatch.setattr(main_mod.teardown_mod, "execute_down", execute_down)
     monkeypatch.setattr(main_mod.tasks_mod, "logon_launcher_installed", lambda: False)
     monkeypatch.setattr(main_mod, "_deploy_layout",
-                        lambda lo, args, apart: desk.events.append(("deploy", lo)) or 0)
+                        lambda lo, args, captured: desk.events.append(("deploy", lo)) or 0)
     return desk
 
 
@@ -169,47 +169,18 @@ def test_a_restart_quits_each_session_by_the_kind_its_census_found(
     fake_desktop.window(1, "app")
     fake_processes.add(222, "codex.exe", created=4.0)
     fake_desktop.on_key(lambda tab, key: key == "{Ctrl}c" and fake_processes.end(222))
+    layout = one_window_layout("app")
     stub_capture_world(monkeypatch, tmp_path,
-                       lambda *a, captured, **k: captured.add(222) or one_window_layout("app"),
+                       lambda *a, captured, **k: captured.update({222: next(layout.tabs())})
+                       or layout,
                        sessions=lambda: [main_mod.discover_mod.Session(
                            222, r"C:\repos\app", "codex", 4.0, None)])
-    monkeypatch.setattr(main_mod, "_deploy_layout", lambda layout, args, apart: 0)
+    monkeypatch.setattr(main_mod.deploy_mod.os.path, "isdir", lambda path: True)
+    monkeypatch.setattr(main_mod, "_deploy_layout", lambda layout, args, captured: 0)
 
     main_mod.cmd_restart(cli_args())
 
     assert fake_desktop.keys() == ["{Esc}", "{Ctrl}c"]
-
-
-def test_a_restart_exits_only_what_its_capture_can_bring_back(
-        monkeypatch, tmp_path, fake_desktop, fake_processes, capsys):
-    """Two Claude sessions in one directory, the second in a window whose tabs
-    could not be read: never saved, so nothing refuses the restart. It was the
-    one aimed at, being the last there - exited if its window could be read by
-    then, and either way counted as the first one, which was then not
-    relaunched."""
-    app = str(tmp_path)
-    fake_desktop.window(1, "app")
-    fake_desktop.window(2, "app")
-    for pid in (222, 333):
-        fake_processes.add(pid, "claude.exe", cwd=app)
-    fake_desktop.on_key(lambda tab, key: key == "{Enter}" and fake_processes.end(222))
-    layout = make_layout([make_window([0, 0, 800, 600], [Tab(cwd=app, title="app")])])
-    stub_capture_world(
-        monkeypatch, tmp_path, lambda *a, captured, **k: captured.add(222) or layout,
-        sessions=lambda: [main_mod.discover_mod.Session(pid, app, "claude", float(pid), hwnd)
-                          for pid, hwnd in ((222, 1), (333, 2))],
-        title_to_cwd=lambda index: {"app": app}, transcript_index=lambda **k: {})
-    launched = []
-    monkeypatch.setattr(main_mod.win32_mod, "list_monitors", lambda: MONITORS)
-    monkeypatch.setattr(main_mod.deploy_mod, "execute",
-                        lambda plan: launched.extend(plan) or [])
-
-    main_mod.cmd_restart(cli_args())
-
-    assert "not in the layout just captured" in capsys.readouterr().out
-    assert set(fake_processes.procs) == {333}
-    assert fake_desktop.keys() == ["{Esc}", "/exit", "{Enter}"]
-    assert [t.cwd for entry in launched for t in entry.tabs] == [app]
 
 
 def test_the_repos_root_is_normalized_as_it_is_parsed():

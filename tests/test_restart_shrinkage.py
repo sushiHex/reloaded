@@ -8,7 +8,7 @@ from `up`.
 A full `restart` performed the same capture and saved it with no such check:
 the layout lost them, and so did the desktop, since teardown exited every
 running session and the relaunch brought back only the captured ones. Teardown
-now exits only those too (teardown.plan_down, `captured`).
+now exits only those too (deploy.brought_back).
 """
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def restart(monkeypatch, tmp_path):
 
     monkeypatch.setattr(main_mod.teardown_mod, "execute_down", _exited)
     monkeypatch.setattr(main_mod, "_deploy_layout",
-                        lambda lo, args, apart: did.update(deployed=True) or 0)
+                        lambda lo, args, captured: did.update(deployed=True) or 0)
 
     # The capture lost a repo that is still running — a window that read as
     # empty, not a session that went away.
@@ -148,7 +148,7 @@ def wired(monkeypatch, tmp_path):
     monkeypatch.setattr(main_mod.teardown_mod, "execute_down",
                         lambda *a, **k: did.update(exited=True) or {
                             "exited": [], "timed_out": [], "closed": [], "left_open": []})
-    monkeypatch.setattr(main_mod, "_deploy_layout", lambda lo, args, apart: 0)
+    monkeypatch.setattr(main_mod, "_deploy_layout", lambda lo, args, captured: 0)
     return did
 
 

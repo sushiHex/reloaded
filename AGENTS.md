@@ -34,7 +34,7 @@ Follow history's Conventional Commit style: `fix(tabs): confirm tab focus`, `fea
 
 ## State & Compatibility
 
-Read a session's conversation only through `discover.held_thread`, and never write a transcript: Claude Code resumes a damaged one itself. Teardown acts on a tab only where exactly one session fits it; leave the rest running and name them.
+Read a session's conversation only through `discover.held_thread`, and never write a transcript: Claude Code resumes a damaged one itself. Teardown acts on a tab only where exactly one session fits it, and a full restart only on sessions its relaunch starts again (`deploy.brought_back`); leave the rest running and name them.
 
 Runtime layouts, logs, and restart markers live under `~/.reloaded/`. Keep local state out of commits. Preserve atomic layout writes and backward-compatible defaults: `layout.py`'s dataclasses are the file format, so a new persisted field needs a default, and an entry in `layout._READERS` if JSON does not hold its type.
 
