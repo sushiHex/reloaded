@@ -246,7 +246,8 @@ CODEX = Agent(
         "--search", "--strict-config", "--version", "--worktree", "--yolo", "-V", "-h"),
     variadic_flags=("--image", "-i"),
     # `codex --help`, 0.162.1 and 0.180.0. Of these only `resume` and `fork`
-    # run a session in the terminal, and take `--no-daemon` (their --help).
+    # run a session in the terminal. `agents` browses the sessions there are,
+    # and since 0.180.0 takes `--no-daemon` as they do; it is not given it.
     subcommands=(
         "agents", "app", "app-server", "apply", "archive", "cloud", "completion",
         "debug", "delete", "doctor", "exec", "exec-server", "features", "fork",
@@ -451,7 +452,7 @@ def own_server(kind, command: str) -> str:
     option. Left out where the command is already on its own server, names a
     remote one (looked for in every argument before `--`, so that a flag
     misread as taking a value cannot hide it), or runs a subcommand that is
-    no session (`codex agents` refuses the flag).
+    no session (`codex agents`).
     """
     agent = for_kind(kind)
     flag = agent.own_server_flag

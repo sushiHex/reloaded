@@ -1639,10 +1639,8 @@ def _recorded_tabs(args) -> dict:
     lo = _saved_layout(layout_path(args.layout))
     if lo is None:
         return {}
-    # First match wins, not last. Capture dedups by cwd, but a hand-edited
-    # layout can hold two tabs for one repo, and a dict comprehension would
-    # quietly reverse which of them this reads - a behaviour change smuggled
-    # inside a refactor is worse than the duplicate itself.
+    # First match wins, not last: a directory can have several tabs, and a dict
+    # comprehension would quietly read the last.
     out: dict = {}
     for t in lo.tabs():
         out.setdefault(norm(t.cwd), t)
