@@ -284,7 +284,12 @@ def test_a_parked_tab_is_open_exactly_while_its_shell_runs(run_launcher, tmp_pat
         assert parked_mod.is_open(record, win32.process_table())
     finally:
         out, _err = proc.communicate(timeout=30)
-    assert not parked_mod.is_open(record, win32.process_table())
+    # The kernel's list can still hold a process whose exit has been reported:
+    # seen once, on CI.
+    deadline = time.time() + 10
+    while parked_mod.is_open(record, win32.process_table()):
+        assert time.time() < deadline, "its shell ended, and it still reads as open"
+        time.sleep(0.05)
     assert "stub-repo is parked" in out
     assert not run_launcher.tally.exists(), "a session was started"
 
