@@ -145,6 +145,19 @@ def test_the_json_and_the_text_give_the_same_answers(desktop, capsys):
     assert doc["terminal"]["ok"] is False and doc["readiness"]["ok"] is True
 
 
+def test_a_change_of_monitors_is_named(desktop, capsys, monkeypatch):
+    _rc, text = _run(capsys, as_json=False)
+    assert "monitors changed" not in text
+
+    monkeypatch.setattr(main_mod.win32_mod, "list_monitors", lambda: [])
+    _rc, doc = _doc(capsys)
+    _rc, text = _run(capsys, as_json=False)
+
+    saved = [m.device for m in MONITORS]
+    assert doc["monitors"] == {"saved": saved, "current": []}
+    assert f"[warn] monitors changed: saved {saved}, now []" in text
+
+
 def test_no_layout_is_still_one_json_document_and_a_failure(monkeypatch, capsys):
     """Without a layout there is nothing to diff, and no terminal query.
 

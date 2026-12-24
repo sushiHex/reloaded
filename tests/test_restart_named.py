@@ -51,8 +51,9 @@ class Machine:
         """A tab holding a session. `then` is what its shell does once that has
         quit: "loops" takes the request waiting for it and starts the session
         again; "fails" takes it, and what it starts dies; "prompt" sits at its
-        prompt; "closes" goes, and its tab with it; "ends" goes, leaving its
-        tab. None: the session never quits."""
+        prompt; "deaf" does too, and starts nothing that is written into it;
+        "closes" goes, and its tab with it; "ends" goes, leaving its tab.
+        None: the session never quits."""
         shell = self.procs.add(next(self.pids), "pwsh.exe", argv=[loop])
         t = types.SimpleNamespace(shell=shell.pid, then=then, kind=kind,
                                   item=FakeTab(self.desk, 1, name),
@@ -94,7 +95,8 @@ class Machine:
         shell = int(re.search(r"type_into_console\((\d+), ", argv[-1])[1])
         self.written.append(shell)
         [t] = [t for t in self.tabs if t.shell == shell]
-        t.session = self.session(t.session.cwd_path, t.kind, None, shell)
+        if t.then != "deaf":
+            t.session = self.session(t.session.cwd_path, t.kind, None, shell)
         return types.SimpleNamespace(returncode=0, communicate=lambda timeout: (b"", b""))
 
     def restart(self, *repos, **kw):
@@ -283,7 +285,8 @@ def test_a_session_gone_before_its_turn(world, loop, brought_back):
 
 
 @pytest.mark.parametrize("then, starts, why", [
-    ("ends", True, "is gone"), ("prompt", False, "no console")])
+    ("ends", True, "is gone"), ("prompt", False, "no console"),
+    ("deaf", True, "did not come back")])
 def test_a_session_that_cannot_be_brought_back_is_reported(world, then, starts, why):
     world.tab("app-a", HAND, then=then)
     world.starts = starts

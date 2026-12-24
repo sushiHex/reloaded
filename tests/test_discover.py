@@ -141,13 +141,21 @@ def test_need_title_false_skips_the_title_but_keeps_cwd_and_size(tmp_path):
     assert slim.size == full.size
 
 
-def test_need_title_false_still_finds_cwd_when_only_the_tail_has_it(tmp_path):
-    """cwd is mandatory, so the tail is read even in slim mode if the head missed it."""
+def test_a_long_transcript_is_read_at_its_two_ends_only(tmp_path):
+    """They reach hundreds of MB. cwd is mandatory, so where the head lacks it
+    the tail is read for it, title wanted or not."""
     p = tmp_path / "s.jsonl"
-    _write_jsonl(p, [{"type": "meta"}, {"cwd": r"C:\Users\k\repos\editor-app"}])
-    info = read_transcript_info(p, need_title=False)
-    assert info is not None
-    assert info.cwd == r"C:\Users\k\repos\editor-app"
+    line = {"type": "user", "text": "x" * 1000}
+    _write_jsonl(p, [*[line] * (discover_mod._HEAD_BYTES // 1000 + 1),
+                     {"cwd": r"C:\in-the-middle"},
+                     *[line] * (discover_mod._TAIL_BYTES // 1000 + 1),
+                     {"cwd": r"C:\Users\k\repos\editor-app"},
+                     {"customTitle": "editor-app"}])
+
+    assert read_transcript_info(p).title == "editor-app"
+    for need_title in (True, False):
+        info = read_transcript_info(p, need_title=need_title)
+        assert info.cwd == r"C:\Users\k\repos\editor-app"
 
 
 def test_transcript_index_propagates_need_title(tmp_path):
@@ -164,6 +172,15 @@ def test_transcript_index_reads_claude_codes_own_directory_unless_told(tmp_path,
     _write_jsonl(tmp_path / "C--p" / "s.jsonl", [{"cwd": r"C:\p"}])
 
     assert list(transcript_index()) == [norm(r"C:\p")]
+
+
+def test_transcript_index_passes_over_a_project_with_nothing_to_index(tmp_path):
+    for name in ("a-no-transcript", "b-no-cwd", "c"):
+        (tmp_path / name).mkdir()
+    _write_jsonl(tmp_path / "b-no-cwd" / "s.jsonl", [{"type": "meta"}])
+    _write_jsonl(tmp_path / "c" / "s.jsonl", [{"cwd": r"C:\p"}])
+
+    assert list(transcript_index(tmp_path)) == [norm(r"C:\p")]
 
 
 def test_transcript_index_picks_the_newest_transcript_per_project(tmp_path):
