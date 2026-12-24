@@ -452,10 +452,16 @@ def open_tab(tab: Tab, size_bytes: int = 0, *, launch: bool = True) -> list[str]
     return argv
 
 
+# The longest `wt` command to build. Windows' limit is 32,767 characters, and
+# past it nothing is spawned at all; a tab's launcher is about 3,850 of them.
+MAX_COMMAND_CHARS = 30_000
+
+
 def wt_argvs(name: str, rect: list[int], tabs: list[Tab], delays: list[int],
-             sizes: list[int]) -> tuple[list[str], list[str]]:
-    """Two wt invocations for one window: one creating it, named `name`, with
-    its first tab; and one adding the rest of its tabs to it, or [] if none.
+             sizes: list[int]) -> tuple[list[str], list[list[str]]]:
+    """The wt invocations for one window: one creating it, named `name`, with
+    its first tab; and those adding the rest of its tabs to it, in order - one,
+    or as many as MAX_COMMAND_CHARS makes of it, or none.
 
     Split because a tab only gets the window's size if it exists after the
     window has it. Windows Terminal resizes the tab in front when the window
@@ -480,10 +486,14 @@ def wt_argvs(name: str, rect: list[int], tabs: list[Tab], delays: list[int],
     # a negative x, and a bare "-1920,..." argument is parsed as an option, not
     # a value, for the two-token form.
     window = ["wt", "-w", name, f"--pos={x},{y}"] + tab_args(0)
-    rest: list[str] = []
+    rest: list[list[str]] = []
     for i in range(1, len(tabs)):
-        rest += [";"] if rest else ["wt", "-w", name]  # `;` must stay unescaped
-        rest += tab_args(i)
+        added = tab_args(i)
+        longer = rest[-1] + [";"] + added if rest else []  # `;` must stay unescaped
+        if longer and len(subprocess.list2cmdline(longer)) <= MAX_COMMAND_CHARS:
+            rest[-1] = longer
+        else:
+            rest.append(["wt", "-w", name] + added)
     return window, rest
 
 
@@ -508,7 +518,7 @@ class PlanEntry:
     argv: list[str]
     # The rest of the window's tabs, added once `argv`'s window is sized. See
     # wt_argvs.
-    rest_argv: list[str] = field(default_factory=list)
+    rest_argvs: list[list[str]] = field(default_factory=list)
 
 
 @dataclass
@@ -524,9 +534,10 @@ class LaunchResult:
     # Why the placement failed, "" when it did not. Carried so the warning can
     # say which of three different failures this was; see win32.Placed.
     why: str = ""
-    # The same pair for the call that added the window's other tabs (see
-    # wt_argvs): when it was spawned, and why it could not be, "" if it was.
-    rest_spawned_at: float | None = None
+    # The same for the window's other tabs, in order: when the `wt` that added
+    # each was spawned (see wt_argvs). Shorter than they are where one could
+    # not be, and why is `rest_error`.
+    rest_spawned: list[float] = field(default_factory=list)
     rest_error: str = ""
 
 
@@ -657,7 +668,7 @@ def plan_deploy(
         )
         # Unique per launch: a name wt already knows adds tabs to that window.
         name = f"reloaded-{window_id(position)}-{uuid.uuid4().hex[:8]}"
-        argv, rest_argv = wt_argvs(name, rect, to_launch, delays, tab_sizes)
+        argv, rest_argvs = wt_argvs(name, rect, to_launch, delays, tab_sizes)
         plan.append(
             PlanEntry(
                 id=window_id(position),
@@ -668,7 +679,7 @@ def plan_deploy(
                 missing=[tab for state, tab in tabs if state == "missing"],
                 delays=delays,
                 argv=argv,
-                rest_argv=rest_argv,
+                rest_argvs=rest_argvs,
             )
         )
     return plan
@@ -807,6 +818,27 @@ def restoring_for() -> float:
     return min(left, window) if left > 0 else 0.0
 
 
+# How long to wait for a window to show the tabs one command gave it before
+# sending the next. Measured: 11 tabs took 3.5 s.
+TABS_SHOWN_SECONDS = 10.0
+
+
+def _await_tabs(hwnd: int | None, count: int) -> None:
+    """Wait until window `hwnd` shows `count` tabs. Two commands under way at
+    once mix their tabs: measured 10 times of 10, the second sent as soon as
+    the first's `wt` had exited or before. A window that cannot be read, or
+    was never found, gets the whole wait: its tabs may come out of order, but
+    they come."""
+    deadline = time.monotonic() + TABS_SHOWN_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            if hwnd is not None and len(tabs_mod.list_tab_items(hwnd)) >= count:
+                return
+        except Exception:
+            pass
+        time.sleep(0.25)
+
+
 def execute(plan: list[PlanEntry]) -> list[LaunchResult]:
     """Launch every window in the plan and apply its exact geometry."""
     mark_restoring(plan)
@@ -858,14 +890,17 @@ def execute(plan: list[PlanEntry]) -> list[LaunchResult]:
     # go in - see wt_argvs. By name, so a window that could not be found or
     # placed still gets its sessions; they just start at whatever size it has.
     for entry, result in zip(plan, results):
-        if not entry.rest_argv:
-            continue
-        result.rest_spawned_at = time.monotonic() - started_at
-        try:
-            subprocess.Popen(entry.rest_argv, close_fds=True)
-        except OSError as exc:
-            result.rest_spawned_at = None
-            result.rest_error = str(exc) or type(exc).__name__
+        for argv in entry.rest_argvs:
+            if result.rest_spawned:
+                _await_tabs(result.hwnd, 1 + len(result.rest_spawned))
+                mark_restoring(plan)
+            spawned_at = time.monotonic() - started_at
+            try:
+                subprocess.Popen(argv, close_fds=True)
+            except OSError as exc:
+                result.rest_error = str(exc) or type(exc).__name__
+                break
+            result.rest_spawned += [spawned_at] * (1 + argv.count(";"))
     mark_restoring(plan)
 
     return results

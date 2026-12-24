@@ -98,7 +98,8 @@ def test_a_closed_parked_tab_reopens_waiting_with_its_record_s_command(
     assert (app.command, app.session_id) == (command, thread)
     # It starts nothing, so it takes no turn in the stagger.
     assert entry.delays == [0, 0, 4]
-    script = entry.rest_argv[entry.rest_argv.index(";") - 1]
+    [rest] = entry.rest_argvs
+    script = rest[rest.index(";") - 1]
     # Every Codex tab can park later; this one is parked before it runs.
     assert script.index("$rlParked=$true") < script.index(":rlRun")
     assert (RESUME in script) == bool(recorded)
@@ -117,8 +118,8 @@ def test_a_tab_saved_parked_but_since_unparked_starts_its_session(monkeypatch):
 
 def test_a_parked_tab_is_not_reported_as_failing_to_start():
     tab = Tab(cwd=APP, title="app", agent="codex", parked=True)
-    entry = types.SimpleNamespace(tabs=[tab], delays=[0], rest_argv=[])
-    result = types.SimpleNamespace(spawned_at=0.0, rest_spawned_at=None, rest_error="")
+    entry = types.SimpleNamespace(tabs=[tab], delays=[0], rest_argvs=[])
+    result = types.SimpleNamespace(spawned_at=0.0, rest_spawned=[], rest_error="")
     assert main_mod._never_started([entry], [result], Counter(), elapsed=600.0) == []
     assert main_mod._still_starting([entry], [result], elapsed=0.0) == []
 

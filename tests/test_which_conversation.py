@@ -111,7 +111,8 @@ def _capture(previous=None, **kw):
 
 def _launched(lo):
     plan = deploy_mod.plan_deploy(lo, discover_mod.Census({}), MONITORS, {})
-    return " ".join(arg for entry in plan for arg in entry.argv + entry.rest_argv)
+    return " ".join(arg for entry in plan for argv in (entry.argv, *entry.rest_argvs)
+                    for arg in argv)
 
 
 def test_two_claudes_in_one_directory_each_come_back_to_their_own(claude):

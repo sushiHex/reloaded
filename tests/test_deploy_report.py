@@ -41,7 +41,8 @@ def _window(id_, *delays):
 
 def _opened(plan):
     """What `execute` returns of a plan whose every tab was opened at once."""
-    return [LaunchResult(e.id, hwnd=1, placed=True, spawned_at=0.0, rest_spawned_at=0.0)
+    return [LaunchResult(e.id, hwnd=1, placed=True, spawned_at=0.0,
+                         rest_spawned=[0.0] * (len(e.tabs) - 1))
             for e in plan]
 
 
@@ -133,14 +134,16 @@ def test_a_window_that_never_launched_judges_nothing(slow, monkeypatch):
 @pytest.mark.parametrize("rest, silent, starting", [
     # Timed from the later call, a first tab that never started would pass
     # for one still starting.
-    ({"rest_spawned_at": 100.0}, ["w1-0"], ["w1-4"]),
+    ({"rest_spawned": [100.0, 100.0]}, ["w1-0"], ["w1-4", "w1-8"]),
+    # Each from its own: the second command waited for the first one's tabs.
+    ({"rest_spawned": [0.0, 25.0]}, ["w1-0", "w1-4"], ["w1-8"]),
     # Their `wt` could not be spawned: reported by name, as that failure.
     ({"rest_error": "no wt"}, ["w1-0"], []),
+    ({"rest_spawned": [0.0], "rest_error": "no wt"}, ["w1-0", "w1-4"], []),
 ])
 def test_a_windows_other_tabs_are_timed_from_the_call_that_added_them(rest, silent, starting):
     """They go in only once every window is placed (deploy.wt_argvs)."""
-    entry = _window("w1", 0, 4)
-    entry.rest_argv = ["wt", "-w", "reloaded-w1-x"]
+    entry = _window("w1", 0, 4, 8)
     results = [LaunchResult("w1", hwnd=1, placed=True, spawned_at=0.0, **rest)]
 
     assert main_mod._never_started([entry], results, Counter(), 30.0) == [
@@ -262,13 +265,29 @@ def test_a_session_is_not_credited_to_a_tab_still_waiting_its_turn(deploy, start
     plan = [_window("w1", 0, 4), _window("w2", 8)]
     plan[0].tabs[1] = plan[1].tabs[0]
     first, second = _opened(plan)
-    first.rest_spawned_at = 29.0
+    first.rest_spawned = [29.0]
 
     _code, log = deploy(plan, [first, second], took=30.0,
                         meanwhile=lambda: start(1, plan[0].tabs[0], plan[1].tabs[0]))
 
     assert "no session started" not in log
     assert "1 session(s) still starting" in log
+
+
+def test_a_window_only_partly_filled_says_how_many_tabs_are_missing(deploy):
+    """All its other tabs counted as unopened, and its parked ones as waiting
+    whether they were opened or not: a negative number of sessions."""
+    entry = _window("w1", 0, 4, 8, 12)
+    for tab in entry.tabs[2:]:
+        tab.parked = True
+    result = LaunchResult("w1", hwnd=1, placed=True, spawned_at=0.0,
+                          rest_spawned=[0.0], rest_error="no wt")
+
+    code, log = deploy([entry], [result])
+
+    assert code == 1
+    assert "its last 2 tab(s) could not be opened — no wt" in log
+    assert "Launched 2 session(s) in 1 window(s)." in log
 
 
 @pytest.mark.parametrize("hwnd, why, said", [

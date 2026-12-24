@@ -520,9 +520,8 @@ def _deploy_layout(lo, args, captured=None) -> int:
             say(f"      --   {tab.title}  [warn] directory not found: {tab.cwd}")
         if args.dry_run:
             say("    argv: " + " ".join(repr(a) for a in entry.argv))
-            if entry.rest_argv:
-                say("    then, once placed: "
-                    + " ".join(repr(a) for a in entry.rest_argv))
+            for argv in entry.rest_argvs:
+                say("    then, once placed: " + " ".join(repr(a) for a in argv))
 
     if args.dry_run:
         # `--dry-run` and `--unattended` are independent flags, so they can be
@@ -543,18 +542,18 @@ def _deploy_layout(lo, args, captured=None) -> int:
             say(f"[warn] window {r.window_id}: launched but geometry could "
                 f"not be applied — {r.why}")
             failures += 1
-    unopened = 0
+    opened = []
     for entry, r in zip(plan, results):
+        there = 1 + len(r.rest_spawned)
+        opened += entry.tabs[:there]
         if r.rest_error:
-            unopened += len(entry.tabs) - 1
-            say(f"[warn] window {r.window_id}: its other "
-                f"{len(entry.tabs) - 1} tab(s) could not be opened — "
+            say(f"[warn] window {r.window_id}: its last "
+                f"{len(entry.tabs) - there} tab(s) could not be opened — "
                 f"{r.rest_error}")
             failures += 1
-    launched = sum(len(e.tabs) for e in plan) - unopened
     # A parked tab opens waiting: a tab, not a session.
-    waiting = sum(t.parked for e in plan for t in e.tabs)
-    say(f"Launched {launched - waiting} session(s) in {len(plan)} window(s)"
+    waiting = sum(t.parked for t in opened)
+    say(f"Launched {len(opened) - waiting} session(s) in {len(plan)} window(s)"
         + (f", and reopened {waiting} parked tab(s) waiting." if waiting else "."),
         blank=True)
 
@@ -623,7 +622,7 @@ def _spawn_offsets(plan, results):
     """Each opened tab, with its delay and when its `wt` was actually spawned.
 
     A window's first tab comes from the call that made the window, its others
-    from the one that added them once it was placed (deploy.wt_argvs) - each
+    from those that added them once it was placed (deploy.wt_argvs) - each
     tab is timed from its own. A window whose HWND was never identified has
     no spawn time for its first tab, and that tab has had no turn to miss -
     blaming it would be blaming it for the window's failure, which is
@@ -632,11 +631,7 @@ def _spawn_offsets(plan, results):
     """
     out = []
     for entry, result in zip(plan, results):
-        for i, (tab, delay) in enumerate(zip(entry.tabs, entry.delays)):
-            if i == 0:
-                out.append((tab, delay, result.spawned_at))
-            elif not result.rest_error:
-                out.append((tab, delay, result.rest_spawned_at))
+        out += zip(entry.tabs, entry.delays, [result.spawned_at, *result.rest_spawned])
     return out
 
 

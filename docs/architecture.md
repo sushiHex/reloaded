@@ -179,6 +179,12 @@ holding 133x71, and each was drawn jumbled - overlaid lines, a footer stuck
 mid-window - when switched to, until the window was resized by hand. A tab
 added to a window that already has its size starts at that size.
 
+Windows limits a command line to 32,767 characters, and a tab's launcher takes
+about 3,850, so a window of about ten tabs or more is filled by several `wt`
+commands. Each is sent once the window shows the tabs of the one before
+(`deploy._await_tabs`): sent any sooner, their tabs came out mixed, 10 times of
+10.
+
 That stagger is a sleep inside each launched shell, not something the deploy
 waits out, so a thirteen-session restore is still starting its last session
 nearly a minute after the deploy returns. A deploy therefore leaves a marker
