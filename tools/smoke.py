@@ -101,8 +101,9 @@ def setup(*specs: str) -> None:
     """Repos under ~/reloaded-smoke, one per `name:kind`, none with a
     conversation, and a one-window layout `smoke` holding them in order.
     With `--fake` first, each tab runs tools/fake_agent.cs in place of its
-    agent. Refused while a backup exists: by then the default layout may hold
-    smoke tabs, and backing that up would lose the clean copy."""
+    agent. Refused while the root exists. From an earlier run, its backup may
+    be the only clean copy of the default layout. From anything else, teardown
+    would delete what is in it, conversations held there included."""
     # Real agents cost model turns, and a real Codex on the shared daemon
     # ended up showing the maintainer's live thread (#87), so they are asked
     # for by name, never the default.
@@ -110,8 +111,9 @@ def setup(*specs: str) -> None:
         sys.exit("say `--fake` (no real agent) or `--real` first")
     fake = specs[0] == "--fake"
     specs = specs[1:]
-    if BACKUP.exists():
-        sys.exit(f"{BACKUP} exists: `teardown` the last run first")
+    if ROOT.exists():
+        sys.exit(f"{ROOT} exists: `teardown` the last run first, which deletes "
+                 "it - or move it, if it is not a smoke run's")
     fakes = _build_fakes() if fake else None
     BACKUP.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(layout_path(), BACKUP)

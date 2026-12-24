@@ -39,7 +39,7 @@ python tools/smoke.py teardown
 ```
 
 `setup` backs up `~/.reloaded/layouts/default.json` first, and refuses to run
-over an earlier backup. The periodic capture saves the smoke tabs into the
+while `~/reloaded-smoke` exists: `teardown` deletes everything in it. The periodic capture saves the smoke tabs into the
 default layout while they run. `teardown` checks that only smoke tabs changed,
 then puts the backup back byte for byte. It also deletes the fixtures, the
 `smoke` layout and the Claude conversations held in the fixtures. Each is

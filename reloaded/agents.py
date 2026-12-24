@@ -488,7 +488,7 @@ def own_server(kind, command: str) -> str:
         return command
     roles = _roles(agent, values)
     first = next((i for i, (role, _o) in enumerate(roles) if role == "word"), None)
-    word = values[first].lower() if first is not None else ""
+    word = values[first] if first is not None else ""
     if word in agent.subcommands and word not in agent.session_subcommands:
         return command
     at = first + 2 if word in agent.session_subcommands else 1
@@ -499,10 +499,11 @@ def own_server(kind, command: str) -> str:
 def subcommand(kind, argv: list) -> str:
     """The subcommand `argv` runs, "" for none: its first argument that is
     no option and no option's value - `codex -c x=1 app-server` runs
-    app-server."""
+    app-server. As written: the CLIs match one by case, so `codex UPDATE` is
+    a session with a prompt."""
     words = [value for value, (role, _o) in zip(argv[1:], _roles(for_kind(kind), argv[1:]))
              if role == "word"]
-    return words[0].lower() if words else ""
+    return words[0] if words else ""
 
 
 def _roles(agent: Agent, values: list) -> list:

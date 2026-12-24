@@ -214,3 +214,15 @@ def test_git_bash_is_refused_before_anything_is_aimed(desk, monkeypatch):
         with pytest.raises(SystemExit, match="PowerShell"):
             smoke.keys("alpha", press)
     assert desk.typed == []
+
+
+def test_setup_leaves_a_root_it_did_not_make(run, capsys):
+    """Teardown deletes the root, and every conversation held under it."""
+    smoke.BACKUP.unlink()
+    layout = smoke.layout_path("smoke").read_bytes()
+
+    with pytest.raises(SystemExit, match="exists"):
+        smoke.setup("--real", "alpha:claude")
+
+    assert not smoke.BACKUP.exists()
+    assert smoke.layout_path("smoke").read_bytes() == layout

@@ -51,6 +51,8 @@ def test_a_codex_launch_gets_a_server_of_its_own(command, expected):
      "codex --not-so-yolo --remote ws://h:1 resume --last"),
     ("codex --remote=ws://h:1", "codex --remote=ws://h:1"),
     ("codex fork --last", "codex fork --no-daemon --last"),
+    # A prompt, not the subcommand: the CLI tells them apart by case.
+    ("codex REVIEW", "codex --no-daemon REVIEW"),
     # Not a session: `codex agents` browses the ones there are.
     ("codex agents", "codex agents"),
     ("codex exec 'do it'", "codex exec 'do it'"),
@@ -74,6 +76,8 @@ def test_the_subcommand_is_read_past_options_and_their_values():
     assert agents_mod.subcommand("codex", ["codex.exe", "-c", "a=b", "app-server"]) == "app-server"
     assert agents_mod.subcommand("codex", ["codex.exe", "--no-daemon", "resume"]) == "resume"
     assert agents_mod.subcommand("codex", ["codex.exe"]) == ""
+    # A prompt, by its case: clap runs `update` and nothing else.
+    assert agents_mod.subcommand("codex", ["codex.exe", "-mgpt-5", "UPDATE"]) == "UPDATE"
 
 
 # ── held_threads ─────────────────────────────────────────────────────────
