@@ -81,7 +81,7 @@ def test_one_that_worked_is_cleared_without_a_word():
     _record(outcome="ok\npid 20 ended; its tab's loop is bringing it back\n")
 
     assert _report() == []
-    assert paths_mod.relaunch_attempts(CWD) == []
+    assert list(paths_mod.state_subdir("attempts").iterdir()) == [], "nor its claim"
 
 
 def test_a_record_still_held_is_an_attempt_still_running():

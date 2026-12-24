@@ -23,9 +23,11 @@ CWD = r"C:\repos\by-hand"
 
 @pytest.fixture
 def shell(monkeypatch):
-    """Shell 10 (pwsh, started at 1.0), with nothing running under it, and a
-    typist that records what it was given."""
-    state = {"table": {10: Proc(0, "pwsh.exe", 1.0)}, "typed": []}
+    """Shell 10 (pwsh, started at 1.0), at its prompt with something other
+    than an agent running under it, and a typist that records what it was
+    given."""
+    state = {"table": {10: Proc(0, "pwsh.exe", 1.0), 11: Proc(10, "ssh-agent.exe", 2.0)},
+             "typed": []}
     monkeypatch.setattr(relaunch_mod.win32_mod, "process_table", lambda: state["table"])
     monkeypatch.setattr(relaunch_mod, "type_into_console",
                         lambda pid, text: state["typed"].append((pid, text)))

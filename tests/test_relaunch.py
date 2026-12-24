@@ -165,9 +165,20 @@ def test_a_shell_that_cannot_be_read_is_a_hand_started_one(desk):
     assert desk.marker.exists()
 
 
-def test_without_its_session_id_the_command_still_resumes(desk):
-    """Plain `claude` came back as an empty conversation."""
+def test_a_session_that_ended_as_its_shell_was_read_is_refused(desk, fake_processes):
+    line = desk.shell.argv
+    desk.shell.cmdline = lambda: fake_processes.end(desk.session.pid) or line
+
+    assert _run(desk) == 1
+    assert not desk.spawned and not desk.marker.exists()
+
+
+@pytest.mark.parametrize("fail", [{}, {"cmdline": PermissionError("denied")}])
+def test_without_its_session_id_the_command_still_resumes(desk, fail):
+    """Plain `claude` came back as an empty conversation. A command line that
+    cannot be read comes back as the kind's own."""
     desk.session.argv = ["claude", "--dangerously-skip-permissions"]
+    desk.session.fail = fail
 
     _run(desk)
 
@@ -309,7 +320,7 @@ def test_the_helper_is_started_through_an_intermediate(popen, tmp_path):
     _spawn(tmp_path)
 
     ((argv, _flags),) = popen
-    assert argv[3] == relaunch_mod._INTERMEDIATE
+    assert argv[1:4] == ["-u", "-c", relaunch_mod._INTERMEDIATE]
     assert "bring_back(*(20, 100.0, 10, 90.0," in argv[-1], (
         "the helper's command line is built here")
 
@@ -553,8 +564,12 @@ def helper(monkeypatch, tmp_path, fake_clock, fake_processes):
 
 
 def _bring_back(helper):
+    """Returns how it says it ended: what the next `/relaunch` here is told
+    (test_relaunch_report.py)."""
+    record = helper["marker"].with_suffix(".attempt")
     relaunch_mod.bring_back(20, 2.0, 10, 1.0, "claude", "claude --resume id",
-                            str(helper["marker"]), CWD)
+                            str(helper["marker"]), CWD, str(record))
+    return record.read_text(encoding="utf-8").split("\n")[0]
 
 
 def _line():
@@ -565,7 +580,7 @@ def _line():
 def test_a_plain_shell_gets_the_command_written_into_it(helper, capsys):
     """Through the launcher, from a file of this shell's: the tab loops from
     then on, so the next restart needs no helper to bring it back."""
-    _bring_back(helper)
+    assert _bring_back(helper) == "ok"
 
     script = relaunch_mod.paths_mod.relaunch_script_path(10).read_text(
         encoding="utf-8-sig")
@@ -660,7 +675,7 @@ def test_a_helper_that_never_gets_outside_calls_it_off(helper, monkeypatch):
     brings a plain tab back. Called off, the session just keeps running."""
     _inside_until(helper, monkeypatch, moment=float("inf"))
 
-    _bring_back(helper)
+    assert _bring_back(helper) == "cancelled"
 
     assert helper["keys"] == []
     assert not helper["marker"].exists(), "left to fire on a later quit"
@@ -677,7 +692,7 @@ def test_a_restart_called_off_leaves_the_session_alone(helper, call_off):
     back."""
     call_off(helper["marker"])
 
-    _bring_back(helper)
+    assert _bring_back(helper) == "cancelled"
 
     assert helper["keys"] == []
     assert helper["ended"] == []
@@ -715,17 +730,23 @@ def test_a_looping_tab_is_left_to_its_loop(helper):
     as well would put the command into the relaunched session's prompt."""
     helper["loop_takes_marker"] = True
 
-    _bring_back(helper)
+    assert _bring_back(helper) == "ok"
 
     assert helper["typed"] == []
 
 
-def test_nothing_is_written_while_the_session_is_alive(helper):
+@pytest.mark.parametrize("refused", [False, True])
+def test_nothing_is_written_while_the_session_is_alive(helper, refused):
     """The session reads that console. Anything written while it lives goes
-    into its prompt, not the shell's."""
-    helper["quits_on_keys"] = helper["dies_when_ended"] = False
+    into its prompt, not the shell's. Windows may also refuse to end it."""
+    def _refuse():
+        raise PermissionError("denied")
 
-    _bring_back(helper)
+    helper["quits_on_keys"] = helper["dies_when_ended"] = False
+    if refused:
+        helper["machine"].procs[20].terminate = _refuse
+
+    assert _bring_back(helper) == "failed"
 
     assert helper["typed"] == []
     assert not helper["marker"].exists(), "left to fire on a later quit"
@@ -794,7 +815,7 @@ def test_only_a_missing_process_counts_as_ended(monkeypatch, error, alive):
 def test_nothing_is_written_to_a_shell_that_is_gone(helper):
     helper["machine"].end(10)
 
-    _bring_back(helper)
+    assert _bring_back(helper) == "failed"
 
     assert helper["typed"] == []
 
@@ -804,7 +825,7 @@ def test_nothing_is_written_to_a_shell_its_loop_relaunched_in(helper):
     can start an agent at that prompt. The line would land in its session."""
     helper["machine"].add(21, "claude.exe", ppid=10, created=5.0)
 
-    _bring_back(helper)
+    assert _bring_back(helper) == "ok"
 
     assert helper["typed"] == []
 
@@ -824,6 +845,8 @@ def test_each_character_is_a_key_press_and_release_ending_in_enter(monkeypatch):
                              buf[i].Event.KeyEvent.wVirtualKeyCode,
                              buf[i].Event.KeyEvent.dwControlKeyState)
                             for i in range(count)]
+        captured["events"] = {(buf[i].EventType, buf[i].Event.KeyEvent.wRepeatCount)
+                              for i in range(count)}
         return 1
 
     k32 = types.SimpleNamespace(
@@ -834,6 +857,7 @@ def test_each_character_is_a_key_press_and_release_ending_in_enter(monkeypatch):
 
     relaunch_mod.type_into_console(10, "aB")
 
+    assert captured["events"] == {(1, 1)}, "KEY_EVENT, each once"
     keys = captured["keys"]
     assert [(c, down) for c, down, _vk, _state in keys] == [
         ("a", True), ("a", False), ("B", True), ("B", False),
