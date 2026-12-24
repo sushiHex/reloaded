@@ -12,7 +12,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# pytest-xdist: CI runs the suite with `-n auto --dist loadgroup`. Most of
+# pytest-xdist: CI runs the suite with `-n logical --dist loadgroup`. Most of
 # its time is PowerShell starting, one shell per loop test.
 dev = ["pytest", "pytest-xdist"]
 

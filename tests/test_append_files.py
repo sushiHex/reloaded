@@ -16,6 +16,8 @@ import pytest
 
 import reloaded.win32 as win32_mod
 
+pytestmark = pytest.mark.usefixtures("real_processes")
+
 GENERIC_READ, GENERIC_WRITE = 0x80000000, 0x40000000
 # What Rust's OpenOptions asks for to append, and to read and append.
 APPEND = 0x120116 & ~0x2

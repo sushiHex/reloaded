@@ -14,6 +14,9 @@ import pytest
 import reloaded.win32 as win32_mod
 from reloaded.win32 import _SYSTEM_PROCESS_INFORMATION as SPI
 
+pytestmark = pytest.mark.usefixtures("real_processes")
+
+
 def _fill(buf, rows):
     """Lay `rows` of (pid, ppid, name, filetime) out the way the kernel does:
     entries chained by NextEntryOffset, names stored beside them. Returns the

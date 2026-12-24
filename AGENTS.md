@@ -12,7 +12,7 @@ Develop on Windows with Python 3.9+; CI tests Python 3.9 and 3.14. Live operatio
 
 - `python -m pip install -e ".[dev]"`: install editable source, pytest and pytest-xdist.
 - `python -m pip wheel . --no-deps -w dist`: build a wheel using the configured setuptools backend.
-- `python -m pytest -v -n auto --dist loadgroup`: run the suite in parallel, matching CI (`python -m pytest -q` runs it serially).
+- `python -m pytest -v -n logical --dist loadgroup`: run the suite in parallel, matching CI (`python -m pytest -q` runs it serially).
 - `python -m pytest tests/test_layout.py -q`: run a focused module.
 - `python -m reloaded status`: inspect saved and live sessions.
 - `python -m reloaded up --dry-run`: preview deployment.
@@ -26,7 +26,7 @@ Use four-space indentation, snake_case functions/modules, PascalCase classes, an
 
 ## Testing Guidelines
 
-Name files `test_*.py` and functions `test_<behavior>`. Use `tmp_path` for filesystem state and `monkeypatch` for OS boundaries. Preserve the autouse desktop guards in `tests/conftest.py`; substitute deliberate fakes for keystrokes, window mutations, and terminal/agent spawning. Any test that touches the poisoned `uiautomation` fails, even where production code swallows the error, unless it is marked `trips_the_blast_door`. Prefer conftest's shared fakes, which sit at a boundary rather than a function name: `fake_clock` (virtual time, so waits run to production's own timeouts instantly instead of shrinking `*_SECONDS` constants), `fake_processes` (one machine behind `win32.process_table` and psutil), `fake_desktop` (Terminal tabs behind a recording `uiautomation`), and `shell_exe` (each installed PowerShell, pwsh 7 and 5.1; CI sets `RELOADED_REQUIRE_SHELLS` so a missing one fails). The suite runs under pytest-xdist, so keep state in `tmp_path` or the redirected state directory, and put tests sharing one batch in one `xdist_group`. Add regression tests for behavior changes and serialization round trips when changing layout fields. No numerical coverage threshold is configured.
+Name files `test_*.py` and functions `test_<behavior>`. Use `tmp_path` for filesystem state and `monkeypatch` for OS boundaries. Preserve the autouse desktop guards in `tests/conftest.py`; substitute deliberate fakes for keystrokes, window mutations, terminal/agent spawning, and scheduled-task scripts. Any test that reaches what they refuse fails, even where production code swallows the error, unless it is marked `trips_the_blast_door`. The agents' homes and the Startup folder point where nothing exists, and the machine has no processes; `real_processes` gives a test the real ones. Prefer conftest's shared fakes, which sit at a boundary rather than a function name: `fake_clock` (virtual time, so waits run to production's own timeouts instantly instead of shrinking `*_SECONDS` constants), `fake_processes` (one machine behind `win32.process_table` and psutil), `fake_desktop` (Terminal tabs behind a recording `uiautomation`), and `shell_exe` (each installed PowerShell, pwsh 7 and 5.1; CI sets `RELOADED_REQUIRE_SHELLS` so a missing one fails). The suite runs under pytest-xdist, so keep state in `tmp_path` or the redirected state directory, and put tests sharing one batch in one `xdist_group`. Add regression tests for behavior changes and serialization round trips when changing layout fields. No numerical coverage threshold is configured.
 
 ## Commit & Pull Request Guidelines
 

@@ -362,8 +362,9 @@ def test_the_intermediate_runs_for_real(tmp_path):
          str(ran)], timeout=60)
 
     assert intermediate.returncode == 0
+    # Written, not only there: the file exists a moment before its text does.
     deadline = time.time() + 30
-    while not ran.exists() and time.time() < deadline:
+    while not (ran.exists() and ran.read_text()) and time.time() < deadline:
         time.sleep(0.05)
     assert ran.read_text() == "ran"
 

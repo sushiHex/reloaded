@@ -7,6 +7,7 @@ should be something a second CLI genuinely does differently.
 from __future__ import annotations
 
 import dataclasses
+import os
 
 import pytest
 
@@ -51,8 +52,11 @@ def test_quit_keys_are_a_sequence_of_separate_sends():
 
 
 def test_each_kind_knows_where_its_sessions_live():
-    assert ".claude" in agents.CLAUDE.sessions_dir
-    assert ".codex" in agents.CODEX.sessions_dir
+    """Under the home its CLI uses, which conftest moved for the whole suite;
+    test_resumes.py has where each is by default."""
+    assert agents.CLAUDE.sessions_dir == os.path.join(
+        os.environ["CLAUDE_CONFIG_DIR"], "projects")
+    assert agents.CODEX.sessions_dir == os.path.join(os.environ["CODEX_HOME"], "sessions")
 
 
 def test_each_kind_has_a_default_launch_command():
