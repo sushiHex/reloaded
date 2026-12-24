@@ -62,6 +62,7 @@ def build_layout(
     now_iso: str,
     previous: Layout | None = None,
     parked: dict | None = None,
+    captured: set | None = None,
 ) -> Layout:
     """One tab per live session, in the window its tab is in.
 
@@ -75,13 +76,16 @@ def build_layout(
     `parked` (shell pid -> parked.Record) names the sessions in `sessions`
     that are a parked tab's shell rather than an agent: placed the same way,
     saved as parked, with the command its record takes back.
+
+    `captured`, where given, is filled with the pid of every session that got
+    a tab: what a layout does not record, and a restart needs to know.
     """
     parked = parked or {}
     pool = sorted(sessions, key=lambda s: s.started)
     live = {norm(s.cwd) for s in pool}
     # Once each, across the whole layout: two titles can resolve to one
     # session, and a duplicate would launch it twice against one transcript.
-    taken: set[int] = set()
+    taken: set[int] = set() if captured is None else captured
     # Each window's titles, in strip order: (bare title, kind or None, cwd,
     # low_confidence), cwd None where the title names no live repo.
     placed: list[list[tuple]] = []
@@ -270,13 +274,15 @@ def capture_live(
     *,
     title_map: dict[str, str] | None = None,
     sessions: list | None = None,
+    captured: set | None = None,
 ) -> Layout:
     """Snapshot the current arrangement. Raises if the UIA scan fails.
 
     ``title_map``/``sessions`` let a caller that already computed them
     (restart reuses the same snapshot for both the capture and the teardown
     plan right after it) pass them straight through instead of paying for the
-    process walk and the transcript-corpus walk a second time.
+    process walk and the transcript-corpus walk a second time. ``captured``
+    is build_layout's.
     """
     monitors = win32.list_monitors()
     # Every session, each placed in its window - not one per directory.
@@ -323,7 +329,8 @@ def capture_live(
 
     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     fresh = build_layout(windows_data, monitors, title_map, found, repos_root,
-                         now_iso, previous=previous, parked=open_records)
+                         now_iso, previous=previous, parked=open_records,
+                         captured=captured)
     return merge_pinned(carry_parked(fresh, previous, parked_mod.by_key(records)), previous)
 
 

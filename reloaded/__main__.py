@@ -225,10 +225,10 @@ def _save_capture(lo, path, args, writer: str = "capture") -> bool:
 
 def _capture_layout(args):
     """Load the previous layout (if any) and capture the current live
-    arrangement. Returns (Layout, path, census, title_map) - the last two are
-    the raw discovery snapshot capture_live used, so a caller doing more
-    work against the same live state (the shrinkage guard, restart's teardown
-    plan) can reuse it instead of re-scanning. Raises UIAUnavailable; callers
+    arrangement. Returns (Layout, path, census, title_map, captured) - the
+    discovery snapshot capture_live used, so a caller doing more work against
+    the same live state (the shrinkage guard, restart's teardown plan) can
+    reuse it instead of re-scanning, and the pids that got a tab. Raises UIAUnavailable; callers
     report it via _report_uia_unavailable.
 
     One process walk per capture: `sessions()`, which placing the tabs needs
@@ -241,9 +241,10 @@ def _capture_layout(args):
     found = discover_mod.sessions()
     census = discover_mod.Census.of(found)
     title_map = discover_mod.title_to_cwd(discover_mod.transcript_index())
-    lo = capture_mod.capture_live(args.repos_root, previous,
-                                  title_map=title_map, sessions=found)
-    return lo, path, census, title_map
+    captured: set = set()
+    lo = capture_mod.capture_live(args.repos_root, previous, title_map=title_map,
+                                  sessions=found, captured=captured)
+    return lo, path, census, title_map, captured
 
 
 def cmd_capture(args) -> int:
@@ -256,7 +257,7 @@ def cmd_capture(args) -> int:
         return 1
 
     try:
-        lo, path, census, _title_map = _capture_layout(args)
+        lo, path, census, *_ = _capture_layout(args)
     except tabs_mod.UIAUnavailable as exc:
         # Printed only, this was silent under pyw on every reconcile.
         refusal_mod.note(args.layout,
@@ -493,13 +494,15 @@ def _reporter(args):
     return say
 
 
-def _deploy_layout(lo, args) -> int:
-    """Deploy an already-loaded Layout: plan, print, launch, and place. Shared by `up` (loads the saved layout from disk) and
-    `restart` (deploys a layout it just captured in the same run)."""
+def _deploy_layout(lo, args, apart=frozenset()) -> int:
+    """Deploy an already-loaded Layout: plan, print, launch, and place. Shared
+    by `up` (loads the saved layout from disk) and `restart` (deploys a layout
+    it just captured in the same run). A running session whose pid is in
+    `apart` is known not to be any of the layout's tabs."""
     say = _reporter(args)
     monitors = win32_mod.list_monitors()
     before = discover_mod.census()
-    plan = deploy_mod.plan_deploy(lo, before, monitors, _transcript_sizes(
+    plan = deploy_mod.plan_deploy(lo, before.without(apart), monitors, _transcript_sizes(
         discover_mod.transcript_index(need_title=False)))
 
     if not plan:
@@ -932,11 +935,9 @@ def _nothing_running_there(cwds, live) -> str:
 def _shared_directory(cwds, crowded) -> str:
     """Why this batch cannot be aimed, or "" if every repo holds one session.
 
-    Two agents in one directory are one entry everywhere downstream, and the
-    two choices that produce a target are made independently: `_sessions` keeps
-    the last process enumerated at a cwd, `plan_down` keeps the first tab that
-    resolves to it and says in its own log that which one cannot be
-    established. The `Target` can therefore carry one session's pid beside
+    Two agents in one directory are one entry everywhere downstream here, and the
+    title mark that tells a Claude tab from a Codex one says only what the tab
+    was opened for. A `Target` can therefore carry one session's pid beside
     another session's tab - quit keys to one, the wait watching the other, the
     outcome reported against the wrong one.
 
@@ -1295,7 +1296,7 @@ def cmd_restart(args) -> int:
         return 1
 
     try:
-        lo, path, census, title_map = _capture_layout(args)
+        lo, path, census, title_map, captured = _capture_layout(args)
     except tabs_mod.UIAUnavailable as exc:
         return _report_uia_unavailable(exc)
 
@@ -1312,21 +1313,13 @@ def cmd_restart(args) -> int:
 
     total = len(list(lo.tabs()))
 
-    # Before the save, and before anything is exited.
-    #
-    # The certain harm is the layout: the relaunch deploys from this capture,
-    # so a session it missed is dropped whatever else happens. Whether that
-    # session is also exited depends on a race - `plan_down` builds its targets
-    # from `tabs.list_tab_items`, the same call that timed out here, so a
-    # window still wedged at teardown yields no targets and its sessions
-    # survive, while one that recovers in between is exited and then not
-    # brought back. Naming only the worse outcome would be stating a coin flip
-    # as a certainty; naming only the milder one would undersell it.
+    # Before the save, and before anything is exited. The harm is the layout:
+    # the relaunch deploys from this capture, so a session it missed is dropped
+    # from it. That session is not exited: only what was `captured` is.
     refused = _refused_for_shrinkage(
         lo, path, census, args,
         cost="Restarting now would relaunch from this capture, so a session it "
-             "missed is dropped from the layout — and exited without being "
-             "brought back if its window recovers before teardown.",
+             "missed is dropped from the layout, and left running as it is.",
         escape="Re-run once they read cleanly, or name the repos instead — "
                "`reloaded restart <repo>` takes no capture. --force accepts "
                "this one.",
@@ -1336,7 +1329,8 @@ def cmd_restart(args) -> int:
         if not refused:
             print(f"Would capture {len(lo.windows)} window(s), {total} session(s):")
             _print_window_tree(lo)
-            print(f"\nWould gracefully exit all {total} session(s), then relaunch them from this capture.")
+            print("\nWould gracefully exit each of them whose tab is certain, then "
+                  "relaunch them from this capture.")
         print("\nDry run — nothing captured, sent, closed, or relaunched.")
         # Non-zero for a preview of a run that would stop: the exit code
         # answers "would this work", and the preview itself succeeded either way.
@@ -1349,7 +1343,8 @@ def cmd_restart(args) -> int:
         return 1
 
     try:
-        plans = teardown_mod.plan_down(args.repos_root, census=census, title_map=title_map)
+        plans = teardown_mod.plan_down(args.repos_root, census=census, title_map=title_map,
+                                       captured=captured)
     except tabs_mod.UIAUnavailable as exc:
         return _report_uia_unavailable(exc)
 
@@ -1361,7 +1356,10 @@ def cmd_restart(args) -> int:
     )
 
     print("\nRelaunching...")
-    rc = _deploy_layout(lo, args)
+    # Running, but not in this capture: counted, one would pass for the
+    # session of its directory and kind that was just exited to be relaunched.
+    apart = {pid for there in census.found.values() for pid, _k in there} - captured
+    rc = _deploy_layout(lo, args, apart)
     return 1 if (rc or down_result["timed_out"]) else 0
 
 
@@ -1372,7 +1370,7 @@ def cmd_down(args) -> int:
         return _report_uia_unavailable(exc)
 
     if not plans:
-        print("No live agent sessions found — nothing to exit.")
+        print("No session in a tab it can be told by — nothing to exit.")
         return 0
 
     total = sum(len(p.targets) for p in plans)
@@ -1691,7 +1689,7 @@ def cmd_edit(args) -> int:
         if _restore_in_flight(args):
             return 1
         try:
-            lo, path, _census, _title_map = _capture_layout(args)
+            lo, path, *_ = _capture_layout(args)
         except tabs_mod.UIAUnavailable as exc:
             return _report_uia_unavailable(exc)
         if not lo.windows:

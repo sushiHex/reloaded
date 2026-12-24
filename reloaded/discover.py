@@ -537,28 +537,30 @@ class Census(NamedTuple):
     `live` keeps one session per directory, the last reported, and `crowded`
     names the directories where that dropped one. Capture does not use `live`
     to decide what is saved - `sessions()` places every session by its tab's
-    shell. Teardown aims by directory and kind (teardown.plan_down): each
-    target's pid, kind and start time are one entry here. Two sessions of
-    one kind in one directory are still told apart by nothing a tab shows,
-    so plan_down acts on the first tab that resolves there and warns about
-    the rest rather than leaving the ambiguity silent.
+    shell. Teardown aims by directory, kind and window (teardown.plan_down):
+    each target's pid, kind and start time are one entry here. Two sessions
+    of one kind in one directory and window are told apart by nothing a tab
+    shows, so plan_down leaves both running and says so.
 
     `started` is each pid's start time as the walk saw it, so that a pid can
-    later be checked to still be that session (same_process).
+    later be checked to still be that session (same_process). `windows` is
+    each pid's Terminal window, None or absent where the walk found none.
     """
     found: dict[str, list[tuple[int, str]]]
     started: dict = {}
+    windows: dict = {}
 
     @classmethod
     def of(cls, sessions) -> "Census":
         """The census of sessions already found - `sessions()`, which a
         capture reads anyway - rather than a walk of its own."""
         found: dict[str, list[tuple[int, str]]] = {}
-        started = {}
+        started, windows = {}, {}
         for s in sessions:
             found.setdefault(norm(s.cwd), []).append((s.pid, s.kind))
             started[s.pid] = s.started
-        return cls(found, started)
+            windows[s.pid] = s.hwnd
+        return cls(found, started, windows)
 
     def live(self) -> dict[str, int]:
         return {cwd: s[-1][0] for cwd, s in self.found.items()}
@@ -576,6 +578,12 @@ class Census(NamedTuple):
         cwd, kind = key
         held = (held_thread(pid, k) for pid, k in self.found.get(cwd, []) if k == kind)
         return [thread for thread in held if thread]
+
+    def without(self, pids) -> "Census":
+        """This census less the sessions `pids`."""
+        found = {cwd: [s for s in there if s[0] not in pids]
+                 for cwd, there in self.found.items()}
+        return self._replace(found={cwd: s for cwd, s in found.items() if s})
 
     def since(self, before: "Census") -> Counter:
         """`running`, of the sessions `before` did not hold. By process: a

@@ -50,21 +50,36 @@ capture rather than filled in by shell, which would put its tabs in start
 order; its sessions are then missing, and the save is refused. A restore then
 skips a tab only when that directory and agent kind are both already running.
 
-Teardown aims by directory and kind. `plan_down` reads one census
-(`discover.census`, or the capture's own) and gives each target the session
-its tab holds there: the last of the kind the tab's title mark names, or with
-no mark the last in its directory. The target carries that session's pid,
-agent - and so its quit keys - and start time, and teardown waits on the pid
-only while it still names the process that started then
-(`discover.same_process`). A marked tab whose kind is not running in its
-directory is not a target. Restart's completion wait is still keyed by
-directory. `status` notes any directory hosting more than one agent, since
-`restart` refuses one and `down` acts on the first tab that resolves there. A
-saved tab records its agent kind and command, and a conversation ID only where
-its process showed which one it was writing: a Codex on its own server
-(`discover.held_threads`). See
-[Codex session identity](codex-session-identity.md) for the investigation and
-limits of reconstructing identities from rollout files.
+Teardown aims by directory, window and kind. `plan_down` reads one census
+(the machine's sessions, or the capture's own) and gives a target the one
+session its tab can hold: in its directory and window, of the kind its title
+mark names. The target carries that session's pid, agent - and so its quit
+keys - and start time, and teardown waits on the pid only while it still names
+the process that started then (`discover.same_process`). A tab no session fits
+is not a target, and one that several fit - two of its kind in one window, or
+for a tab with no mark any two - is left alone, and so are they, with a line
+saying so. A directory's marked Claude and Codex tabs are each their own
+target. Restart's completion wait is still keyed by directory. `status` notes
+any directory hosting more than one agent, since `restart` refuses one.
+
+A saved tab records its agent kind and command, and a conversation ID where
+its session showed which one it was in (`discover.held_threads`):
+
+- A Codex on its own server holds its conversation's rollout open. See
+  [Codex session identity](codex-session-identity.md) for the investigation
+  and limits of reconstructing identities from rollout files.
+- Claude Code holds nothing open, but writes a record of each running process
+  to `sessions/<pid>.json` under its configuration home. Measured with
+  2.1.357, it is there within two seconds of the start and follows the session:
+  after `/clear` it names the new conversation, which the command line never
+  does. It is believed only if its `procStart` is the process's own start time,
+  and only for a conversation that has a transcript: `--resume` exits for one
+  with none, which is one nothing was ever sent in. The file is Claude Code's own and
+  undocumented; if it changes, a tab comes back by its command, as before.
+
+`up` and `status` use the same IDs to tell which of several saved tabs of one
+directory and kind are running (`deploy.tab_states`): first those whose
+conversation a running session holds, then by count.
 
 `restart <repo>` refuses such a directory outright, and refuses the whole batch
 rather than the one repository. A tab's kind mark tells a Claude tab from a
@@ -121,13 +136,12 @@ Pinned editor entries survive capture even when their sessions are absent.
 A capture refuses to drop previously saved repositories that are still running
 but were missed by the tab scan — one check, shared by `capture` and a full
 restart, differing in what it says proceeding would cost and what it offers
-instead. A restart is the costlier of the two. Its relaunch deploys from the
+instead. A restart's relaunch deploys from the
 capture, so a repository the capture missed is dropped from the layout for
-certain; whether that session is also exited is a race, because `plan_down`
-builds its targets from the same `tabs.list_tab_items` call that timed out, so
-a window still wedged at teardown yields no targets and survives, while one
-that recovers in between is exited and then not brought back. The refusal
-therefore lands before the save and before any keystroke. `--force` accepts the
+certain. The refusal therefore lands before the save and before any keystroke.
+A session the capture missed that was never saved refuses nothing, so teardown
+also exits only the sessions that got a tab in the capture, by pid, and the
+relaunch does not count the others as any of its tabs. `--force` accepts the
 capture deliberately in both commands; for a restart the message names
 `restart <repo>`, which takes no capture, before it names `--force`.
 
