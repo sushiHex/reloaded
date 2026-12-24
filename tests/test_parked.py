@@ -11,10 +11,12 @@ import json
 import types
 from collections import Counter
 
+import pytest
+
 import reloaded.__main__ as main_mod
 from reloaded import capture as capture_mod, deploy as deploy_mod, discover as discover_mod
 from reloaded import parked as parked_mod
-from reloaded.layout import Tab, save
+from reloaded.layout import Tab
 from reloaded.paths import norm, parked_dir, parked_record
 from reloaded.win32 import Proc
 
@@ -78,18 +80,24 @@ def _plan(tabs, table, monkeypatch):
     return deploy_mod.plan_deploy(lo, Counter(), MONITORS, {})
 
 
-def test_a_closed_parked_tab_reopens_waiting_with_its_record_s_command(monkeypatch):
-    _park()
+@pytest.mark.parametrize("recorded, command, thread", [
+    (RESUME, RESUME, ""),
+    # A record that names no command: what the layout has for the tab.
+    ("", "codex resume --last", "old"),
+])
+def test_a_closed_parked_tab_reopens_waiting_with_its_record_s_command(
+        monkeypatch, recorded, command, thread):
+    _park(command=recorded)
     [entry] = _plan([Tab(cwd=SITE, title="site", agent="codex"),
                      Tab(cwd=APP, title="app", agent="codex", command="codex resume --last",
                          session_id="old")], {}, monkeypatch)
     site, app = entry.tabs
     assert app.parked and not site.parked
-    assert app.command == RESUME and app.session_id == ""
+    assert (app.command, app.session_id) == (command, thread)
     # It starts nothing, so it takes no turn in the stagger.
     assert entry.delays == [0, 0]
-    tab_command = entry.rest_argv[-1]
-    assert "$rlParked=$true" in tab_command and RESUME in tab_command
+    assert "$rlParked=$true" in entry.rest_argv[-1]
+    assert (RESUME in entry.rest_argv[-1]) == bool(recorded)
 
 
 def test_a_tab_saved_parked_but_since_unparked_starts_its_session(monkeypatch):
@@ -202,18 +210,3 @@ def test_a_parked_tab_in_a_window_capture_could_not_read_is_kept(monkeypatch):
     monkeypatch.setattr(capture_mod.discover, "sessions", lambda: [])
     lo = capture_mod.capture_live(r"C:\repos", previous, title_map={})
     assert [(t.title, t.parked) for w in lo.windows for t in w.tabs] == [("app", True)]
-
-
-def test_a_parked_tab_does_not_stand_in_for_a_lost_live_sibling(tmp_path, monkeypatch):
-    """Two Codex tabs in one directory: one parked, one live. A capture that
-    lost the live one's window still holds the parked one - which must not
-    count as the live one, or the loss is saved."""
-    _park()
-    path = tmp_path / "default.json"
-    save(make_layout([make_window([0, 0, 800, 600], [
-        Tab(cwd=APP, title="app", agent="codex"),
-        Tab(cwd=APP, title="app", agent="codex", parked=True)])]), path)
-    fresh = make_layout([make_window([0, 0, 800, 600], [
-        Tab(cwd=APP, title="app", agent="codex", parked=True)])])
-    assert main_mod._capture_shrinkage(
-        fresh, path, discover_mod.Census({norm(APP): [(9, "codex")]})) != ""

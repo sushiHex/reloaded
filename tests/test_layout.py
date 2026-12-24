@@ -215,7 +215,7 @@ def test_window_id_is_derived_from_position():
 
 @pytest.mark.parametrize("extra", [
     {},                                  # before a second agent kind existed
-    {"agent": None, "command": None},    # a null must not defeat the default
+    {"agent": None, "command": None, "session_id": None},  # null is not a value
     {"colour": "red"},                   # a later version's
 ])
 def test_a_layout_from_another_version_still_loads(tmp_path, extra):

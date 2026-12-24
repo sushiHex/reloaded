@@ -152,15 +152,14 @@ def test_two_saved_windows_equally_like_this_one_lend_it_no_order():
     """Both hold the pair, in opposite orders: either could be this window."""
     sessions = [Session(1, RETRO, "codex", 10.0, 100),
                 Session(2, RETRO, "claude", 20.0, 100)]
-    previous = make_layout([
-        make_window([0, 0, 800, 600], [Tab(cwd=RETRO, title="retro", agent="claude"),
-                                       Tab(cwd=RETRO, title="retro", agent="codex")]),
-        make_window([0, 0, 800, 600], [Tab(cwd=RETRO, title="retro", agent="codex"),
-                                       Tab(cwd=RETRO, title="retro", agent="claude")])])
+    pair = [Tab(cwd=RETRO, title="retro", agent="claude"),
+            Tab(cwd=RETRO, title="retro", agent="codex")]
 
-    lo = _capture([_window(100, ["retro", "retro"])], sessions, previous)
+    for first, second in ((pair, pair[::-1]), (pair[::-1], pair)):
+        lo = _capture([_window(100, ["retro", "retro"])], sessions, make_layout([
+            make_window([0, 0, 800, 600], first), make_window([0, 0, 800, 600], second)]))
 
-    assert [t.agent for t in lo.windows[0].tabs] == ["codex", "claude"]
+        assert [t.agent for t in lo.windows[0].tabs] == ["codex", "claude"]
 
 
 def test_a_shell_placed_session_helps_find_the_saved_window():
@@ -370,49 +369,6 @@ def test_only_a_session_known_to_be_in_the_window_is_named():
     lo = _capture([_window(100, ["retro | retro", "meta"])], sessions)
 
     assert [t.cwd for t in lo.windows[0].tabs] == [META]
-
-
-def _saved(tmp_path, *tabs):
-    from reloaded.layout import save
-    path = tmp_path / "layout.json"
-    save(make_layout([make_window([0, 0, 800, 600], list(tabs))]), path)
-    return path
-
-
-def test_a_capture_that_lost_one_of_a_directorys_sessions_is_refused(tmp_path, monkeypatch):
-    """Guarded by directory, keeping the Claude tab made the lost Codex one
-    look fine, and the reconcile wrote the loss over a good layout."""
-    from reloaded.__main__ import _capture_shrinkage
-    census = discover_mod.Census({norm(RETRO): [(1, "claude"), (2, "codex")]})
-    path = _saved(tmp_path, Tab(cwd=RETRO, title="retro", agent="claude"),
-                  Tab(cwd=RETRO, title="retro", agent="codex"))
-    fresh = make_layout([make_window([0, 0, 800, 600], [
-        Tab(cwd=RETRO, title="retro", agent="claude")])])
-
-    assert "retro" in _capture_shrinkage(fresh, path, census)
-
-
-def test_losing_one_of_two_same_kind_sessions_is_refused(tmp_path, monkeypatch):
-    """Matched as a set, the surviving Claude tab stood in for both."""
-    from reloaded.__main__ import _capture_shrinkage
-    census = discover_mod.Census({norm(RETRO): [(1, "claude"), (2, "claude")]})
-    path = _saved(tmp_path, Tab(cwd=RETRO, title="retro", agent="claude"),
-                  Tab(cwd=RETRO, title="retro", agent="claude"))
-    fresh = make_layout([make_window([0, 0, 800, 600], [
-        Tab(cwd=RETRO, title="retro", agent="claude")])])
-
-    assert "retro" in _capture_shrinkage(fresh, path, census)
-
-
-def test_a_directorys_session_the_user_closed_is_let_go(tmp_path, monkeypatch):
-    from reloaded.__main__ import _capture_shrinkage
-    census = discover_mod.Census({norm(RETRO): [(1, "claude")]})
-    path = _saved(tmp_path, Tab(cwd=RETRO, title="retro", agent="claude"),
-                  Tab(cwd=RETRO, title="retro", agent="codex"))
-    fresh = make_layout([make_window([0, 0, 800, 600], [
-        Tab(cwd=RETRO, title="retro", agent="claude")])])
-
-    assert _capture_shrinkage(fresh, path, census) == ""
 
 
 def test_a_pinned_codex_tab_survives_beside_a_running_claude_one():

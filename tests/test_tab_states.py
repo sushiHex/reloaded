@@ -93,3 +93,13 @@ def test_status_and_up_agree_on_every_tab(machine, capsys):
         {"path": str(machine / name), "agent": "codex", "open": name == "open"}
         for name in sorted(("open", "closed", "closed-gone"),
                            key=lambda n: parked_record(str(machine / n), "codex").name)]
+
+
+def test_up_with_every_session_running_opens_nothing(machine, capsys):
+    """The blast door fails this if `wt` is started."""
+    save(make_layout([make_window([0, 0, 800, 600], [
+        Tab(cwd=str(machine / "both"), title=t) for t in ("one", "two")])]), layout_path("default"))
+
+    assert main_mod.cmd_up(cli_args()) == 0
+
+    assert capsys.readouterr().out == "All 2 session(s) already running — nothing to do.\n"

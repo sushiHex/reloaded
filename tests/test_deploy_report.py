@@ -51,16 +51,20 @@ def _opened(plan):
 @pytest.mark.parametrize("tabs, up, elapsed, silent", [
     # The real incident: 13 tabs, checked at +5s. None has failed.
     (13, [], 5, []),
-    # Mid-stagger: the first has had its chance and the last has not.
-    (5, [], SESSION_START_ALLOWANCE + 1, ["r0"]),
+    # Mid-stagger: the first has had its chance, to the second.
+    (5, [], SESSION_START_ALLOWANCE, ["r0"]),
     # Every turn has passed: whichever has no session.
     (3, ["r0"], 10_000, ["r1", "r2"]),
 ])
 def test_a_tab_whose_turn_passed_without_a_session_is_named(tabs, up, elapsed, silent):
+    """And every other tab has started, or is still waiting for its turn."""
     plan = staggered_plan(tabs)
+    waiting = [r for r in (f"r{i}" for i in range(tabs)) if r not in up and r not in silent]
 
     assert main_mod._never_started(plan, _opened(plan), _started(*_tabs(*up)), elapsed) == [
         rf"C:\repos\{r}" for r in silent]
+    assert main_mod._still_starting(plan, _opened(plan), elapsed) == [
+        rf"C:\repos\{r}" for r in waiting]
 
 
 def test_only_the_tabs_this_deploy_opened_are_judged():

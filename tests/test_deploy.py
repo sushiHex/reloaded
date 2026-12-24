@@ -333,6 +333,16 @@ def test_the_window_a_launch_opened_is_told_from_the_others(
     assert launch_window(["wt"], Tab(cwd=r"C:\repos\demo-app")) == expected
 
 
+def test_a_window_that_closed_before_its_tabs_were_read_is_not_the_one(
+        fake_desktop, fake_clock, monkeypatch):
+    monkeypatch.setattr(deploy_mod.subprocess, "Popen", lambda argv, **kw: [
+        fake_desktop.window(hwnd, "x") for hwnd in (101, 202)])
+    # Both are seen at 0.25s, and read half a second later.
+    fake_clock.on_sleep(lambda clock: clock.now > 0.5 and fake_desktop.windows.pop(101, None))
+
+    assert launch_window(["wt"], Tab(cwd=r"C:\repos\demo-app")) == 202
+
+
 def test_launch_window_returns_none_instead_of_raising_when_popen_fails(monkeypatch, tmp_path):
     monkeypatch.setattr(deploy_mod.win32, "list_wt_windows", lambda: [])
 
