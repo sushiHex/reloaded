@@ -114,6 +114,8 @@ def setup(*specs: str) -> None:
     if ROOT.exists():
         sys.exit(f"{ROOT} exists: `teardown` the last run first, which deletes "
                  "it - or move it, if it is not a smoke run's")
+    if layout_path("smoke").exists():
+        sys.exit(f"{layout_path('smoke')} exists, and `teardown` would delete it")
     for spec in specs:
         if not _is_smoke(str(ROOT / spec.partition(":")[0])):
             sys.exit(f"{spec} is not under {ROOT}")
@@ -259,16 +261,13 @@ def _delete_conversations(repo: str) -> None:
         # Its subagents and tool results are in a folder of its name.
         shutil.rmtree(transcript.with_suffix(""), ignore_errors=True)
         transcript.unlink()
+    if any(p.is_file() for p in folder.rglob("*")):
+        print(f"left {folder}: it holds more than the smoke run's conversations")
+        return
     # Empty folders only, whatever has appeared in one since it was listed.
     for left in sorted((p for p in folder.rglob("*") if p.is_dir()), reverse=True) + [folder]:
-        try:
-            left.rmdir()
-        except OSError:
-            pass
-    if folder.exists():
-        print(f"left {folder}: it holds more than the smoke run's conversations")
-    else:
-        print("removed", folder.name)
+        left.rmdir()
+    print("removed", folder.name)
 
 
 def teardown() -> None:
@@ -278,9 +277,9 @@ def teardown() -> None:
     if _sessions():
         sys.exit("smoke sessions are still running; `end` them first")
     # Made by `setup` and deleted last, below: without it, nothing says that a
-    # smoke run made this root.
-    if ROOT.exists() and not BACKUP.parent.exists():
-        sys.exit(f"{ROOT} was not made by `setup`; nothing deleted")
+    # smoke run made this root, or the smoke layout.
+    if not BACKUP.parent.exists():
+        sys.exit(f"no smoke run at {ROOT}; nothing deleted")
     live = layout_path()
     # The backup lives under the root, so a teardown stopped by a fixture
     # held open has already restored and lost it: run again, it only cleans.

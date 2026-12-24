@@ -179,14 +179,14 @@ def test_two_sessions_alike_are_told_apart_by_their_windows(fake_desktop):
     assert [(p.hwnd, [t.pid for t in p.targets]) for p in plans] == [(1, [333]), (2, [222])]
 
 
-def test_a_session_in_no_tab_does_not_hide_the_one_in_this(fake_desktop):
-    """Seen for real: Claude Code's background process beside the session in
-    the tab. It reads as in no known window, and `down` left the tab alone."""
-    fake_desktop.window(1, "app-a")
+def test_a_session_whose_window_is_not_known_could_be_the_one_in_the_tab(fake_desktop, capsys):
+    """The other is known to be in this window, but may be in the tab beside
+    it, under a title of its own: the keys would reach one session while the
+    wait watched the other."""
+    fake_desktop.window(1, "app-a", "a chat of mine")
 
-    [plan] = _planned(_shared_dir_census((222, "claude", 2.0, 1), (333, "claude", 3.0)))
-
-    assert [t.pid for t in plan.targets] == [222]
+    assert _planned(_shared_dir_census((222, "claude", 2.0, 1), (333, "claude", 3.0))) == []
+    assert "nothing says which" in capsys.readouterr().out
 
 
 def test_a_session_in_another_window_is_not_this_tab_s(fake_desktop):

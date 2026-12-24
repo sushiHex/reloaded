@@ -23,6 +23,7 @@ ARGS = [
     "@session",
     "it's",
     "$(Write-Output INJECTED)",
+    "--%",
 ]
 
 

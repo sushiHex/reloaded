@@ -65,6 +65,9 @@ def test_a_launched_claude_command_always_resumes_something(command, expected):
     ("claude", f"{SKIP} --resume 0673eda5-2873-425b", "0673eda5-2873-425b"),
     ("claude", "claude --resume=0673eda5 --model opus", "0673eda5"),
     ("claude", "claude -r0673eda5", "0673eda5"),
+    ("claude", "claude --rc --resume 0673eda5", "0673eda5"),
+    # A fork starts a conversation of its own.
+    ("claude", "claude --resume 0673eda5 --fork-session", ""),
     ("claude", "claude --resume", ""),
     ("claude", "claude --continue 0673eda5", ""),
     # An option's value, and a prompt, name nothing.

@@ -99,9 +99,9 @@ class Agent:
     # Terminal 1.24: `wt --title` keeps it, UIA returns it, and the tab strip
     # draws nothing for it. See `tab_label` and `title_kind`.
     title_mark: str = ""
-    # Subcommands that run in the background rather than as a session. Such a
-    # process has this kind's image name and a directory of its own, and is
-    # nobody's tab: discovery skips one whose subcommand is listed.
+    # What runs in the background rather than as a session: subcommands, and
+    # options given first. Such a process has this kind's image name and a
+    # directory of its own, and is nobody's tab: discovery skips it.
     services: tuple = ()
     # The flag that gives a session a server of its own instead of a shared
     # one, which reloaded adds to every launch of this kind. See `own_server`.
@@ -161,12 +161,14 @@ CLAUDE = Agent(
     sessions_dir=os.path.join(_claude_home(), "projects"),
     process_records_dir=os.path.join(_claude_home(), "sessions"),
     resume_by_id=("--resume", "-r"),
-    # From `claude --help`, 2.1.296: every option with no <value> or [value],
-    # every one whose value is <values...>, and every one whose value is
-    # [value]. A flag added later reads as taking the next argument, which at
+    # From `claude --help`, 2.1.296 and 2.1.358: every option with no <value>
+    # or [value], every one whose value is <values...>, and every one whose
+    # value is [value]. `--rc` is `--remote-control`, which the help does not
+    # say. A flag added later reads as taking the next argument, which at
     # worst keeps a prompt or hides a resume flag - never drops a value.
     bare_flags=(
-        "--allow-dangerously-skip-permissions", "--ax-screen-reader",
+        "--allow-account-switch", "--allow-dangerously-skip-permissions",
+        "--ax-screen-reader",
         "--background", "--bare", "--bg", "--brief", "--chrome", "--continue",
         "--dangerously-skip-permissions", "--desktop", "--disable-slash-commands",
         "--exclude-dynamic-system-prompt-sections", "--fork-session",
@@ -181,9 +183,14 @@ CLAUDE = Agent(
         "--tools"),
     optional_flags=(
         "--cloud", "--debug", "--from-pr", "--prompt-suggestions",
-        "--remote-control", "--resume", "--teleport", "--worktree",
+        "--rc", "--remote-control", "--resume", "--teleport", "--worktree",
         "-d", "-r", "-w"),
     resume_latest="--continue",
+    # `/background` moves a session to a daemon, which runs it under a process
+    # that keeps its terminal: `claude.exe --bg-pty-host <pipe> ... --
+    # claude.exe --session-id ...`, in the session's directory, with no parent
+    # left (measured, 2.1.357).
+    services=("--bg-pty-host", "daemon"),
     session_id_env="CLAUDE_CODE_SESSION_ID",
     session_pid_env="CLAUDE_PID",
     title_mark="​",  # ZERO WIDTH SPACE
@@ -480,9 +487,14 @@ def bringing_back(kind, command: str, session_id: str, alone: bool) -> str:
     another session's. But the only session of its kind there (`alone`) that
     follows the latest goes on following it. Its tab's loop starts it again
     with this same command for as long as the tab is open, and a name would
-    go back to the conversation from before the next `/clear`.
+    go back to the conversation from before the next `/clear`. The tab's
+    first launch is by name all the same (deploy.launcher_command).
+
+    One that could not be read stays "": in its place, the kind's default
+    would be saved as what the session was running, and Codex's turns off
+    approvals and the sandbox.
     """
-    if alone and follows_latest(kind, command):
+    if not command or alone and follows_latest(kind, command):
         return command
     return resuming_exactly(kind, command, session_id)
 
@@ -639,12 +651,13 @@ def _ps_arg(arg: str) -> str:
 
     A plain token is left alone, which keeps the common case (`resume`,
     `--last`) readable in a saved layout. Anything else is single-quoted
-    (pwsh.literal), which nothing inside can escape.
+    (pwsh.literal), which nothing inside can escape - and so is `--%`, which
+    bare stops PowerShell from parsing what comes after it.
 
     Double quotes would not do: PowerShell expands `$` inside them, so a
     captured argument holding `$(...)` would have run rather than been passed.
     """
-    if arg and _SAFE_ARG.fullmatch(arg):
+    if arg != "--%" and arg and _SAFE_ARG.fullmatch(arg):
         return arg
     return pwsh.literal(arg)
 

@@ -42,13 +42,14 @@ class Machine:
         (self.root / name).mkdir(exist_ok=True)
         return str(self.root / name)
 
-    def session(self, hwnd, name, kind, thread, *, readable=True, quits=True):
+    def session(self, hwnd, name, kind, thread, *, readable=True, quits=True, argv=None):
         """A session in a tab of window `hwnd`, whose tab the strip shows only
         if `readable`. Its pid."""
         cwd, shell, pid = self.repo(name), next(self.pids), next(self.pids)
         agent = agents.AGENTS[kind]
         self.procs.add(shell, "pwsh.exe")
-        self.procs.add(pid, agent.process, ppid=shell, cwd=cwd, argv=[agent.binary])
+        self.procs.add(pid, agent.process, ppid=shell, cwd=cwd,
+                       argv=argv or [agent.binary])
         self.shells[shell], self.threads[pid] = hwnd, thread
         if hwnd not in self.desk.windows:
             self.desk.window(hwnd)
@@ -74,10 +75,10 @@ class Machine:
     def saved_tab(self, name, kind, thread="", **kw):
         return Tab(cwd=self.repo(name), title=name, agent=kind, session_id=thread, **kw)
 
-    def park(self, name, thread):
+    def park(self, name, thread, kind="codex"):
         cwd = self.repo(name)
-        parked_record(cwd, "codex").write_text(json.dumps({
-            "cwd": cwd, "agent": "codex", "command": f"codex resume {thread} --no-daemon",
+        parked_record(cwd, kind).write_text(json.dumps({
+            "cwd": cwd, "agent": kind, "command": agents.launching(kind, "", thread),
             "shell_pid": 7, "shell_created": 7000}), encoding="utf-8")
 
     def restart(self):
@@ -88,7 +89,17 @@ class Machine:
         return {pid for pid in self.threads if pid in self.procs.procs}
 
     def opened(self):
-        return sorted((t.agent, t.session_id, t.parked) for e in self.launched for t in e.tabs)
+        """(kind, conversation, parked) of each tab opened; the conversation is
+        in the command it is opened with."""
+        out = []
+        for entry in self.launched:
+            # `wt` takes a command per tab, `;` between them.
+            scripts = [arg for argv in (entry.argv, entry.rest_argv)
+                       for arg in argv if arg.startswith("$rlV=")]
+            for tab, script in zip(entry.tabs, scripts):
+                assert tab.session_id in script
+                out.append((tab.agent, tab.session_id, tab.parked))
+        return sorted(out)
 
 
 @pytest.fixture
@@ -145,6 +156,19 @@ def test_a_session_beside_a_parked_one_s_record_comes_back_as_itself(machine):
     assert machine.running() == set()
     # A's own id gives way to its record's command.
     assert machine.opened() == [("claude", C, False), ("codex", "", True), ("codex", B, False)]
+
+
+def test_the_latest_conversation_there_may_be_the_parked_one_s(machine):
+    """The only Claude running there, by `--continue`, beside a closed parked
+    one that was used last. By its command alone it came back as that one."""
+    machine.session(1, "app", "claude", A, argv=["claude", "--continue"])
+    machine.park("app", B, "claude")
+    machine.saved([machine.saved_tab("app", "claude", A), machine.saved_tab("app", "claude", B)])
+
+    machine.restart()
+
+    assert machine.running() == set()
+    assert machine.opened() == [("claude", "", True), ("claude", A, False)]
 
 
 def test_a_session_whose_tab_a_record_takes_is_left_running(machine):

@@ -318,7 +318,9 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
 
     `command` is what capture read off the live process; empty falls back to
     the kind's default. `session_id` is the conversation capture saw it in,
-    which it resumes by name, unless `command` follows the directory's latest
+    which it resumes by name. Where `command` follows the directory's latest,
+    only the tab's first launch does: another session's may be the latest by
+    then, and after that the tab's own is, a `/clear` included
     (agents.bringing_back). What differs between agent kinds -
     the invocation, the environment set up ahead of it
     (agents.Agent.launch_env), and the fallback where it finds nothing to
@@ -341,15 +343,18 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
 
     kind = agents_mod.for_kind(agent)
     # The agent command alone, for a park to record (park_write).
+    first = agent_command = invocation = agents_mod.launching(agent, command, session_id)
     if agents_mod.follows_latest(agent, command):
-        session_id = ""
-    agent_command = invocation = agents_mod.launching(agent, command, session_id)
+        agent_command = invocation = agents_mod.launching(agent, command)
     none_found = agents_mod.nothing_to_resume(agent, cwd)
     fresh = agents_mod.fresh(agent, invocation) if none_found else ""
     if fresh:
         invocation += f"; if ({none_found}) {{ {SESSION_STARTED_AT}; {fresh} }}"
     name = tab_title(cwd)
     parts = [f"$rlV={LOOP_VERSION}"] + list(kind.launch_env)
+    if first != agent_command:
+        parts.append("$rlFirst=$true")
+        invocation = f"if ($rlFirst) {{ $rlFirst=$false; {first} }} else {{ {invocation} }}"
 
     if size_bytes >= SIZE_WARN_BYTES:
         warn = f"[reloaded] {name} - transcript {human_size(size_bytes)}, consider /compact"
@@ -539,8 +544,8 @@ def _claimed(tabs: list[Tab], running: int, held: list[str]) -> list[Tab]:
     session on the one that was not."""
     held, named, rest = list(held), [], []
     for tab in tabs:
-        if tab.session_id in held:
-            held.remove(tab.session_id)
+        if tab.conversation in held:
+            held.remove(tab.conversation)
             named.append(tab)
         else:
             rest.append(tab)
@@ -573,25 +578,13 @@ def tab_states(lo: Layout, census: discover.Census,
     """
     held = parked_mod.by_key(parked_mod.load_all())
     table = win32.process_table() if held else {}
-    # One record is one tab: of a directory's saved tabs of its kind, the one
-    # saved parked, else the one in the conversation it takes back, else the
-    # first. Its siblings are ordinary sessions.
-    owner: dict = {}
-    for its in (lambda tab, record: tab.parked,
-                lambda tab, record: tab.session_id and tab.session_id
-                == agents_mod.conversation(record.agent, record.command),
-                lambda tab, record: True):
-        for tab in lo.tabs():
-            key = session_key(tab)
-            if key in held and key not in owner and its(tab, held[key]):
-                owner[key] = id(tab)
-
+    owner = parked_mod.owners(lo, held)
     own = {id(tab): pid for pid, tab in (captured or {}).items()}
     live = {i for i, pid in own.items() if census.holds(pid)}
     others = census.without(own.values())
     saved: dict = {}
     for tab in lo.tabs():
-        if owner.get(session_key(tab)) != id(tab) and id(tab) not in own:
+        if owner.get(session_key(tab)) is not tab and id(tab) not in own:
             saved.setdefault(session_key(tab), []).append(tab)
     counts = others.running()
     for key, alike in saved.items():
@@ -603,7 +596,7 @@ def tab_states(lo: Layout, census: discover.Census,
         # Parked: what decides is its record, not the layout's flag, which is
         # only as fresh as the last capture.
         key = session_key(tab)
-        record = held.get(key) if owner.get(key) == id(tab) else None
+        record = held[key] if owner.get(key) is tab else None
         if record is not None and parked_mod.is_open(record, table):
             return "parked", tab
         if id(tab) in live:

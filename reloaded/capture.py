@@ -349,23 +349,21 @@ def carry_parked(fresh: Layout, previous: Layout | None, records: dict) -> Layou
     does, the saved window itself, geometry and all - not whichever window
     now sits at its position. `records` (parked.by_key) holds every record.
 
-    Another tab of its directory and kind that was captured is taken for it,
-    unless that is known to be wrong: this one was saved as parked, or in the
-    conversation its record takes back, and every captured one was seen in
-    another.
+    Which tab a record is of, see parked.owners. Another of its directory and
+    kind that was captured is taken for it, unless that is known to be wrong:
+    this one was saved as parked, or in the conversation its record takes
+    back, and every captured one was seen in another.
     """
     if previous is None or not records:
         return fresh
 
-    alike: dict = {}
-    for t in fresh.tabs():
-        alike.setdefault(session_key(t), []).append(t)
+    owner = parked_mod.owners(previous, records)
 
     def placed(tab: Tab, key) -> bool:
-        captured = alike.get(key, [])
+        captured = [t for t in fresh.tabs() if session_key(t) == key]
         takes_back = agents.conversation(key[1], records[key].command)
         return bool(captured) and not (
-            takes_back and (tab.parked or tab.session_id == takes_back)
+            takes_back and (tab.parked or tab.conversation == takes_back)
             and all(not t.parked and t.session_id not in ("", takes_back)
                     for t in captured))
 
@@ -373,7 +371,7 @@ def carry_parked(fresh: Layout, previous: Layout | None, records: dict) -> Layou
         target = None
         for slot, tab in enumerate(old_window.tabs):
             key = session_key(tab)
-            if key not in records or placed(tab, key):
+            if owner.get(key) is not tab or placed(tab, key):
                 continue
             if target is None:
                 others = [t for t in old_window.tabs if session_key(t) not in records]
@@ -381,7 +379,5 @@ def carry_parked(fresh: Layout, previous: Layout | None, records: dict) -> Layou
                 if target is None:
                     target = replace(old_window, tabs=[])
                     fresh.windows.append(target)
-            carried = replace(tab, parked=True)
-            target.tabs.insert(min(slot, len(target.tabs)), carried)
-            alike.setdefault(key, []).append(carried)
+            target.tabs.insert(min(slot, len(target.tabs)), replace(tab, parked=True))
     return fresh

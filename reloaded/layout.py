@@ -7,7 +7,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Iterator
 
-from .agents import DEFAULT_KIND
+from .agents import DEFAULT_KIND, conversation
 from .paths import norm, write_atomic
 
 LAYOUT_VERSION = 1
@@ -63,6 +63,13 @@ class Tab:
             self.command = ""
         if not self.session_id:
             self.session_id = ""
+
+    @property
+    def conversation(self) -> str:
+        """The conversation launching this tab opens, or "" where nothing names
+        it. Not evidence of the one its session is in now, which only
+        `session_id` is: a command names the one it started in."""
+        return self.session_id or conversation(self.agent, str(self.command))
 
 
 @dataclass

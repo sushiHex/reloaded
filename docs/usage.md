@@ -173,7 +173,8 @@ in (`session_id`) where its session says so, and the launch resumes it by id
 (`codex resume <id>`, `claude --resume <id>`) instead of the directory's
 newest; one that has gone fails on screen rather than being swapped for
 another. The only Claude Code session in a directory keeps `--continue` if it
-runs that: the newest conversation there is its own. A Codex says so by holding exactly one root thread open, which one on
+runs that: its tab opens the saved conversation by id once, and from then on
+Enter and `restart` follow the newest one there. A Codex says so by holding exactly one root thread open, which one on
 its own server does. A Claude Code says so in the record it keeps of its
 process, which follows `/clear`; one that nothing has been sent in yet has
 nothing to resume, and is saved without an id.

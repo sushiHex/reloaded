@@ -752,6 +752,10 @@ class _Restarting:
     # sends a Codex tab `/exit`. None when it could not be read, which refuses
     # the restart before anything quits.
     shell: discover_mod.Shell | None = None
+    # What its tab's loop is asked for: to run its own command again, or the
+    # one here - which is needed where that brings back another conversation
+    # than the one the session is in.
+    request: str = "restart"
 
     @property
     def key(self) -> str:
@@ -887,13 +891,8 @@ def cmd_restart_one(args, repos: list[str]) -> int:
         # by its command line, which does not show the loop an earlier restart
         # put in a hand-started one. Written whole: a loop that read a
         # half-written one would take it for no request.
-        #
-        # One that names its conversation is asked for by its command: the
-        # loop's own is how the tab was first launched.
         s = by_key[norm(cwd)]
-        request = (agents_mod.launching(s.agent, s.command)
-                   if agents_mod.conversation(s.agent, s.command) else "restart")
-        write_atomic(s.marker, request.encode("utf-8"))
+        write_atomic(s.marker, s.request.encode("utf-8"))
         armed.add(s.key)
 
     _warn_about_empty_relaunches(sessions)
@@ -1067,17 +1066,21 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
             # command would relaunch another CLI (see session_launch).
             agent = t.agent.kind
             kind, command = discover_mod.session_launch(t.pid)
+            request = "restart"
             if kind != agent:
                 command = ""
-            if not command and saved is not None and agent == saved.agent:
+            if command:
+                # Alone there: a directory with two sessions was refused.
+                command = agents_mod.bringing_back(
+                    agent, command, discover_mod.held_thread(t.pid, agent), alone=True)
+                if agents_mod.conversation(agent, command):
+                    request = agents_mod.launching(agent, command)
+            elif saved is not None and agent == saved.agent:
                 # The layout lends its command line only to the agent it
                 # recorded it for. A repo that has changed CLI since the last
                 # capture would otherwise hand claude's flags to a Codex tab,
                 # and launcher_command trusts the command over the agent.
                 command = saved.command
-            # Alone there: a directory with two sessions was refused.
-            command = agents_mod.bringing_back(
-                agent, command, discover_mod.held_thread(t.pid, agent), alone=True)
             sessions.append(_Restarting(
                 hwnd=plan.hwnd,
                 window_tabs=plan.total_tabs,
@@ -1087,6 +1090,7 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
                 command=command,
                 size_bytes=sizes.get(key, 0),
                 shell=discover_mod.shell_of(t.pid),
+                request=request,
             ))
     return sessions
 

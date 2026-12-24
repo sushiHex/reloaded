@@ -59,7 +59,9 @@ the process that started then (`discover.same_process`). A tab no session fits
 is not a target, and one that several fit - two of its kind in one window, or
 for a tab with no mark any two - is left alone, with a line saying so. A directory's marked Claude and Codex tabs are each their own
 target. Restart's completion wait is still keyed by directory. `status` notes
-any directory hosting more than one agent, since `restart` refuses one.
+any directory hosting more than one agent, since `restart` refuses one. A
+kind's background processes are not sessions (`agents.Agent.services`): Codex's
+servers, and the process Claude Code runs a backgrounded session under.
 
 A saved tab records its agent kind and command, and a conversation ID where
 its session showed which one it was in (`discover.held_threads`):
@@ -79,10 +81,13 @@ its session showed which one it was in (`discover.held_threads`):
 
 The command is saved naming that conversation (`agents.bringing_back`), with one
 exception: the only Claude in a directory that runs `--continue` keeps it. Its
-tab's Enter prompt runs the same command for as long as the tab is open, and a
-name there would go back to the conversation from before the next `/clear`. A
-tab whose command names a conversation does go back to it on Enter. Named
-restart reads the conversation while the session runs and asks the loop for it.
+tab opens the saved conversation by name once, because another session's may be
+the latest by then. After that, Enter and a restart request run `--continue`: a
+name would go back to the conversation from before the next `/clear`. A tab
+whose command names a conversation does go back to it on Enter. Named restart
+reads the conversation while the session runs, and asks a loop whose command
+names another for the right one. Where the session's command line cannot be
+read it asks the loop for its own command, and never makes one up.
 
 `up` and `status` use the same IDs to tell which of several saved tabs of one
 directory and kind are running (`deploy.tab_states`): first those whose

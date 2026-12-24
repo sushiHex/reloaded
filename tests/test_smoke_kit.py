@@ -228,15 +228,24 @@ def test_setup_leaves_a_root_it_did_not_make(run, capsys):
     assert smoke.layout_path("smoke").read_bytes() == layout
 
 
-def test_teardown_leaves_a_root_setup_did_not_make(run):
-    run.converse(run.alpha, "real1")
-    smoke.BACKUP.unlink()
-    smoke.BACKUP.parent.rmdir()
+@pytest.mark.parametrize("root", [True, False])
+def test_teardown_deletes_nothing_where_setup_made_nothing(run, root):
+    """A root of the user's own, or none; and a layout they named `smoke`."""
+    smoke.shutil.rmtree(smoke.BACKUP.parent if root else run.root)
 
-    with pytest.raises(SystemExit, match="not made by `setup`"):
+    with pytest.raises(SystemExit, match="no smoke run"):
         smoke.teardown()
 
-    assert run.alpha.exists()
+    assert run.alpha.exists() is root and smoke.layout_path("smoke").exists()
+
+
+def test_setup_leaves_a_layout_named_smoke_alone(run):
+    smoke.shutil.rmtree(run.root)
+
+    with pytest.raises(SystemExit, match="smoke.json exists"):
+        smoke.setup("--real", "alpha:claude")
+
+    assert not run.root.exists()
 
 
 def test_a_teardown_a_fixture_held_open_can_be_run_again(run, monkeypatch, fake_clock):
@@ -256,6 +265,7 @@ def test_a_teardown_a_fixture_held_open_can_be_run_again(run, monkeypatch, fake_
 
 def test_setup_makes_nothing_outside_its_root(run, tmp_path):
     smoke.shutil.rmtree(run.root)
+    smoke.layout_path("smoke").unlink()
 
     with pytest.raises(SystemExit, match="is not under"):
         smoke.setup("--real", "../elsewhere:claude")

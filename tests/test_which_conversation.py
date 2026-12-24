@@ -137,16 +137,38 @@ def test_a_claude_cleared_since_it_started_comes_back_to_what_it_shows(claude):
     assert A not in argv
 
 
-def test_a_claude_alone_goes_on_following_the_latest_conversation(claude):
-    """Saved by name, its tab's Enter prompt went back to the conversation from
-    before a `/clear`; its own command opens the one after."""
+def test_a_claude_alone_keeps_the_command_that_follows_the_latest(claude):
+    """Its tab's first launch is by name, the rest by its own command
+    (test_restart_loop): by name, Enter after a `/clear` went back to the
+    conversation from before."""
     claude(20, A)
 
     lo = _capture()
 
     assert [(t.command, t.session_id) for t in lo.tabs()] == [("claude --continue", A)]
-    argv = _launched(lo)
-    assert "claude --continue" in argv and A not in argv
+    assert "$rlInv='claude --continue'" in _launched(lo)
+
+
+@pytest.mark.parametrize("command, first", [
+    ("claude --continue", True), ("claude --chrome", True), ("", True),
+    # Named: the same every time.
+    (f"claude --resume {B}", False),
+])
+def test_only_a_tab_following_the_latest_launches_differently_once(command, first):
+    launcher = deploy_mod.launcher_command(APP, 0, 0, "claude", command, A)
+
+    assert ("$rlFirst" in launcher) is first
+    assert f"--resume {A}" in launcher
+
+
+def test_a_command_that_could_not_be_read_is_not_made_up(claude, fake_processes):
+    """The kind's default stood in for it, saved as if the session had been
+    running that; Codex's turns off approvals and the sandbox."""
+    for pid, thread in ((20, A), (21, B)):
+        claude(pid, thread)
+        fake_processes.procs[pid].fail["cmdline"] = PermissionError("denied")
+
+    assert [(t.command, t.session_id) for t in _capture().tabs()] == [("", A), ("", B)]
 
 
 # ── which of the saved ones is running ───────────────────────────────────
@@ -186,14 +208,17 @@ def test_one_session_answers_one_of_two_tabs_naming_its_conversation(claude):
     assert _states(_saved(A, B, B)) == ["launch", "running", "launch"]
 
 
-def test_a_saved_command_is_not_a_conversation_seen(claude):
-    """It says what the tab started in. A fork of B is not B, and a session
-    started in B may have left it: these count, as they did."""
+@pytest.mark.parametrize("second, states", [
+    # Saved before conversations were. Launched, it would open B again.
+    (f"claude --resume {B}", ["launch", "running"]),
+    # A fork of B is not B: these are counted.
+    (f"claude --resume {B} --fork-session", ["running", "launch"]),
+])
+def test_a_tab_saved_without_one_is_matched_by_what_it_would_open(claude, second, states):
     claude(20, B)
 
     assert _states([Tab(cwd=APP, command="claude --continue"),
-                    Tab(cwd=APP, command=f"claude --resume {B} --fork-session")]) == [
-        "running", "launch"]
+                    Tab(cwd=APP, command=second)]) == states
 
 
 # ── a parked tab beside another conversation ─────────────────────────────
@@ -223,3 +248,21 @@ def test_a_parked_tab_is_kept_beside_a_session_known_to_be_another(live, saved, 
     out = capture_mod.carry_parked(fresh, previous, {record.key: record})
 
     assert sorted(t.title for t in out.tabs()) == (["live", "parked"] if kept else ["live"])
+
+
+def test_a_record_is_of_the_tab_in_its_conversation_whatever_was_saved_parked(monkeypatch):
+    """A was parked at the last capture. Since then it was taken back, and B
+    parked. Going by the flag, A opened waiting with B's record and B started,
+    in the conversation just handed off."""
+    monkeypatch.setattr(deploy_mod.os.path, "isdir", lambda path: True)
+    record = Record(APP, "codex", f"codex resume {B}", 0, 0.0)
+    monkeypatch.setattr(deploy_mod.parked_mod, "load_all", lambda: [record])
+    lo = make_layout([make_window([0, 0, 800, 600], [
+        Tab(cwd=APP, title="a", agent="codex", command=f"codex resume {A}", parked=True),
+        Tab(cwd=APP, title="b", agent="codex", session_id=B)])])
+
+    [states] = deploy_mod.tab_states(lo, discover_mod.Census({}))
+    carried = capture_mod.carry_parked(make_layout([]), lo, {record.key: record})
+
+    assert [(state, tab.title) for state, tab in states] == [("launch", "a"), ("reopen", "b")]
+    assert [t.title for t in carried.tabs()] == ["b"]

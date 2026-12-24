@@ -247,6 +247,19 @@ def test_a_session_comes_back_in_the_conversation_it_is_in(world, monkeypatch, k
     assert world.armed == [[f"{asked} {shell_marker(a.shell).name}"]]
 
 
+def test_a_session_whose_command_is_unreadable_is_left_to_its_own_loop(world, monkeypatch):
+    """The loop knows its command. The one made up for it here is Codex's
+    default, which turns off the approvals and the sandbox it may have had."""
+    a = world.tab("app-a", kind="codex", argv=["codex", "resume", "--last"])
+    a.session.fail["cmdline"] = PermissionError("denied")
+    monkeypatch.setattr(main_mod.discover_mod, "held_threads", lambda pid, kind: ["22222222-new"])
+
+    rc, out = world.restart("app-a")
+
+    assert rc == 0, out
+    assert world.armed == [[_request(a)]]
+
+
 def test_a_session_that_will_come_back_empty_is_named_before_it_quits(world):
     """Said afterwards it is a post-mortem: the choice it offers is gone."""
     world.tab("app-a", kind="codex", argv=["codex"])
