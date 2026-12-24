@@ -16,13 +16,14 @@ import types
 
 import pytest
 
-from conftest import target
+from conftest import cli_args, target
 from fakes import install_processes
 import reloaded.__main__ as main_mod
 import reloaded.discover as discover_mod
 import reloaded.paths as paths_mod
+import reloaded.relaunch as relaunch_mod
 import reloaded.teardown as teardown_mod
-from reloaded.deploy import RESTART_MARKER_TTL_SECONDS, launcher_command
+from reloaded.deploy import LOOP_VERSION, RESTART_MARKER_TTL_SECONDS, launcher_command
 
 CWD = r"C:\repos\shared"
 
@@ -50,23 +51,21 @@ OTHER_LOOP = ["pwsh", "-NoExit", "-Command",
 HAND = [r"C:\Program Files\PowerShell\7\pwsh.exe"]
 
 
-def _table(monkeypatch, shell_cmdline=None, unreadable=False, name="pwsh.exe"):
+def _table(monkeypatch, shell_cmdline):
     """Session 20 under shell 10."""
     machine = install_processes(monkeypatch)
-    machine.add(10, name, created=1.0,
-                argv=shell_cmdline() if callable(shell_cmdline) else shell_cmdline,
-                fail={"cmdline": PermissionError("denied")} if unreadable else None)
+    machine.add(10, "pwsh.exe", created=1.0,
+                argv=shell_cmdline() if callable(shell_cmdline) else shell_cmdline)
     machine.add(20, "claude.exe", ppid=10, created=2.0)
 
 
 def _snapshot(monkeypatch):
     monkeypatch.setattr(main_mod.discover_mod, "transcript_index", lambda **k: {})
-    monkeypatch.setattr(main_mod, "_recorded_launches", lambda args: {})
     monkeypatch.setattr(main_mod.discover_mod, "session_launch",
                         lambda pid: ("claude", "claude --continue"))
     plan = teardown_mod.WindowPlan(hwnd=1, total_tabs=1, targets=[
         target("shared", CWD, 20, object())])
-    [s] = main_mod._snapshot_restarts([plan], types.SimpleNamespace())
+    [s] = main_mod._snapshot_restarts([plan], cli_args())
     return s
 
 
@@ -91,38 +90,25 @@ def test_every_request_goes_to_the_shell_s_own_marker(monkeypatch, cmdline):
     assert _snapshot(monkeypatch).marker == paths_mod.shell_marker(10)
 
 
-def test_a_loop_of_another_version_is_refused_before_anything_quits(monkeypatch):
-    _table(monkeypatch, OTHER_LOOP)
-    s = _snapshot(monkeypatch)
+@pytest.mark.parametrize("name, cmdline, why", [
+    # Nothing could be written into that prompt once the session has quit.
+    ("cmd.exe", "cmd.exe", "runs directly under cmd.exe"),
+    ("pwsh.exe", " ".join(OTHER_LOOP), "a loop from another version"),
+    (None, None, "Cannot read the shell"),
+    # A loop needs nothing written into its shell, whatever that is.
+    ("cmd.exe", f"cmd.exe -Command $rlV={LOOP_VERSION}; while", None),
+    ("PWSH.EXE", "pwsh", None),
+])
+def test_a_session_nothing_could_bring_back_is_refused(name, cmdline, why):
+    shell = name and discover_mod.Shell(10, name, 1.0, cmdline)
 
-    refusal = main_mod._cannot_bring_back([(s.cwd, s.shell)])
+    said = relaunch_mod.cannot_bring_back(CWD, shell)
 
-    assert "another version" in refusal and "reopen" in refusal
-
-
-def test_a_hand_session_outside_powershell_is_refused(monkeypatch):
-    """Nothing could be written into that prompt once it has quit."""
-    _table(monkeypatch, ["cmd.exe"], name="cmd.exe")
-    s = _snapshot(monkeypatch)
-
-    assert "cmd.exe" in main_mod._cannot_bring_back([(s.cwd, s.shell)])
-
-
-def test_an_unreadable_shell_is_refused(monkeypatch):
-    s = main_mod._Restarting(hwnd=1, item=object(), cwd=CWD, pid=20,
-                             agent="claude", command="", size_bytes=0,
-                             shell=None)
-
-    assert "Cannot read the shell" in main_mod._cannot_bring_back(
-        [(s.cwd, s.shell)])
-
-
-@pytest.mark.parametrize("cmdline", [LOOP, HAND])
-def test_what_can_be_brought_back_is_not_refused(monkeypatch, cmdline):
-    _table(monkeypatch, cmdline)
-    s = _snapshot(monkeypatch)
-
-    assert main_mod._cannot_bring_back([(s.cwd, s.shell)]) == ""
+    if why is None:
+        assert said == []
+    else:
+        assert CWD in said[0] and why in said[0]
+        assert said[-1].strip() == "Nothing was restarted."
 
 
 def test_a_marker_rearmed_after_the_listing_is_not_swept(monkeypatch, tmp_path):

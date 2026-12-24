@@ -19,15 +19,16 @@ from __future__ import annotations
 import pytest
 
 import reloaded.__main__ as main_mod
-from conftest import cli_args, OpaqueTab, target
-from reloaded.paths import norm
+from conftest import cli_args, make_layout, make_window, OpaqueTab, target
+from reloaded.layout import Tab, save
+from reloaded.paths import layout_path, norm
 
 CWD = r"C:\repos\thing"
 
 
 def _plans(kind):
     return [main_mod.teardown_mod.WindowPlan(
-        hwnd=7, total_tabs=1,
+        hwnd=7, total_tabs=3,
         targets=[target("thing", CWD, 111, OpaqueTab(), kind)])]
 
 
@@ -37,28 +38,27 @@ def sources(monkeypatch):
 
     `kind` is the target's, from the census. `live` is the pair
     session_launch returns from one process - both or neither. `saved` is the
-    layout.
+    same pair, as the layout on disk has it.
     """
     state = {"kind": "claude", "live": ("", ""), "saved": None}
 
     monkeypatch.setattr(main_mod.discover_mod, "transcript_index",
                         lambda *a, **k: {})
-    monkeypatch.setattr(main_mod, "_transcript_sizes", lambda index: {})
     monkeypatch.setattr(main_mod.discover_mod, "shell_of", lambda pid: main_mod.discover_mod.Shell(
         10, "pwsh.exe", 1.0, "pwsh -NoExit -Command $rlV=2; claude"))
     monkeypatch.setattr(main_mod.discover_mod, "census",
                         lambda: pytest.fail("a second walk for a kind the target carries"))
     monkeypatch.setattr(main_mod.discover_mod, "session_launch",
                         lambda pid: state["live"])
-    monkeypatch.setattr(
-        main_mod, "_recorded_launches",
-        lambda args: {norm(CWD): state["saved"]} if state["saved"] else {})
     return state
 
 
 def _snapshot(sources) -> main_mod._Restarting:
-    args = cli_args()
-    return main_mod._snapshot_restarts(_plans(sources["kind"]), args)[0]
+    if sources["saved"]:
+        agent, command = sources["saved"]
+        save(make_layout([make_window([0, 0, 800, 600], [
+            Tab(cwd=CWD.upper(), agent=agent, command=command)])]), layout_path("default"))
+    return main_mod._snapshot_restarts(_plans(sources["kind"]), cli_args())[0]
 
 
 def _script(s) -> str:
@@ -143,6 +143,6 @@ def test_everything_is_read_before_anything_is_asked_to_quit(sources):
 
     s = _snapshot(sources)
 
-    assert s.pid == 111 and s.hwnd == 7
+    assert (s.pid, s.hwnd, s.window_tabs) == (111, 7, 3)
     assert (s.shell.loop, s.shell.pid) == (main_mod.discover_mod.CURRENT, 10)
     assert s.key == norm(CWD)

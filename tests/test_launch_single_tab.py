@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import cli_args
+from conftest import cli_args, make_layout, make_window
 import reloaded.__main__ as main_mod
-from reloaded.layout import Tab
+from reloaded.layout import Tab, save
 from reloaded.paths import layout_path
 
 CWD = r"C:\repos\constructicon"
@@ -18,7 +18,7 @@ CWD = r"C:\repos\constructicon"
 
 def _session(**kw) -> main_mod._Restarting:
     """A reloaded-launched Claude session, unless a test says otherwise."""
-    fields = dict(hwnd=1, item=object(), cwd=CWD,
+    fields = dict(hwnd=1, window_tabs=1, cwd=CWD,
                   pid=111, agent="claude", command="", size_bytes=0)
     fields.update(kw)
     return main_mod._Restarting(**fields)
@@ -26,11 +26,14 @@ def _session(**kw) -> main_mod._Restarting:
 
 @pytest.fixture
 def spawned(monkeypatch):
-    """Record the wt argv, without spawning anything."""
+    """Record the wt argv, without spawning anything. Nothing is running, and
+    every directory exists."""
     argvs = []
 
     monkeypatch.setattr(main_mod.discover_mod, "transcript_index",
                         lambda *a, **k: {})
+    monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: {})
+    monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: True)
     monkeypatch.setattr(main_mod.deploy_mod.pwsh, "shell_executable", lambda: "pwsh")
 
     import subprocess
@@ -45,89 +48,68 @@ def _command(argv):
     return argv[-1]
 
 
-def test_a_codex_repo_is_reopened_with_codex(spawned):
-    main_mod._launch_single_tab(_session(agent="codex"))
+@pytest.mark.parametrize("agent, command, runs", [
+    ("claude", "", "claude --dangerously-skip-permissions"),
+    ("codex", "", "codex resume --no-daemon --last"),
+    ("codex", "codex --profile fast", "codex --no-daemon --profile fast"),
+])
+def test_a_closed_tab_is_reopened_with_what_it_ran(spawned, agent, command, runs):
+    main_mod._launch_single_tab(_session(agent=agent, command=command))
 
-    assert "codex resume --no-daemon --last" in _command(spawned[0])
-    assert "claude --dangerously-skip-permissions" not in _command(spawned[0])
-
-
-def test_a_captured_command_is_used(spawned):
-    main_mod._launch_single_tab(_session(agent="codex", command="codex --profile fast"))
-
-    assert "codex --no-daemon --profile fast" in _command(spawned[0])
-
-
-def test_a_claude_repo_is_unchanged(spawned):
-    main_mod._launch_single_tab(_session())
-
-    assert "claude --dangerously-skip-permissions" in _command(spawned[0])
+    assert runs in _command(spawned[0])
 
 
 # ── `reloaded open` ──────────────────────────────────────────────────────
 
-
-def _save_layout(agent, command=""):
-    from conftest import make_layout, make_window
-    from reloaded import layout as layout_mod
-
-    lo = make_layout([make_window([0, 0, 100, 100], [
-        Tab(cwd=CWD, title="constructicon", agent=agent, command=command),
-    ])])
-    layout_mod.save(lo, layout_path("default"))
+THREAD = "01a1414f-f035-76b1-a2e3-5ddb2b3db568"
 
 
-def test_open_uses_the_kind_the_layout_recorded(spawned, monkeypatch):
-    """`reloaded open constructicon` should bring back a Codex session, not
-    replace it with a Claude one."""
-    _save_layout("codex", "codex resume --last")
-    monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: {})
-    monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: True)
+@pytest.mark.parametrize("saved, runs", [
+    ({"agent": "codex", "command": "codex resume --last"}, "codex resume --no-daemon --last"),
+    # `--last` is the directory's newest conversation, which may be another.
+    ({"agent": "codex", "command": "codex resume --last", "session_id": THREAD},
+     f"codex resume --no-daemon {THREAD}"),
+    # Of a kind no layout says: what every repo meant before a second existed.
+    ({"cwd": r"C:\repos\somewhere-else", "agent": "codex"},
+     "claude --dangerously-skip-permissions"),
+    (None, "claude --dangerously-skip-permissions"),
+], ids=["command", "thread", "another repo", "no layout"])
+def test_open_starts_what_the_layout_recorded(spawned, saved, runs):
+    if saved is not None:
+        save(make_layout([make_window([0, 0, 100, 100], [Tab(**{"cwd": CWD, **saved})])]),
+             layout_path("default"))
+
+    assert main_mod.cmd_open(cli_args(repo="constructicon")) == 0
+
+    assert runs in _command(spawned[0])
+
+
+def test_open_starts_a_tab_saved_parked_whose_record_is_gone(spawned):
+    """Taken back since the capture. The loop first: opened parked, it would
+    wait at its prompt, and write the record straight back."""
+    save(make_layout([make_window([0, 0, 100, 100], [
+        Tab(cwd=CWD, agent="codex", parked=True)])]), layout_path("default"))
 
     main_mod.cmd_open(cli_args(repo="constructicon"))
 
-    assert "codex resume --no-daemon --last" in _command(spawned[0])
-
-
-def test_open_falls_back_to_claude_with_no_layout(spawned, monkeypatch):
-    monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: {})
-    monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: True)
-
-    main_mod.cmd_open(cli_args(repo="constructicon"))
-
-    assert "claude --dangerously-skip-permissions" in _command(spawned[0])
-
-
-def test_open_falls_back_to_claude_for_a_repo_not_in_the_layout(spawned, monkeypatch):
-    _save_layout("codex")
-    monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: {})
-    monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: True)
-
-    main_mod.cmd_open(cli_args(repo="somewhere-else"))
-
-    assert "claude --dangerously-skip-permissions" in _command(spawned[0])
+    command = _command(spawned[0])
+    assert command.index(":rlRun") < command.index("$rlParked=$true")
 
 
 # ── one way to open one tab ──────────────────────────────────────────────
 
 
-def test_open_and_the_restart_fallback_open_the_same_tab(spawned, monkeypatch):
+def test_open_and_the_restart_fallback_open_the_same_tab(spawned):
     """Both used to build their own argv and spawn it themselves - the
     duplication that let one of them keep passing no agent while the other
     learned to. They now go through deploy.open_tab."""
-    monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: {})
-    monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: True)
-
     main_mod.cmd_open(cli_args(repo="constructicon"))
     main_mod._launch_single_tab(_session())
 
     assert len(spawned) == 2 and spawned[0] == spawned[1]
 
 
-def test_a_dry_run_shows_the_tab_without_opening_it(spawned, monkeypatch, capsys):
-    monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: {})
-    monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: True)
-
+def test_a_dry_run_shows_the_tab_without_opening_it(spawned, capsys):
     assert main_mod.cmd_open(cli_args(repo="constructicon", dry_run=True)) == 0
 
     assert spawned == []

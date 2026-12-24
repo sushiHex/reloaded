@@ -1,4 +1,4 @@
-"""Codex tabs on a server of their own, and `restart --self` naming the thread.
+"""Codex tabs on a server of their own, and `/relaunch` naming the thread.
 
 Measured on Codex 0.162.1: attached to the shared daemon, a tab's tool calls
 and MCP servers are the daemon's children, the daemon holds every attached
@@ -12,10 +12,12 @@ import json
 import pytest
 
 import reloaded.agents as agents_mod
+import reloaded.capture as capture_mod
 import reloaded.deploy as deploy_mod
 import reloaded.discover as discover_mod
 import reloaded.relaunch as relaunch_mod
 import reloaded.win32 as win32_mod
+from conftest import MONITORS, sessions_at
 
 
 # ── own_server ───────────────────────────────────────────────────────────
@@ -110,52 +112,61 @@ def test_unreadable_handles_or_files_hold_nothing(tmp_path, fake_processes):
     assert discover_mod.held_threads(2, "codex") == []
 
 
-# ── restart --self names the thread ──────────────────────────────────────
+# ── /relaunch names the thread ───────────────────────────────────────────
+
+
+TID = "01a1414f-f035-76b1-a2e3-5ddb2b3db568"
 
 
 @pytest.fixture
-def codex(tmp_path, fake_processes):
-    """A running Codex, holding the record of each thread named."""
-    def add(*threads, argv=("codex.exe", "resume", "--last",
-                            "--dangerously-bypass-approvals-and-sandbox")):
-        return fake_processes.add(20, "codex.exe", argv=argv,
-                                  files=[_rollout(tmp_path, t, t) for t in threads])
-    return add
+def relaunched(tmp_path, fake_processes):
+    """What `/relaunch` would bring back a session as, and whether it would:
+    a Codex holding the record of each thread named, or another `kind`."""
+    def run(*threads, kind="codex", argv=("codex.exe", "resume", "--last",
+                                          "--dangerously-bypass-approvals-and-sandbox")):
+        fake_processes.add(10, "pwsh.exe")
+        fake_processes.add(20, f"{kind}.exe", ppid=10, argv=argv,
+                           files=[_rollout(tmp_path, t, t) for t in threads])
+        said = []
+        rc = relaunch_mod.relaunch(20, r"C:\repos\app", kind, dry_run=True, say=said.append)
+        return rc, "\n".join(said).rpartition(" as: ")[2]
+    return run
 
 
-def test_a_codex_comes_back_to_the_thread_it_holds(monkeypatch, codex):
-    monkeypatch.setenv("CODEX_SESSION_ID", "T1")
+def test_a_codex_comes_back_to_the_thread_it_holds(monkeypatch, relaunched):
+    monkeypatch.setenv("CODEX_SESSION_ID", TID)
 
-    assert relaunch_mod._resume_command(codex("T1"), "codex") == (
-        "codex resume --no-daemon T1 --dangerously-bypass-approvals-and-sandbox")
+    assert relaunched(TID) == (
+        0, f"codex resume --no-daemon {TID} --dangerously-bypass-approvals-and-sandbox")
 
 
-def test_an_id_its_process_does_not_hold_is_not_taken(monkeypatch, codex):
+def test_an_id_its_process_does_not_hold_is_not_taken(monkeypatch, relaunched):
     """Inherited from some other Codex - a variable alone says nothing about
     whose it is. The restart resumes as the command does, as before."""
-    monkeypatch.setenv("CODEX_SESSION_ID", "T-other")
+    monkeypatch.setenv("CODEX_SESSION_ID", "01a14150-1856-70a1-b9a9-59b8e88a5552")
 
-    assert relaunch_mod._resume_command(codex("T1"), "codex") == (
-        "codex resume --no-daemon --last --dangerously-bypass-approvals-and-sandbox")
+    assert relaunched(TID) == (
+        0, "codex resume --no-daemon --last --dangerously-bypass-approvals-and-sandbox")
 
 
-def test_an_unconfirmed_id_with_nothing_to_resume_is_refused(monkeypatch, codex):
+def test_an_unconfirmed_id_with_nothing_to_resume_is_refused(monkeypatch, relaunched):
     """Started as plain `codex`: without the id, the restart would end this
     conversation and open an empty one."""
-    monkeypatch.setenv("CODEX_SESSION_ID", "T1")
+    monkeypatch.setenv("CODEX_SESSION_ID", TID)
 
-    with pytest.raises(relaunch_mod.Unconfirmed):
-        relaunch_mod._resume_command(codex(argv=["codex.exe", "--yolo"]), "codex")
+    rc, said = relaunched(argv=["codex.exe", "--yolo"])
+
+    assert rc == 1 and TID in said and "nothing confirms" in said
 
 
-def test_claude_still_needs_its_own_pid_beside_the_id(monkeypatch, fake_processes):
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "S1")
+def test_claude_still_needs_its_own_pid_beside_the_id(monkeypatch, relaunched):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", TID)
+    argv = ["claude.exe", "--continue"]
+
     monkeypatch.setenv("CLAUDE_PID", "999")
-    session = fake_processes.add(20, argv=["claude.exe", "--continue"])
-
-    assert "--resume" not in relaunch_mod._resume_command(session, "claude")
+    assert relaunched(kind="claude", argv=argv) == (0, "claude --continue")
     monkeypatch.setenv("CLAUDE_PID", "20")
-    assert relaunch_mod._resume_command(session, "claude").endswith("--resume S1")
+    assert relaunched(kind="claude", argv=argv) == (0, f"claude --resume {TID}")
 
 
 # ── capture records the thread; the launch resumes it ────────────────────
@@ -166,9 +177,6 @@ def test_a_kind_that_holds_no_record_is_not_asked(monkeypatch):
     monkeypatch.setattr(win32_mod, "append_files", lambda pid: pytest.fail("read handles"))
 
     assert discover_mod.held_threads(1, "claude") == []
-
-
-TID = "01a1414f-f035-76b1-a2e3-5ddb2b3db568"
 
 
 @pytest.mark.parametrize("command,expected", [
@@ -208,17 +216,10 @@ def test_a_tab_with_a_thread_launches_into_it():
     ([], ""),
 ])
 def test_capture_records_the_thread_only_when_it_is_the_only_one(monkeypatch, held, expected):
-    import reloaded.capture as capture_mod
-    from reloaded.layout import Monitor
-    from reloaded.paths import norm
-
     monkeypatch.setattr(discover_mod, "session_command", lambda pid: "codex resume --last")
     monkeypatch.setattr(discover_mod, "held_threads", lambda pid, kind: held)
-    cwd = r"C:\repos\app"
     lo = capture_mod.build_layout(
-        [{"titles": ["app"], "monitor": "M", "rect": [0, 0, 100, 100], "state": "normal",
-          "dpi": 96, "inset": [0, 0, 0, 0]}],
-        [Monitor(device="M", primary=True, work=[0, 0, 2560, 1392], dpi=96)],
-        {}, {norm(cwd): 7}, r"C:\repos", "t", kinds={norm(cwd): "codex"})
+        [{"titles": ["app"], "rect": [0, 0, 100, 100]}], MONITORS, {},
+        sessions_at({r"C:\repos\app": 7}, "codex"), r"C:\repos", "t")
 
     assert [t.session_id for w in lo.windows for t in w.tabs] == [expected]

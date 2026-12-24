@@ -37,18 +37,20 @@ import reloaded.agents as agents_mod
     ("claude", "claude -c", True),
     ("claude", "claude --resume", True),
     ("codex", "codex resume 01a04603-b178-7272-ab41-c7c9474afa8a", True),
-], ids=["codex-default", "claude-default", "codex-resume-last",
-        "claude-continue", "codex-bare", "codex-flags-only", "claude-bare",
-        "claude-flags-only", "claude-dash-c", "claude-resume", "codex-by-id"])
+    ("claude", "claude --resume=01a04603-b178-7272-ab41-c7c9474afa8a", True),
+    ("codex", "codex --no-daemon -m gpt resume --last", True),
+    # The word, but not as the subcommand: a prompt, or an option's value.
+    ("codex", "codex 'please resume the work'", False),
+    ("codex", "codex resume-notes", False),
+    ("codex", "codex -C resume", False),
+    ("claude", "claude 'then --continue'", False),
+    ("claude", "claude --model --continue", False),
+    ("claude", "claude -- --continue", False),
+    # It makes a resumed conversation a new one; alone it resumes nothing.
+    ("claude", "claude --fork-session", False),
+])
 def test_resumes(kind, command, expected):
     assert agents_mod.resumes(kind, command) is expected
-
-
-def test_a_token_inside_another_word_does_not_count():
-    """`-c` is a resume flag; `--config` is not, and neither is a path with
-    the word resume in it."""
-    assert agents_mod.resumes("claude", "claude --concurrency 4") is False
-    assert agents_mod.resumes("codex", "codex --cwd C:/resumes") is False
 
 
 def test_an_unknown_kind_is_judged_as_claude():
@@ -61,7 +63,7 @@ def test_an_unknown_kind_is_judged_as_claude():
 
 
 def _session(**kw):
-    fields = dict(hwnd=1, item=object(), cwd=r"C:\repos\app", pid=111,
+    fields = dict(hwnd=1, window_tabs=1, cwd=r"C:\repos\app", pid=111,
                   agent="codex", command="codex", size_bytes=0,
                   shell=main_mod.discover_mod.Shell(10, "pwsh.exe", 1.0, "pwsh -Command $rlV=2; codex"))
     fields.update(kw)
