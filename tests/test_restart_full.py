@@ -259,8 +259,9 @@ def test_a_session_whose_directory_is_gone_is_left_running(machine, monkeypatch)
 
 
 def test_a_session_started_meanwhile_is_not_the_one_exited(machine):
-    """Someone starts another in the same directory during the teardown."""
-    machine.session(1, "app", "claude", A)
+    """Someone starts another in the same directory during the teardown. The
+    latest conversation there may be that one's by now."""
+    machine.session(1, "app", "claude", A, argv=["claude", "--continue"])
     machine.desk.on_key(lambda item, key: key == "{Enter}" and machine.procs.add(
         999, "claude.exe", cwd=machine.repo("app")))
 

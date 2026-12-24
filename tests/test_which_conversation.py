@@ -189,6 +189,24 @@ def _saved(*threads):
     return [Tab(cwd=APP, title="app", session_id=thread) for thread in threads]
 
 
+@pytest.mark.parametrize("beside, command", [
+    ([], "claude --continue"),
+    # Saved while the other was parked, and that one unparked since.
+    ([f"claude --resume {B}"], f"claude --resume {A}"),
+])
+def test_a_tab_follows_the_latest_only_where_no_other_is_saved(
+        fake_processes, monkeypatch, beside, command):
+    monkeypatch.setattr(deploy_mod.os.path, "isdir", lambda path: True)
+    lo = make_layout([make_window([0, 0, 800, 600], [
+        Tab(cwd=APP, title="app", command=c, session_id=thread)
+        for c, thread in zip(["claude --continue", *beside], (A, B))])])
+
+    [states] = deploy_mod.tab_states(lo, discover_mod.census())
+
+    assert [state for state, _tab in states] == ["launch"] * len(states)
+    assert states[0][1].command == command
+
+
 @pytest.mark.parametrize("running, states", [
     ([A], ["running", "launch", "launch"]),
     # Counted in order, the first read as running: `up` opened a second

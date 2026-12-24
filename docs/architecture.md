@@ -81,7 +81,8 @@ its session showed which one it was in (`discover.held_threads`):
 
 The command is saved naming that conversation (`agents.bringing_back`), with one
 exception: a Claude that runs `--continue` keeps it where no other Claude is
-running or parked in its directory. Its tab's Enter prompt runs the same command
+running or parked in its directory, which is asked again when the tab is
+launched (`deploy.tab_states`). Its tab's Enter prompt runs the same command
 for as long as the tab is open, and a name would go back to the conversation
 from before the next `/clear`. A tab whose command names a conversation does go
 back to it on Enter. Named restart reads the conversation while the session

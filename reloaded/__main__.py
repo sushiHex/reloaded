@@ -756,6 +756,13 @@ class _Restarting:
     # one here - which is needed where that brings back another conversation
     # than the one the session is in.
     request: str = "restart"
+    # What its loop runs then, where that may not be `command`: the saved
+    # command as it was saved, for a session whose own could not be read.
+    saved: str | None = None
+
+    @property
+    def replays(self) -> str:
+        return self.command if self.saved is None else self.saved
 
     @property
     def key(self) -> str:
@@ -1076,6 +1083,7 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
                 # capture would otherwise hand claude's flags to a Codex tab,
                 # and launcher_command trusts the command over the agent.
                 command = saved.command
+            as_saved = command
             # No other session is running there: a directory with two was
             # refused.
             command = agents_mod.bringing_back(
@@ -1094,6 +1102,7 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
                 # its own better than the layout does.
                 request=(agents_mod.launching(agent, command)
                          if read and agents_mod.conversation(agent, command) else "restart"),
+                saved=None if read else as_saved,
             ))
     return sessions
 
@@ -1116,14 +1125,14 @@ def _warn_about_empty_relaunches(sessions) -> None:
     # nothing gets `--continue` added at launch (agents.resuming), so only a
     # kind without that - Codex - is still warned about.
     empty = [s for s in sessions
-             if not agents_mod.resumes(s.agent, agents_mod.launching(s.agent, s.command))]
+             if not agents_mod.resumes(s.agent, agents_mod.launching(s.agent, s.replays))]
     if not empty:
         return
     print(f"[warn] {len(empty)} session(s) will come back EMPTY — the command "
           "they are running does not resume:")
     for s in empty:
         print(f"    - {s.cwd}")
-        print(f"        running: {s.command}")
+        print(f"        running: {s.replays}")
     print("    Restarting these starts a fresh conversation at the same "
           "directory. Ctrl+C now if")
     print("    that is not what you want; relaunch them by hand with the "

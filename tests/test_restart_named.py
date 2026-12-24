@@ -261,6 +261,22 @@ def test_a_session_whose_command_is_unreadable_is_left_to_its_own_loop(world, mo
     assert world.armed == [[_request(a)]]
 
 
+def test_an_unreadable_one_whose_loop_starts_it_empty_is_named_too(world, monkeypatch):
+    """What is known of its conversation does not reach the loop, which runs
+    its own command: the saved one, as far as anything says."""
+    a = world.tab("app-a", kind="codex", argv=["codex"])
+    a.session.fail["cmdline"] = PermissionError("denied")
+    monkeypatch.setattr(main_mod.discover_mod, "held_threads", lambda pid, kind: ["22222222-new"])
+    save(make_layout([make_window([0, 0, 800, 600], [
+        Tab(cwd=r"C:\repos\app-a", title="app-a", agent="codex", command="codex")])]),
+        layout_path("default"))
+
+    _rc, out = world.restart("app-a")
+
+    assert world.armed == [[_request(a)]]
+    assert "EMPTY" in out and "running: codex\n" in out
+
+
 def test_a_hand_started_one_comes_back_in_its_conversation_all_the_same(world, monkeypatch):
     """No loop knows its command, so the saved one stands in for it - but not
     for the conversation it is in."""

@@ -5,6 +5,7 @@ import os
 import subprocess
 import time
 import uuid
+from collections import Counter
 from dataclasses import dataclass, field, replace
 
 from . import agents as agents_mod
@@ -581,7 +582,8 @@ def tab_states(lo: Layout, census: discover.Census,
     for tab in lo.tabs():
         if owner.get(session_key(tab)) is not tab and id(tab) not in own:
             saved.setdefault(session_key(tab), []).append(tab)
-    counts = others.running()
+    counts, running = others.running(), census.running()
+    tabs = Counter(session_key(tab) for tab in lo.tabs())
     for key, alike in saved.items():
         # Asked of the processes only where it decides anything.
         open_now = others.conversations(key) if 0 < counts[key] < len(alike) else []
@@ -599,7 +601,12 @@ def tab_states(lo: Layout, census: discover.Census,
         if not os.path.isdir(tab.cwd):
             return "missing", tab
         if record is None:
-            return "launch", replace(tab, parked=False)
+            # Asked again here: another session may have started there since
+            # the capture, and `unpark` leaves two saved tabs, one following
+            # the latest.
+            return "launch", replace(tab, parked=False, command=agents_mod.bringing_back(
+                tab.agent, tab.command, tab.session_id,
+                alone=key not in held and not running[key] and tabs[key] == 1))
         return "reopen", replace(
             tab, parked=True, command=record.command or tab.command,
             session_id="" if record.command else tab.session_id)
