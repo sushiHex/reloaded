@@ -119,7 +119,7 @@ def test_a_tab_saved_parked_but_since_unparked_starts_its_session(monkeypatch):
 def test_a_parked_tab_is_not_reported_as_failing_to_start():
     tab = Tab(cwd=APP, title="app", agent="codex", parked=True)
     entry = types.SimpleNamespace(tabs=[tab], delays=[0], rest_argvs=[])
-    result = types.SimpleNamespace(spawned_at=0.0, rest_spawned_at=None, rest_error="")
+    result = types.SimpleNamespace(spawned_at=0.0, rest_spawned=[], rest_error="")
     assert main_mod._never_started([entry], [result], Counter(), elapsed=600.0) == []
     assert main_mod._still_starting([entry], [result], elapsed=0.0) == []
 

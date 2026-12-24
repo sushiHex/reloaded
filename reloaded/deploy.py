@@ -534,10 +534,10 @@ class LaunchResult:
     # Why the placement failed, "" when it did not. Carried so the warning can
     # say which of three different failures this was; see win32.Placed.
     why: str = ""
-    # The same pair for the call that added the window's other tabs (see
-    # wt_argvs), the last of them if there were several: when it was spawned,
-    # and why it could not be, "" if it was.
-    rest_spawned_at: float | None = None
+    # The same for the window's other tabs, in order: when the `wt` that added
+    # each was spawned (see wt_argvs). Shorter than they are where one could
+    # not be, and why is `rest_error`.
+    rest_spawned: list[float] = field(default_factory=list)
     rest_error: str = ""
 
 
@@ -890,19 +890,17 @@ def execute(plan: list[PlanEntry]) -> list[LaunchResult]:
     # go in - see wt_argvs. By name, so a window that could not be found or
     # placed still gets its sessions; they just start at whatever size it has.
     for entry, result in zip(plan, results):
-        opened = 1
-        for n, argv in enumerate(entry.rest_argvs):
-            if n:
-                _await_tabs(result.hwnd, opened)
+        for argv in entry.rest_argvs:
+            if result.rest_spawned:
+                _await_tabs(result.hwnd, 1 + len(result.rest_spawned))
                 mark_restoring(plan)
-            opened += 1 + argv.count(";")
-            result.rest_spawned_at = time.monotonic() - started_at
+            spawned_at = time.monotonic() - started_at
             try:
                 subprocess.Popen(argv, close_fds=True)
             except OSError as exc:
-                result.rest_spawned_at = None
                 result.rest_error = str(exc) or type(exc).__name__
                 break
+            result.rest_spawned += [spawned_at] * (1 + argv.count(";"))
     mark_restoring(plan)
 
     return results

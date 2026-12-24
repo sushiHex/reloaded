@@ -505,7 +505,7 @@ def test_the_first_tab_keeps_its_own_spawn_time(monkeypatch):
     result = execute([entry])[0]
 
     assert result.spawned_at == 1.0
-    assert result.rest_spawned_at == 30.0
+    assert result.rest_spawned == [30.0]
 
 
 def test_the_rest_failing_to_spawn_is_recorded(monkeypatch):
@@ -520,7 +520,26 @@ def test_the_rest_failing_to_spawn_is_recorded(monkeypatch):
     result = execute([entry])[0]
 
     assert result.rest_error == "wt.exe not found"
-    assert result.rest_spawned_at is None
+    assert result.rest_spawned == []
+
+
+def test_a_command_failing_after_another_keeps_what_that_one_opened(monkeypatch, fake_clock):
+    sent = []
+
+    def spawn(argv, **kw):
+        if sent:
+            raise OSError("no more")
+        sent.append(argv)
+
+    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tab: None)
+    monkeypatch.setattr(deploy_mod.subprocess, "Popen", spawn)
+    entry = _entry("w1")
+    entry.rest_argvs = [["b1", ";", "b2"], ["c"], ["d"]]
+
+    result = execute([entry])[0]
+
+    assert result.rest_spawned == [0.0, 0.0]
+    assert result.rest_error == "no more"
 
 
 def test_execute_batches_the_settle_wait_once_not_per_window(monkeypatch):
