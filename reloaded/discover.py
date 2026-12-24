@@ -221,6 +221,14 @@ def held_threads(pid: int, kind: str) -> list[str]:
     return ids
 
 
+def held_thread(pid: int, kind: str) -> str:
+    """The one conversation session `pid` holds (held_threads), or "" when it
+    holds none or several: a switch inside the TUI leaves the last one open
+    beside the one it shows, and nothing says which that is."""
+    held = held_threads(pid, kind)
+    return held[0] if len(held) == 1 else ""
+
+
 def server_above() -> str | None:
     """The kind whose background server this process runs under, if any -
     what `owning_session` walked past. A command Codex's shared daemon runs

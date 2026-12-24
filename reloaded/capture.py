@@ -147,12 +147,12 @@ def build_layout(
                 return
             # The command is read off the live process so the tab comes back
             # with the flags it was actually running, and the conversation
-            # when the process says which, with no other in the running.
-            held = discover.held_threads(session.pid, session.kind)
+            # when the process says which.
             tab_objs.append(Tab(cwd=cwd, title=title, low_confidence=low,
                                 agent=session.kind,
                                 command=discover.session_command(session.pid),
-                                session_id=held[0] if len(held) == 1 else ""))
+                                session_id=discover.held_thread(session.pid,
+                                                                session.kind)))
 
         # Placed by a title that does not say which kind it holds.
         unmarked = set()

@@ -67,6 +67,9 @@ class Agent:
     # For a kind that names its conversation with a subcommand instead -
     # `codex resume <id>` - that subcommand. See `resuming_exactly`.
     resume_subcommand: str = ""
+    # Options the CLI takes only with a new conversation, and refuses beside
+    # `resume_subcommand`: dropped with the rest by `resuming_exactly`.
+    new_only_flags: tuple = ()
     # The variable a session hands the commands it runs naming its
     # conversation, and the one naming its own pid, where it hands one.
     # See relaunch._session_id.
@@ -226,6 +229,11 @@ CODEX = Agent(
     # go with it when `resuming_exactly` names one.
     resume_tokens=("resume", "--last", "--all", "--include-non-interactive"),
     resume_subcommand="resume",
+    # "`--worktree` supports new interactive sessions, `codex fork`, ..."
+    # (cli/src/main.rs, rust-v0.180.0): `codex resume <id> --worktree` exits.
+    # Without it, Codex asks whether to work in the conversation's own
+    # directory, the worktree (tui/src/session_resume.rs).
+    new_only_flags=("--worktree",),
     # The root session's id, measured in a tool call's environment (0.162.1)
     # and equal to its thread id there. A subagent's own thread is
     # CODEX_THREAD_ID; restarting the tab means its root. No pid comes with
@@ -355,10 +363,29 @@ def resuming_exactly(kind, command: str, session_id: str) -> str:
     (program, _value), *args = _ps_tokens(command or agent.launch)
     kept = [text for (text, _value), (role, option)
             in zip(args, _roles(agent, [value for _text, value in args]))
-            if role != "word" and option not in agent.resume_tokens]
+            if role != "word"
+            and option not in agent.resume_tokens + agent.new_only_flags]
     if agent.resume_subcommand:
         return " ".join([program, agent.resume_subcommand, session_id] + kept)
     return " ".join([program] + kept + [agent.resume_by_id[0], session_id])
+
+
+def conversation(kind, command: str) -> str:
+    """The conversation `command` names, or "" - one that resumes the latest,
+    opens a picker or starts a new one names none."""
+    agent = for_kind(kind)
+    values = [value for _text, value in _ps_tokens(command)[1:]]
+    roles = _roles(agent, values)
+    named = ""
+    if agent.resume_subcommand:
+        words = [value for value, (role, _o) in zip(values, roles) if role == "word"]
+        # Beside `--last`, a word after the subcommand is a prompt.
+        if words[:1] == [agent.resume_subcommand] and ("option", "--last") not in roles:
+            named = words[1] if len(words) > 1 else ""
+    for value, (role, option) in zip(values, roles):
+        if option in agent.resume_by_id:
+            named = value if role == "value" else value[len(option):].lstrip("=")
+    return named if _SESSION_ID.fullmatch(named) else ""
 
 
 def resuming(kind, command: str) -> str:
@@ -398,7 +425,7 @@ def resuming(kind, command: str) -> str:
     for i, ((text, value), (role, option)) in enumerate(zip(tokens[1:], roles)):
         if role == "word":
             continue  # the opening prompt: resuming would send it again
-        if (role == "option" and option in agent.resume_by_id and "=" not in value
+        if (role == "option" and option in agent.resume_by_id and value == option
                 and roles[i + 1:i + 2] != [("value", option)]):
             text = agent.resume_latest  # bare: the picker
         kept.append(text)
@@ -495,6 +522,12 @@ def _roles(agent: Agent, values: list) -> list:
     option: `--debug --version` printed the version. A variadic one takes
     each argument up to the next option. Judged by look alone, a value spelled
     like a resume flag - `--append-system-prompt -c` - was taken for one (#68).
+
+    A value can be part of its option's own argument: after `=`, or straight
+    after a short one (`-mgpt-5`; measured, Codex 0.180.0 reads `-sbogus` as
+    `--sandbox bogus`). Such an option takes nothing more. Read as taking the
+    next argument, `codex resume -mgpt-5 --last` kept its `--last` beside the
+    conversation it was made to name.
     """
     roles, option, takes = [], "", "none"
     for value in values:
@@ -505,8 +538,10 @@ def _roles(agent: Agent, values: list) -> list:
             break
         elif value.startswith("-"):
             option = value.split("=", 1)[0]
+            if not option.startswith("--"):
+                option = option[:2]
             roles.append(("option", option))
-            takes = ("none" if "=" in value or option in agent.bare_flags
+            takes = ("none" if value != option or option in agent.bare_flags
                      else "every" if option in agent.variadic_flags
                      else "maybe" if option in agent.optional_flags else "one")
         else:
