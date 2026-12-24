@@ -103,7 +103,7 @@ class Machine:
         out = []
         for entry in self.launched:
             # `wt` takes a command per tab, `;` between them.
-            scripts = [arg for argv in (entry.argv, entry.rest_argv)
+            scripts = [arg for argv in (entry.argv, *entry.rest_argvs)
                        for arg in argv if arg.startswith("$rlV=")]
             for tab, script in zip(entry.tabs, scripts):
                 assert tab.session_id in script

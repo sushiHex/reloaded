@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 
 import reloaded.deploy as deploy_mod
@@ -131,9 +133,9 @@ NAME = "reloaded-w1-test"
 
 
 def wt_argv(rect, tabs, delays, sizes):
-    """Both invocations as one list, for tests about escaping and order."""
+    """All the invocations as one list, for tests about escaping and order."""
     window, rest = wt_argvs(NAME, rect, tabs, delays, sizes)
-    return window + ([";"] + rest[3:] if rest else [])
+    return window + [arg for argv in rest for arg in (";", *argv[3:])]
 
 
 def test_the_window_is_made_with_its_first_tab_and_the_rest_added_by_name():
@@ -144,7 +146,7 @@ def test_the_window_is_made_with_its_first_tab_and_the_rest_added_by_name():
     jumbled when switched to."""
     tabs = [Tab(cwd=r"C:\repos\a", title="a"), Tab(cwd=r"C:\repos\b", title="b"),
             Tab(cwd=r"C:\repos\c", title="c")]
-    window, rest = wt_argvs(NAME, [221, 228, 1168, 624], tabs, [0, 4, 8], [0, 0, 0])
+    window, [rest] = wt_argvs(NAME, [221, 228, 1168, 624], tabs, [0, 4, 8], [0, 0, 0])
 
     assert window[:4] == ["wt", "-w", NAME, "--pos=221,228"]
     assert window.count("new-tab") == 1 and r"C:\repos\a" in window
@@ -392,8 +394,8 @@ def test_the_rest_of_the_tabs_go_in_only_once_every_window_is_placed(monkeypatch
     monkeypatch.setattr(deploy_mod.subprocess, "Popen",
                         lambda argv, **kw: events.append(("rest", argv[0])))
     first, second = _entry("w1"), _entry("w2")
-    first.argv, first.rest_argv = ["w1-window"], ["w1-rest"]
-    second.argv, second.rest_argv = ["w2-window"], []
+    first.argv, first.rest_argvs = ["w1-window"], [["w1-rest"]]
+    second.argv, second.rest_argvs = ["w2-window"], []
 
     execute([first, second])
 
@@ -401,6 +403,58 @@ def test_the_rest_of_the_tabs_go_in_only_once_every_window_is_placed(monkeypatch
                       ("window", "w2-window"), ("place",),
                       ("verify",), ("verify",),
                       ("rest", "w1-rest")]
+
+
+def test_a_window_too_wide_for_one_command_is_opened_in_several():
+    """Past Windows' limit nothing was spawned: the window came back with its
+    first tab alone, and `up` again failed the same way."""
+    names = [f"repo-{i}" for i in range(20)]
+    tabs = [Tab(cwd=rf"C:\repos\{n}", title=n) for n in names]
+
+    _window, rest = wt_argvs(NAME, [0, 0, 800, 600], tabs, [0] * 20, [0] * 20)
+
+    assert len(rest) > 1
+    assert all(len(subprocess.list2cmdline(argv)) < 32_767 for argv in rest)
+    assert all(argv[:3] == ["wt", "-w", NAME] for argv in rest)
+    opened = [argv[i + 1] for argv in rest for i, a in enumerate(argv) if a == "-d"]
+    assert opened == [t.cwd for t in tabs[1:]]
+
+
+def test_the_next_command_waits_for_the_last_one_s_tabs(monkeypatch, fake_clock):
+    """Sent any sooner, the two commands' tabs came out mixed."""
+    sent, shown = [], [1]
+
+    def spawn(argv, **kw):
+        sent.append((argv, shown[0]))
+        fake_clock.on_sleep(lambda _s: shown.__setitem__(0, shown[0] + 1))
+
+    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tab: 100)
+    for name in ("set_geometry", "verify_and_fix_geometry"):
+        monkeypatch.setattr(deploy_mod.win32, name, lambda hwnd, rect, state:
+                            deploy_mod.win32.Placed(True, ""))
+    monkeypatch.setattr(deploy_mod.tabs_mod, "list_tab_items",
+                        lambda hwnd: [("", None)] * shown[0])
+    monkeypatch.setattr(deploy_mod.subprocess, "Popen", spawn)
+    entry = _entry("w1")
+    entry.rest_argvs = [["b1", ";", "b2", ";", "b3"], ["c1"]]
+
+    execute([entry])
+
+    assert [argv for argv, _shown in sent] == entry.rest_argvs
+    assert sent[1][1] == 4
+
+
+def test_a_window_that_cannot_be_read_still_gets_all_its_tabs(monkeypatch, fake_clock):
+    sent = []
+    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tab: None)
+    monkeypatch.setattr(deploy_mod.subprocess, "Popen", lambda argv, **kw: sent.append(argv))
+    entry = _entry("w1")
+    entry.rest_argvs = [["b"], ["c"]]
+
+    execute([entry])
+
+    assert sent == [["b"], ["c"]]
+    assert fake_clock.now >= deploy_mod.TABS_SHOWN_SECONDS
 
 
 def test_the_new_window_is_identified_by_its_first_tab_only(monkeypatch):
@@ -425,7 +479,7 @@ def test_a_window_that_could_not_be_found_still_gets_the_rest_of_its_tabs(monkey
     monkeypatch.setattr(deploy_mod.subprocess, "Popen",
                         lambda argv, **kw: rest.append(argv))
     entry = _entry("w1")
-    entry.rest_argv = ["wt", "-w", "reloaded-w1-x"]
+    entry.rest_argvs = [["wt", "-w", "reloaded-w1-x"]]
 
     execute([entry])
 
@@ -446,7 +500,7 @@ def test_the_first_tab_keeps_its_own_spawn_time(monkeypatch):
     monkeypatch.setattr(deploy_mod.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(deploy_mod.subprocess, "Popen", lambda argv, **kw: None)
     entry = _entry("w1")
-    entry.rest_argv = ["wt", "-w", "reloaded-w1-x"]
+    entry.rest_argvs = [["wt", "-w", "reloaded-w1-x"]]
 
     result = execute([entry])[0]
 
@@ -461,7 +515,7 @@ def test_the_rest_failing_to_spawn_is_recorded(monkeypatch):
     monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tab: None)
     monkeypatch.setattr(deploy_mod.subprocess, "Popen", _refused)
     entry = _entry("w1")
-    entry.rest_argv = ["wt", "-w", "reloaded-w1-x"]
+    entry.rest_argvs = [["wt", "-w", "reloaded-w1-x"]]
 
     result = execute([entry])[0]
 

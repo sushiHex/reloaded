@@ -272,7 +272,7 @@ def test_every_launched_tab_is_titled_with_its_own_kinds_mark():
     def titles(argv):
         return [argv[i + 1] for i, a in enumerate(argv) if a == "--title"]
 
-    window, rest = deploy_mod.wt_argvs(
+    window, [rest] = deploy_mod.wt_argvs(
         "w", [0, 0, 800, 600], [Tab(cwd=RETRO, title="retro", agent="codex"),
                                 Tab(cwd=RETRO, title="retro", agent="claude"),
                                 Tab(cwd=META, title="meta", agent="codex")],

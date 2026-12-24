@@ -140,7 +140,7 @@ def test_a_window_that_never_launched_judges_nothing(slow, monkeypatch):
 def test_a_windows_other_tabs_are_timed_from_the_call_that_added_them(rest, silent, starting):
     """They go in only once every window is placed (deploy.wt_argvs)."""
     entry = _window("w1", 0, 4)
-    entry.rest_argv = ["wt", "-w", "reloaded-w1-x"]
+    entry.rest_argvs = [["wt", "-w", "reloaded-w1-x"]]
     results = [LaunchResult("w1", hwnd=1, placed=True, spawned_at=0.0, **rest)]
 
     assert main_mod._never_started([entry], results, Counter(), 30.0) == [
