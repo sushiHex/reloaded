@@ -6,14 +6,17 @@ not by a failing test.
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from conftest import cli_args, make_layout, make_window
 import reloaded.__main__ as main_mod
 from reloaded.layout import Tab, save
-from reloaded.paths import layout_path
+from reloaded.paths import layout_path, norm, parked_record
 
 CWD = r"C:\repos\constructicon"
+OTHER = r"C:\repos\somewhere-else"
 
 
 def _session(**kw) -> main_mod._Restarting:
@@ -70,7 +73,7 @@ THREAD = "01a1414f-f035-76b1-a2e3-5ddb2b3db568"
     ({"agent": "codex", "command": "codex resume --last", "session_id": THREAD},
      f"codex resume --no-daemon {THREAD}"),
     # Of a kind no layout says: what every repo meant before a second existed.
-    ({"cwd": r"C:\repos\somewhere-else", "agent": "codex"},
+    ({"cwd": OTHER, "agent": "codex"},
      "claude --dangerously-skip-permissions"),
     (None, "claude --dangerously-skip-permissions"),
 ], ids=["command", "thread", "another repo", "no layout"])
@@ -97,6 +100,29 @@ def test_open_starts_a_tab_saved_parked_whose_record_is_gone(spawned):
 
 
 # ── one way to open one tab ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("live, parked, there, code, said", [
+    # A second session over one conversation.
+    ({norm(CWD): 7}, None, True, 0, f"Already running: {CWD} (pid 7)"),
+    # Started here, it would take its conversation back from the phone.
+    ({}, CWD, True, 1, f"Parked: {CWD} (codex). Press Enter in its tab"),
+    ({}, None, False, 1, f"Not a directory: {CWD}"),
+    # Another repo, running and parked, is no reason.
+    ({norm(OTHER): 7}, OTHER, True, 0, f"Launched {CWD}"),
+], ids=["running", "parked", "missing", "another repo"])
+def test_open_opens_only_a_repo_that_is_closed(
+        spawned, monkeypatch, capsys, live, parked, there, code, said):
+    monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: live)
+    monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: there)
+    if parked:
+        parked_record(parked, "codex").write_text(
+            json.dumps({"cwd": parked, "agent": "codex"}), encoding="utf-8")
+
+    assert main_mod.cmd_open(cli_args(repo="constructicon")) == code
+
+    assert capsys.readouterr().out.startswith(said)
+    assert len(spawned) == said.startswith("Launched")
 
 
 def test_open_and_the_restart_fallback_open_the_same_tab(spawned):

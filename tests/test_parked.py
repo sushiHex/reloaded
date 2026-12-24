@@ -90,14 +90,17 @@ def test_a_closed_parked_tab_reopens_waiting_with_its_record_s_command(
     _park(command=recorded)
     [entry] = _plan([Tab(cwd=SITE, title="site", agent="codex"),
                      Tab(cwd=APP, title="app", agent="codex", command="codex resume --last",
-                         session_id="old")], {}, monkeypatch)
-    site, app = entry.tabs
+                         session_id="old"),
+                     Tab(cwd=r"C:\repos\meta", title="meta")], {}, monkeypatch)
+    site, app, _meta = entry.tabs
     assert app.parked and not site.parked
     assert (app.command, app.session_id) == (command, thread)
     # It starts nothing, so it takes no turn in the stagger.
-    assert entry.delays == [0, 0]
-    assert "$rlParked=$true" in entry.rest_argv[-1]
-    assert (RESUME in entry.rest_argv[-1]) == bool(recorded)
+    assert entry.delays == [0, 0, 4]
+    script = entry.rest_argv[entry.rest_argv.index(";") - 1]
+    # Every Codex tab can park later; this one is parked before it runs.
+    assert script.index("$rlParked=$true") < script.index(":rlRun")
+    assert (RESUME in script) == bool(recorded)
 
 
 def test_a_tab_saved_parked_but_since_unparked_starts_its_session(monkeypatch):
@@ -116,16 +119,6 @@ def test_a_parked_claude_tab_s_transcript_is_not_repaired():
     entry = types.SimpleNamespace(tabs=[tab])
     index = {norm(APP): types.SimpleNamespace(path="t.jsonl")}
     assert deploy_mod.transcripts_to_repair([entry], index) == []
-
-
-def test_open_refuses_a_parked_repo(capsys, monkeypatch):
-    """Started here, it would take its conversation back from the phone."""
-    _park()
-    monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: True)
-    monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: {})
-    args = cli_args(repo=APP, dry_run=True)
-    assert main_mod.cmd_open(args) == 1
-    assert "Parked" in capsys.readouterr().out
 
 
 def test_a_parked_tab_is_not_reported_as_failing_to_start():
