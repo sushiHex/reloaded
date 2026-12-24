@@ -11,6 +11,7 @@ from reloaded.deploy import (
     LaunchResult,
     PlanEntry,
     execute,
+    human_size,
     launch_window,
     launcher_command,
     open_tab,
@@ -358,6 +359,12 @@ def test_new_tab_args_uses_whatever_shell_executable_resolves_to(monkeypatch):
     args = deploy_mod.new_tab_args(r"C:\repos\demo-app", "Write-Host hi")
     assert "powershell" in args
     assert "pwsh" not in args
+
+
+def test_human_size_formats_megabytes_and_gigabytes():
+    assert human_size(1024 * 1024) == "1 MB"
+    assert human_size(483 * 1024 * 1024) == "483 MB"
+    assert human_size(2 * 1024 * 1024 * 1024) == "2.0 GB"
 
 
 def test_plan_passes_transcript_size_through_to_the_banner():

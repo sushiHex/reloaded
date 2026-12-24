@@ -114,13 +114,6 @@ def test_a_tab_saved_parked_but_since_unparked_starts_its_session(monkeypatch):
     assert entry.argv[-1].index(":rlRun") < entry.argv[-1].index("Read-Host")
 
 
-def test_a_parked_claude_tab_s_transcript_is_not_repaired():
-    tab = Tab(cwd=APP, title="app", agent="claude", parked=True)
-    entry = types.SimpleNamespace(tabs=[tab])
-    index = {norm(APP): types.SimpleNamespace(path="t.jsonl")}
-    assert deploy_mod.transcripts_to_repair([entry], index) == []
-
-
 def test_a_parked_tab_is_not_reported_as_failing_to_start():
     tab = Tab(cwd=APP, title="app", agent="codex", parked=True)
     entry = types.SimpleNamespace(tabs=[tab], delays=[0], rest_argv=[])

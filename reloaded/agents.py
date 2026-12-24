@@ -90,10 +90,6 @@ class Agent:
     # `resume_by_id` flag given no id - which opens a picker. See
     # `resuming`, and `fresh` for a directory with none.
     resume_latest: str = ""
-    # Whether transcript.py's torn-tail guard has been verified against this
-    # kind's session records. Repair ends in a truncation, so running it on an
-    # unverified format is a guess with a destructive edit on the end.
-    repairs_transcripts: bool = False
     # One zero-width character ending the title of every tab reloaded opens
     # for this kind - the only thing that tells a directory's Claude tab from
     # its Codex one, which otherwise carry the same name (#77). Measured on
@@ -160,7 +156,6 @@ CLAUDE = Agent(
     # a new conversation: `resuming_exactly` has to drop it with the rest.
     resume_tokens=("--continue", "-c", "--resume", "-r", "--fork-session"),
     sessions_dir=os.path.join(_claude_home(), "projects"),
-    repairs_transcripts=True,
     resume_by_id=("--resume", "-r"),
     # From `claude --help`, 2.1.296: every option with no <value> or [value],
     # every one whose value is <values...>, and every one whose value is

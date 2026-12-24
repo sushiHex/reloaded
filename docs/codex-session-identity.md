@@ -56,9 +56,9 @@ The live-process check is closer to the truth, because it asks what is running.
 still open in a tab and a newer one that is closed. Newest wins binds the
 closed thread's name and id.
 
-**A merged index can damage the other agent's files.** `deploy` feeds selected
+**A merged index can damage the other agent's files.** `deploy` fed selected
 paths from the transcript index into Claude's torn-tail repair, which
-truncates. If one index held both kinds and a Codex rollout won a cwd, a Claude
+truncated (removed December 2026: nothing writes a transcript now). If one index held both kinds and a Codex rollout won a cwd, a Claude
 tab could hand a Codex `.jsonl` to that repair. Claude's transcript/size/repair
 index must stay separate from any Codex catalog.
 

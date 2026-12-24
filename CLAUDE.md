@@ -64,7 +64,7 @@ State lives under `~/.reloaded/` (`layouts/`, `restart/`, `relaunch/`, `attempts
 - **A directory's Claude conversations are in `agents.conversations_dir(kind, cwd)`.** The path with every non-alphanumeric character replaced by `-`, under `projects` in `CLAUDE_CONFIG_DIR` or `~/.claude`. The tab's new-conversation fallback (`agents.nothing_to_resume`) runs only where that folder holds no `*.jsonl`, so a wrong folder reads as "no conversation" — the unsafe direction, where a new conversation becomes the latest one every restart resumes.
 - **A tab reloaded opens is titled `agents.tab_label(kind, cwd)`**: the directory's name and the kind's invisible mark, which is the only thing telling a directory's Claude tab from its Codex one. Read a title from the tab strip through `agents.title_kind`, and compare it with `tab_label`, never with `paths.tab_title`, which is the bare name used as a repo argument.
 - **Teardown verifies process exit, not keystrokes sent.** A prompt or side conversation can eat `/exit` or a Ctrl+C. Nothing is force-killed; a holdout is reported.
-- Transcript repair (`transcript.py`) is Claude-only by design — repair ends in a truncation, and Codex's rollout format has not been verified against it.
+- **Transcripts are read, never written.** Claude Code resumes one with a damaged end by itself (measured; `docs/architecture.md`), and nothing here can tell damage from a record a running session is halfway through.
 
 ## Testing conventions
 

@@ -282,13 +282,3 @@ def test_a_failed_placement_is_logged_with_its_reason(deploy, hwnd, why, said):
 
     assert code == 1
     assert said in log
-
-
-def test_a_transcript_that_could_not_be_repaired_is_logged(deploy, monkeypatch):
-    """It changes what the session resumes with."""
-    monkeypatch.setattr(main_mod.transcript_mod, "repair_all",
-                        lambda paths: [(r"C:\t\a.jsonl", OSError("locked"))])
-
-    _code, log = deploy(staggered_plan(1))
-
-    assert r"could not repair C:\t\a.jsonl: locked" in log

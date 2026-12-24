@@ -586,7 +586,6 @@ def stub_capture_world(monkeypatch, tmp_path, capture_live, **overrides):
         "sessions": (main_mod.discover_mod, lambda: []),
         "title_to_cwd": (main_mod.discover_mod, lambda idx: {}),
         "transcript_index": (main_mod.discover_mod, lambda: {}),
-        "prune_torn_backups": (main_mod.transcript_mod, lambda d: []),
         "default_projects_dir": (main_mod.discover_mod, lambda: tmp_path),
     }
     unknown = set(overrides) - set(stubs)

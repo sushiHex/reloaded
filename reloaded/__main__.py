@@ -23,7 +23,6 @@ from . import relaunch as relaunch_mod
 from . import tabs as tabs_mod
 from . import tasks as tasks_mod
 from . import teardown as teardown_mod
-from . import transcript as transcript_mod
 from . import win32 as win32_mod
 from .paths import (
     discard,
@@ -264,13 +263,6 @@ def cmd_capture(args) -> int:
                          f"[reloaded] capture could not read tabs: {exc}", _record)
         return _report_uia_unavailable(exc)
 
-    # capture runs every 5 minutes forever via the reconcile task — cheap,
-    # regular hook to keep stale .torn backups from accumulating on a machine
-    # that crashes periodically.
-    pruned = transcript_mod.prune_torn_backups(discover_mod.default_projects_dir())
-    if pruned:
-        print(f"[reloaded] pruned {len(pruned)} stale .torn backup(s)")
-
     unresolved = _unresolved_sessions(lo, census.running())
     if not lo.windows:
         if unresolved:
@@ -502,16 +494,13 @@ def _reporter(args):
 
 
 def _deploy_layout(lo, args) -> int:
-    """Deploy an already-loaded Layout: plan, print, repair torn transcripts,
-    launch, and place. Shared by `up` (loads the saved layout from disk) and
+    """Deploy an already-loaded Layout: plan, print, launch, and place. Shared by `up` (loads the saved layout from disk) and
     `restart` (deploys a layout it just captured in the same run)."""
     say = _reporter(args)
     monitors = win32_mod.list_monitors()
-    # Built once and reused by both the size guard and the torn-tail repair —
-    # this scan walks every transcript on the machine.
-    index = discover_mod.transcript_index(need_title=False)
     before = discover_mod.census()
-    plan = deploy_mod.plan_deploy(lo, before.running(), monitors, _transcript_sizes(index))
+    plan = deploy_mod.plan_deploy(lo, before.running(), monitors, _transcript_sizes(
+        discover_mod.transcript_index(need_title=False)))
 
     if not plan:
         say(f"All {len(list(lo.tabs()))} session(s) already running — nothing to do.")
@@ -539,16 +528,6 @@ def _deploy_layout(lo, args) -> int:
         # run, went to a console that does not exist.
         say("Dry run — nothing launched.", blank=True)
         return 0
-
-    # Repair before launching; reporting lives here, where the rest of the
-    # user-facing output does.
-    for transcript_path, outcome in transcript_mod.repair_all(
-        deploy_mod.transcripts_to_repair(plan, index)
-    ):
-        if isinstance(outcome, OSError):
-            say(f"[warn] could not repair {transcript_path}: {outcome}")
-        elif outcome:
-            say(f"[reloaded] repaired torn transcript: {transcript_path}")
 
     started_at = time.monotonic()
     results = deploy_mod.execute(plan)

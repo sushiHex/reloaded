@@ -253,7 +253,6 @@ def _delete_conversations(repo: str) -> None:
             continue
         # Its subagents and tool results are in a folder of its name.
         shutil.rmtree(transcript.with_suffix(""), ignore_errors=True)
-        pathlib.Path(f"{transcript}.torn").unlink(missing_ok=True)
         transcript.unlink()
     if any(p.is_file() for p in folder.rglob("*")):
         print(f"left {folder}: it holds more than the smoke run's conversations")

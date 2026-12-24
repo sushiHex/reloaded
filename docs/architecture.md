@@ -342,10 +342,12 @@ receive it instead of the original one.
 ## Transcript handling
 
 Claude transcript sizes produce startup warnings at 100 MB and above.
-Before deployment, Reloaded repairs a torn Claude JSONL tail and saves removed
-bytes beside the transcript as `.torn`. `capture` prunes these backups after
-30 days. The repair index remains Claude-only so a Codex rollout is never
-truncated on a Claude session's behalf.
+Reloaded reads transcripts and never writes one. A crash or a power cut can
+leave one ending in half a record or a run of zero bytes. Claude Code resumes
+such a file by itself: it starts a new line and continues from the last whole
+message (measured with `--resume` and `--continue` on transcripts up to
+130 MB, December 2026). Until then `up` cut the damaged end off first, and
+could cut the last record of a session that was still writing it.
 
 A Claude tab's launcher clears `CLAUDE_CODE_CHILD_SESSION` for its child and
 sets `CLAUDE_CODE_RESUME_TOKEN_THRESHOLD=999999999` (`agents.Agent.launch_env`;

@@ -14,13 +14,15 @@ from . import parked as parked_mod
 from . import pwsh
 from . import tabs as tabs_mod
 from . import win32
-from .discover import LOOP_VERSION, TranscriptInfo
+from .discover import LOOP_VERSION
 from .layout import Layout, Monitor, Tab, clamp_rect, session_key, window_id
 from .paths import (norm, parked_record, restore_marker, shell_marker_parts,
                     tab_title)
-from .transcript import SIZE_WARN_BYTES, guards_for, human_size
 
 STAGGER_SECONDS = 4
+
+# A Claude transcript this large is worth a warning as its tab opens.
+SIZE_WARN_BYTES = 100 * 1024 * 1024
 
 # How long to let Windows Terminal settle its own startup layout before
 # verifying/fixing a window's placement - see execute(). Waited once, after
@@ -39,6 +41,13 @@ SESSION_STARTED_AT = "$rlStart=Get-Date"
 # How recently the agent's program must have been installed, when its session
 # ends, for the tab to read the session as one that updated itself and quit.
 UPDATED_WITHIN_SECONDS = 60
+
+
+def human_size(n: int) -> str:
+    mb = n / (1024 * 1024)
+    if mb >= 1024:
+        return f"{mb / 1024:.1f} GB"
+    return f"{int(round(mb))} MB"
 
 
 def park_write(cwd: str, kind: str) -> str:
@@ -668,25 +677,6 @@ def launch_window(argv: list[str], tab: Tab, timeout: float = 20.0) -> int | Non
             new = set(win32.list_wt_windows()) - before  # a sibling may have closed meanwhile
         return _pick_window(new, agents_mod.tab_label(tab.agent, tab.cwd))
     return None
-
-
-def transcripts_to_repair(plan: list[PlanEntry], index: dict[str, TranscriptInfo]) -> list[str]:
-    """Transcript paths for the sessions this plan will launch.
-
-    Only for kinds with a verified torn-tail guard. `index` is Claude Code's
-    transcript corpus, so a Codex tab is mostly safe by accident - but a repo
-    that used to run Claude and now runs Codex has an entry in there, and
-    repairing it on that tab's behalf would truncate a file for a session that
-    is not going to read it.
-    """
-    wanted = {
-        norm(t.cwd)
-        for entry in plan for t in entry.tabs
-        # A parked tab opens with no session: its transcript is not read now,
-        # and may be in use elsewhere.
-        if guards_for(t.agent) and not t.parked
-    }
-    return [info.path for key, info in index.items() if key in wanted]
 
 
 # How long after its staggered turn a session should have appeared as a

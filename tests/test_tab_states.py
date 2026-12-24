@@ -13,6 +13,8 @@ import re
 import pytest
 
 import reloaded.__main__ as main_mod
+import reloaded.deploy as deploy_mod
+import reloaded.discover as discover_mod
 import reloaded.readiness as readiness_mod
 import reloaded.win32 as win32_mod
 from conftest import cli_args, make_layout, make_window, MONITORS
@@ -90,6 +92,31 @@ def test_status_and_up_agree_on_every_tab(machine, capsys):
         {"path": str(machine / name), "agent": "codex", "open": name == "open"}
         for name in sorted(("open", "closed", "closed-gone"),
                            key=lambda n: parked_record(str(machine / n), "codex").name)]
+
+
+def test_up_leaves_every_transcript_as_it_is(machine, monkeypatch, capsys):
+    """Two sessions run in `both` and `up` opens a third there. One of the two
+    is halfway through writing a record: cut off as damage, it was lost, and
+    the rest of it landed on the end of the line before."""
+    folder = machine / "projects" / "both"
+    folder.mkdir(parents=True)
+    whole = json.dumps({"type": "user", "cwd": str(machine / "both")}) + "\n"
+    transcripts = {folder / "writing.jsonl": whole + '{"type": "assis',
+                   folder / "crashed.jsonl": whole + "\0" * 300}
+    for path, text in transcripts.items():
+        path.write_text(text, encoding="utf-8", newline="")
+    monkeypatch.setattr(discover_mod, "default_projects_dir", lambda: machine / "projects")
+    launched = []
+    monkeypatch.setattr(deploy_mod, "execute", lambda plan: launched.extend(plan) or [])
+    save(make_layout([make_window([0, 0, 800, 600], [
+        Tab(cwd=str(machine / "both"), title=t) for t in ("one", "two", "three")])]),
+         layout_path("default"))
+
+    main_mod.cmd_up(cli_args())
+
+    assert [t.title for e in launched for t in e.tabs] == ["three"]
+    assert sorted(folder.iterdir()) == sorted(transcripts)
+    assert {p: p.read_text(encoding="utf-8") for p in transcripts} == transcripts
 
 
 def test_up_with_every_session_running_opens_nothing(machine, capsys):
