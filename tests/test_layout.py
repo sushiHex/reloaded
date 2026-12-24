@@ -169,14 +169,8 @@ def _assert_defaulted_fields_are_non_default(obj) -> None:
 
 
 def test_every_field_survives_a_roundtrip(tmp_path):
-    """Guard for the to_dict/from_dict asymmetry.
-
-    to_dict() is dataclasses.asdict() and picks up new fields automatically;
-    from_dict() is hand-enumerated and will not. This builds every dataclass
-    with all defaulted fields set away from their defaults, so a field added
-    to the model but forgotten in from_dict fails here instead of silently
-    reverting to its default on every load.
-    """
+    """Every field of every dataclass is away from its default, so that one
+    the loader drops, or reads as another type, cannot pass for one it kept."""
     monitor = Monitor(device=r"\\.\DISPLAY9", primary=True, work=[1, 2, 3, 4], dpi=192)
     tab = Tab(cwd=r"C:\x", title="t", low_confidence=True, pinned=True,
               agent="codex", command="codex resume --last",
@@ -189,14 +183,15 @@ def test_every_field_survives_a_roundtrip(tmp_path):
         tabs=[tab],
         inset=[9, 0, 9, 9],
     )
-    lo = Layout(version=LAYOUT_VERSION, saved_ts="2026-07-20T00:00:00Z", monitors=[monitor], windows=[window])
+    lo = Layout(version=LAYOUT_VERSION + 1, saved_ts="2026-07-20T00:00:00Z",
+                monitors=[monitor], windows=[window])
 
     for obj in (monitor, tab, window, lo):
         _assert_defaulted_fields_are_non_default(obj)
 
     p = tmp_path / "l.json"
     save(lo, p)
-    assert load(p).to_dict() == lo.to_dict()
+    assert load(p) == lo
 
 
 def test_tab_flags_renders_each_combination():
@@ -218,29 +213,30 @@ def test_window_id_is_derived_from_position():
     assert [window_id(i) for i in range(3)] == ["w1", "w2", "w3"]
 
 
-@pytest.mark.parametrize("agent", [{}, {"agent": None, "command": None}])
-def test_a_layout_from_an_older_version_still_loads(tmp_path, agent):
-    """It carries `id` and `focused_tab`, and no agent; a null in place of one
-    must not defeat the default either."""
-    p = tmp_path / "old.json"
-    p.write_text(
-        json.dumps({
-            "version": 1,
-            "saved_ts": "old",
-            "monitors": [],
-            "windows": [{
-                "id": "w7", "focused_tab": 3,
-                "monitor": r"\\.\DISPLAY1", "rect": [1, 2, 3, 4],
-                "state": "normal", "dpi": 96,
-                "tabs": [{"cwd": r"C:\repos\a", "title": "a", **agent}],
-            }],
-        }),
-        encoding="utf-8",
-    )
-    lo = load(p)
-    assert lo.windows[0].rect == [1, 2, 3, 4]
-    tab = lo.windows[0].tabs[0]
-    assert (tab.cwd, tab.agent, tab.command) == (r"C:\repos\a", "claude", "")
+@pytest.mark.parametrize("extra", [
+    {},                                  # before a second agent kind existed
+    {"agent": None, "command": None},    # a null must not defeat the default
+    {"colour": "red"},                   # a later version's
+])
+def test_a_layout_from_another_version_still_loads(tmp_path, extra):
+    """One that lacks what this version saves has the defaults, and what this
+    one does not know - `id` and `focused_tab` were once saved - is dropped."""
+    p = tmp_path / "other.json"
+    p.write_text(json.dumps({
+        "saved_ts": "old", "colour": "red",
+        "monitors": [{"device": r"\\.\DISPLAY1", "colour": "red"}],
+        "windows": [{"id": "w7", "focused_tab": 3, "monitor": r"\\.\DISPLAY1",
+                     "rect": [1, 2, 3, 4], "tabs": [{"cwd": r"C:\repos\a", **extra}]}],
+    }), encoding="utf-8")
+
+    assert load(p) == Layout(
+        version=LAYOUT_VERSION, saved_ts="old",
+        monitors=[Monitor(device=r"\\.\DISPLAY1", primary=False, work=[0, 0, 0, 0], dpi=96)],
+        windows=[Window(monitor=r"\\.\DISPLAY1", rect=[1, 2, 3, 4], state="normal", dpi=96,
+                        inset=[0, 0, 0, 0],
+                        tabs=[Tab(cwd=r"C:\repos\a", title="", low_confidence=False,
+                                  pinned=False, agent="claude", command="", session_id="",
+                                  parked=False)])])
 
 
 def test_a_save_is_one_rename_of_a_temp_file_of_its_own(tmp_path, monkeypatch):
