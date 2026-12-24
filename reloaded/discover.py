@@ -530,6 +530,14 @@ class Census(NamedTuple):
     def running(self) -> Counter:
         return Counter((cwd, k) for cwd, s in self.found.items() for _p, k in s)
 
+    def since(self, before: "Census") -> Counter:
+        """`running`, of the sessions `before` did not hold. By process: a
+        difference of counts would have one that closed meanwhile cancel one
+        that started."""
+        known = {(p, before.started.get(p)) for s in before.found.values() for p, _k in s}
+        return Counter((cwd, k) for cwd, s in self.found.items() for p, k in s
+                       if (p, self.started.get(p)) not in known)
+
 
 def census() -> Census:
     """The walk under every directory-keyed answer below."""

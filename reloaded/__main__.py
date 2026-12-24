@@ -510,8 +510,8 @@ def _deploy_layout(lo, args) -> int:
     # Built once and reused by both the size guard and the torn-tail repair —
     # this scan walks every transcript on the machine.
     index = discover_mod.transcript_index(need_title=False)
-    running = discover_mod.running()
-    plan = deploy_mod.plan_deploy(lo, running, monitors, _transcript_sizes(index))
+    before = discover_mod.census()
+    plan = deploy_mod.plan_deploy(lo, before.running(), monitors, _transcript_sizes(index))
 
     if not plan:
         say(f"All {len(list(lo.tabs()))} session(s) already running — nothing to do.")
@@ -578,7 +578,7 @@ def _deploy_layout(lo, args) -> int:
         blank=True)
 
     elapsed = time.monotonic() - started_at
-    silent = _never_started(plan, results, discover_mod.running() - running, elapsed)
+    silent = _never_started(plan, results, discover_mod.census().since(before), elapsed)
     if silent:
         say(f"[reloaded] {len(silent)} tab(s) opened but no session started:",
             blank=True)
@@ -602,7 +602,7 @@ def _never_started(plan, results, started, elapsed: float) -> list[str]:
     """Tabs THIS deploy opened whose turn has come and gone without a session.
 
     `started` counts the sessions there are now and were not when it was
-    planned, by layout.session_key: per session, so that a directory's Codex
+    planned (discover.Census.since): per session, so that a directory's Codex
     tab stuck at a prompt is not hidden by its Claude one, nor the second of
     two alike by the first. It is spent, and only on tabs whose turn has come:
     a session there is now is not that of a tab still waiting for its own.

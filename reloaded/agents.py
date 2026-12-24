@@ -234,24 +234,24 @@ CODEX = Agent(
     # On its own server a Codex holds its thread's rollout open, its
     # subagents' beside it; on the shared daemon it holds none (measured).
     held_record_prefix="rollout-",
-    # From `codex --help` and `codex resume --help`, 0.162.1: the options
+    # From `codex --help` and `codex resume --help`, 0.180.0: the options
     # with no <value>, and the one whose value is <FILE>.... Every other
     # option takes one value. `--yolo` and `--not-so-yolo` are booleans the
     # help does not list (`codex --yolo --version` runs; `--full-auto` is
     # refused).
     bare_flags=(
-        "--all", "--approve-for-me", "--dangerously-bypass-approvals-and-sandbox",
+        "--all", "--approve-for-me", "--cloud", "--dangerously-bypass-approvals-and-sandbox",
         "--dangerously-bypass-hook-trust", "--help", "--include-non-interactive",
         "--last", "--no-alt-screen", "--no-daemon", "--not-so-yolo", "--oss",
         "--search", "--strict-config", "--version", "--worktree", "--yolo", "-V", "-h"),
     variadic_flags=("--image", "-i"),
-    # `codex --help`, 0.162.1. Of these only `resume` and `fork` run a
-    # session in the terminal, and take `--no-daemon` (their --help).
+    # `codex --help`, 0.162.1 and 0.180.0. Of these only `resume` and `fork`
+    # run a session in the terminal, and take `--no-daemon` (their --help).
     subcommands=(
         "agents", "app", "app-server", "apply", "archive", "cloud", "completion",
         "debug", "delete", "doctor", "exec", "exec-server", "features", "fork",
-        "help", "login", "logout", "mcp", "migrate-rollouts", "plugin", "queue",
-        "remote-control", "resume", "review", "sandbox", "unarchive", "update"),
+        "help", "login", "logout", "mcp", "migrate-nfs-db", "migrate-rollouts",
+        "plugin", "queue", "remote-control", "resume", "review", "sandbox", "unarchive", "update"),
     session_subcommands=("fork", "resume"),
     sessions_dir=os.path.join(_codex_home(), "sessions"),
     title_mark="⁠",  # WORD JOINER
