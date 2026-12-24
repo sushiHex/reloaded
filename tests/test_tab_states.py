@@ -100,11 +100,11 @@ def test_up_leaves_every_transcript_as_it_is(machine, monkeypatch, capsys):
     the rest of it landed on the end of the line before."""
     folder = machine / "projects" / "both"
     folder.mkdir(parents=True)
-    whole = json.dumps({"type": "user", "cwd": str(machine / "both")}) + "\n"
-    transcripts = {folder / "writing.jsonl": whole + '{"type": "assis',
-                   folder / "crashed.jsonl": whole + "\0" * 300}
-    for path, text in transcripts.items():
-        path.write_text(text, encoding="utf-8", newline="")
+    whole = json.dumps({"type": "user", "cwd": str(machine / "both")}).encode() + b"\n"
+    transcripts = {folder / "writing.jsonl": whole + b'{"type": "assis',
+                   folder / "crashed.jsonl": whole + b"\0" * 300}
+    for path, content in transcripts.items():
+        path.write_bytes(content)
     monkeypatch.setattr(discover_mod, "default_projects_dir", lambda: machine / "projects")
     launched = []
     monkeypatch.setattr(deploy_mod, "execute", lambda plan: launched.extend(plan) or [])
@@ -116,7 +116,7 @@ def test_up_leaves_every_transcript_as_it_is(machine, monkeypatch, capsys):
 
     assert [t.title for e in launched for t in e.tabs] == ["three"]
     assert sorted(folder.iterdir()) == sorted(transcripts)
-    assert {p: p.read_text(encoding="utf-8") for p in transcripts} == transcripts
+    assert {p: p.read_bytes() for p in transcripts} == transcripts
 
 
 def test_up_with_every_session_running_opens_nothing(machine, capsys):
