@@ -797,7 +797,8 @@ def _launch_single_tab(s: _Restarting) -> None:
     strip rather than in its old slot - restoring the slot is what the in-place
     restart is for, and this path exists because that did not happen.
     """
-    deploy_mod.open_tab(s.cwd, s.size_bytes, s.agent, s.command)
+    deploy_mod.open_tab(layout_mod.Tab(s.cwd, agent=s.agent, command=s.command),
+                        s.size_bytes)
 
 
 def _live_tab_count(hwnd: int) -> int:
@@ -1068,14 +1069,13 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
     than merely tidy.
     """
     sizes = _transcript_sizes(discover_mod.transcript_index(need_title=False))
-    saved = _recorded_launches(args)
+    recorded = _recorded_tabs(args)
 
     sessions = []
     for plan in plans:
         for t in plan.targets:
             key = norm(t.cwd)
-            saved_agent, saved_command = saved.get(
-                key, (agents_mod.DEFAULT_KIND, ""))
+            saved = recorded.get(key)
             # The kind is the target's, from the census that found it - the
             # same answer teardown quits it by. The command is read off its
             # process, and kept only if that process still reads as the same
@@ -1085,12 +1085,12 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
             kind, command = discover_mod.session_launch(t.pid)
             if kind != agent:
                 command = ""
-            if not command and agent == saved_agent:
+            if not command and saved is not None and agent == saved.agent:
                 # The layout lends its command line only to the agent it
                 # recorded it for. A repo that has changed CLI since the last
                 # capture would otherwise hand claude's flags to a Codex tab,
                 # and launcher_command trusts the command over the agent.
-                command = saved_command
+                command = saved.command
             sessions.append(_Restarting(
                 hwnd=plan.hwnd,
                 window_tabs=plan.total_tabs,
@@ -1626,8 +1626,8 @@ def _print_status(s: _Status) -> None:
     print(f"\n`up` would launch {s.would_launch} session(s).")
 
 
-def _recorded_launches(args) -> dict[str, tuple[str, str]]:
-    """(agent, command) per repo, as the saved layout records them.
+def _recorded_tabs(args) -> dict:
+    """The saved layout's tab per repo, by normalized directory.
 
     The fallback for a session whose live process cannot be read. Empty when
     there is no layout, or none can be parsed - callers then fall back again,
@@ -1643,9 +1643,9 @@ def _recorded_launches(args) -> dict[str, tuple[str, str]]:
     # layout can hold two tabs for one repo, and a dict comprehension would
     # quietly reverse which of them this reads - a behaviour change smuggled
     # inside a refactor is worse than the duplicate itself.
-    out: dict[str, tuple[str, str]] = {}
+    out: dict = {}
     for t in lo.tabs():
-        out.setdefault(norm(t.cwd), (t.agent, t.command))
+        out.setdefault(norm(t.cwd), t)
     return out
 
 
@@ -1669,13 +1669,11 @@ def cmd_open(args) -> int:
 
     sizes = _transcript_sizes(discover_mod.transcript_index(need_title=False))
     # Nothing is running to read the kind off, so the saved layout is the
-    # only record of what this repo runs. Absent from it, or no layout at
-    # all, means Claude Code - which is what every repo meant before a
-    # second kind existed.
-    agent, command = _recorded_launches(args).get(
-        norm(cwd), (agents_mod.DEFAULT_KIND, ""))
-    argv = deploy_mod.open_tab(cwd, sizes.get(norm(cwd), 0), agent, command,
-                               launch=not args.dry_run)
+    # only record of what this repo runs, and of which conversation. Absent
+    # from it, or no layout at all, means Claude Code - which is what every
+    # repo meant before a second kind existed.
+    tab = _recorded_tabs(args).get(norm(cwd)) or layout_mod.Tab(cwd)
+    argv = deploy_mod.open_tab(tab, sizes.get(norm(cwd), 0), launch=not args.dry_run)
 
     if args.dry_run:
         print(" ".join(repr(a) for a in argv))
