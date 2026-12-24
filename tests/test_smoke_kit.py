@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib.util
+import json
 import pathlib
 import sys
 import types
@@ -15,9 +16,10 @@ import types
 import pytest
 
 import reloaded.agents as agents_mod
+import reloaded.layout as layout_mod
 import reloaded.tabs as tabs_mod
 import reloaded.win32 as win32_mod
-from conftest import SelectableTab
+from conftest import make_layout, make_window, SelectableTab
 
 _PATH = pathlib.Path(__file__).resolve().parents[1] / "tools" / "smoke.py"
 _spec = importlib.util.spec_from_file_location("smoke", _PATH)
@@ -57,6 +59,93 @@ def test_a_changed_quit_key_reaches_the_fake(monkeypatch):
 def test_a_key_the_fake_cannot_read_is_refused(key):
     with pytest.raises(ValueError):
         smoke._strokes(key)
+
+
+# ── teardown deletes what the run made ───────────────────────────────────
+
+
+@pytest.fixture
+def run(monkeypatch, tmp_path):
+    """A finished run of one repo, `alpha`, with nothing left running; and
+    Claude's folders, written by the test."""
+    root = tmp_path / "reloaded-smoke"
+    monkeypatch.setattr(smoke, "HOME", tmp_path)
+    monkeypatch.setattr(smoke, "ROOT", root)
+    monkeypatch.setattr(smoke, "BACKUP", root / ".backup" / "default.json")
+    monkeypatch.setattr(smoke, "_sessions", lambda: [])
+    claude = dataclasses.replace(agents_mod.CLAUDE, sessions_dir=str(tmp_path / "projects"))
+    monkeypatch.setattr(agents_mod, "CLAUDE", claude)
+    monkeypatch.setitem(agents_mod.AGENTS, "claude", claude)
+    alpha = root / "alpha"
+    alpha.mkdir(parents=True)
+    smoke.BACKUP.parent.mkdir()
+    layout_mod.save(make_layout([make_window([0, 0, 9, 9], [
+        layout_mod.Tab(cwd=str(alpha))])]), smoke.layout_path("smoke"))
+
+    def converse(cwd, name):
+        folder = pathlib.Path(agents_mod.conversations_dir("claude", str(cwd)))
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{name}.jsonl").write_text(
+            json.dumps({"cwd": str(cwd)}) + "\n", encoding="utf-8")
+        (folder / name).mkdir()
+        (folder / name / "agent.jsonl").write_text("{}", encoding="utf-8")
+        return folder
+
+    def default(*tabs):
+        return json.dumps({"windows": [{"tabs": list(tabs)}]})
+
+    def layouts(backup, live):
+        smoke.BACKUP.write_text(default(*backup), encoding="utf-8")
+        smoke.layout_path().write_text(default(*live), encoding="utf-8")
+
+    layouts([], [])
+    return types.SimpleNamespace(root=root, alpha=alpha, beside=tmp_path,
+                                 converse=converse, layouts=layouts)
+
+
+def test_a_repo_that_shares_the_folder_keeps_its_conversations(run, capsys):
+    """#109: `reloaded-smoke-alpha` beside the root and `alpha` in it have
+    one folder, and teardown deleted it whole."""
+    shared = run.converse(run.alpha, "smoke1")
+    assert run.converse(run.beside / "reloaded-smoke-alpha", "real1") == shared
+    prefixed = run.converse(run.beside / "reloaded-smoke-tools", "real2")
+
+    smoke.teardown()
+
+    assert sorted(p.name for p in shared.iterdir()) == ["real1", "real1.jsonl"]
+    assert (prefixed / "real2.jsonl").exists()
+    assert "holds more than the smoke run's" in capsys.readouterr().out
+    assert not run.root.exists() and not smoke.layout_path("smoke").exists()
+
+
+def test_a_folder_of_the_runs_own_goes(run):
+    folder = run.converse(run.alpha, "smoke1")
+
+    smoke.teardown()
+
+    assert not folder.exists()
+
+
+@pytest.mark.parametrize("field", ["session_id", "command", "title", "pinned"])
+def test_a_real_tab_changed_in_any_field_keeps_the_backup_back(run, field):
+    """A capture during the run saved the tab's new conversation; the backup
+    names the old one."""
+    tab = {"cwd": r"C:\repos\app", "agent": "codex", field: "old"}
+    run.layouts([tab], [{**tab, field: "new"}])
+
+    with pytest.raises(SystemExit, match="changed outside the smoke tabs"):
+        smoke.teardown()
+
+    assert '"new"' in smoke.layout_path().read_text(encoding="utf-8")
+
+
+def test_smoke_tabs_alone_do_not(run):
+    tab = {"cwd": r"C:\repos\app"}
+    run.layouts([tab], [tab, {"cwd": str(run.alpha)}])
+
+    smoke.teardown()
+
+    assert "alpha" not in smoke.layout_path().read_text(encoding="utf-8")
 
 
 # ── keys ─────────────────────────────────────────────────────────────────

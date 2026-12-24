@@ -42,7 +42,9 @@ python tools/smoke.py teardown
 over an earlier backup. The periodic capture saves the smoke tabs into the
 default layout while they run. `teardown` checks that only smoke tabs changed,
 then puts the backup back byte for byte. It also deletes the fixtures, the
-`smoke` layout and their Claude transcript folders. The trust entries the
+`smoke` layout and the Claude conversations held in the fixtures. Each is
+matched by the directory it records: another repo can share its folder, and
+then the folder stays. The trust entries the
 agents recorded for the fixtures (`~/.claude.json`, Codex's `config.toml`)
 are the agents' own files, so `teardown` names them and leaves them alone.
 

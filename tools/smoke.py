@@ -17,7 +17,7 @@ it; `keys` refuses to run under it (MSYSTEM set).
 `setup` backs up the default layout first. Periodic capture saves the smoke
 tabs into it while they run, so `teardown` puts the backup back, after
 checking that nothing but smoke tabs changed. It also deletes the fixtures
-and their Claude transcript folders, and lists the trust entries the agents
+and their Claude transcripts, and lists the trust entries the agents
 recorded for them - those files are the agents' own and are left alone.
 """
 from __future__ import annotations
@@ -225,20 +225,47 @@ def end() -> None:
 
 def _real_tabs(path: pathlib.Path) -> list:
     """Each window's tabs, in order, without the smoke ones - and without
-    the window order, which the smoke window can shift. Raw, not through
-    layout.load: a field it would default reads as a change here, and a
-    change is what keeps the backup from being copied over the layout."""
+    the window order, which the smoke window can shift. Whole and raw, not
+    through layout.load: a field left out here, or one it would default, is a
+    change the backup would be copied over."""
     lo = json.loads(path.read_text(encoding="utf-8"))
-    windows = [tuple((norm(t["cwd"]), t.get("agent"), t.get("command"))
-                     for t in w["tabs"] if not _is_smoke(t["cwd"]))
+    windows = [[json.dumps(t, sort_keys=True)
+                for t in w["tabs"] if not _is_smoke(t["cwd"])]
                for w in lo["windows"]]
     return sorted(w for w in windows if w)
 
 
+def _delete_conversations(repo: str) -> None:
+    """Delete the Claude conversations held in smoke repo `repo`, and their
+    folder once it holds nothing else.
+
+    Each by the directory it records, never by its folder: Claude names one
+    by replacing every character but a letter or digit, so a repo beside the
+    root called `reloaded-smoke-alpha` shares `reloaded-smoke/alpha`'s (#109).
+    """
+    folder = agents.conversations_dir("claude", repo)
+    if not folder or not os.path.isdir(folder):
+        return
+    folder = pathlib.Path(folder)
+    for transcript in folder.glob("*.jsonl"):
+        info = discover.read_transcript_info(transcript, need_title=False)
+        if info is None or not _is_smoke(info.cwd):
+            continue
+        # Its subagents and tool results are in a folder of its name.
+        shutil.rmtree(transcript.with_suffix(""), ignore_errors=True)
+        pathlib.Path(f"{transcript}.torn").unlink(missing_ok=True)
+        transcript.unlink()
+    if any(p.is_file() for p in folder.rglob("*")):
+        print(f"left {folder}: it holds more than the smoke run's conversations")
+        return
+    shutil.rmtree(folder)
+    print("removed", folder.name)
+
+
 def teardown() -> None:
     """Put the default layout back, if only smoke tabs changed in it; delete
-    the fixtures, the smoke layout and their transcript folders; list what
-    the agents themselves kept about them."""
+    the smoke repos' transcripts, the smoke layout that names them, and the
+    fixtures; list what the agents themselves kept about them."""
     if _sessions():
         sys.exit("smoke sessions are still running; `end` them first")
     live = layout_path()
@@ -252,7 +279,11 @@ def teardown() -> None:
         print("default.json restored", _digest(live))
     else:
         print("no backup: default.json was restored by an earlier teardown")
-    layout_path("smoke").unlink(missing_ok=True)
+    smoke = layout_path("smoke")
+    if smoke.exists():
+        for tab in layout.load(smoke).tabs():
+            _delete_conversations(tab.cwd)
+        smoke.unlink()
     # An agent's MCP servers can outlive it by a few seconds, holding a
     # fixture as their working directory.
     for _ in range(10):
@@ -262,12 +293,6 @@ def teardown() -> None:
         time.sleep(2)
     else:
         sys.exit(f"{ROOT} is still held open; delete it once its processes exit")
-    # Named by Claude's own rule, of which the root's folder is the prefix.
-    prefix = pathlib.Path(agents.conversations_dir("claude", str(ROOT))).name.lower() + "-"
-    for folder in pathlib.Path(agents.CLAUDE.sessions_dir).iterdir():
-        if folder.name.lower().startswith(prefix):
-            shutil.rmtree(folder)
-            print("removed", folder.name)
     for kept in (HOME / ".claude.json", pathlib.Path(agents._codex_home()) / "config.toml"):
         if kept.exists() and "reloaded-smoke" in kept.read_text(encoding="utf-8").lower():
             print(f"left in {kept}: trust entries for the deleted fixtures")
