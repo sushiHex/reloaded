@@ -288,7 +288,7 @@ def capture_live(
     captured: dict | None = None,
 ) -> Layout:
     """Snapshot the current arrangement. Raises if the UIA scan fails for a
-    window that has a session in it (tabs.windows).
+    window that may have an agent in it (tabs.windows).
 
     ``title_map``/``sessions`` let a caller that already computed them
     (restart reuses the same snapshot for both the capture and the teardown
@@ -303,7 +303,7 @@ def capture_live(
         title_map = discover.title_to_cwd(discover.transcript_index())
 
     windows_data: list[dict] = []
-    for hwnd, items in tabs.windows(lambda: found):
+    for hwnd, items in tabs.windows():
         if not items:
             # A tab read that timed out: no window has no tabs. Its sessions
             # would still be found by their shells, in start order, and saved

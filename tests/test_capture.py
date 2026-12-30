@@ -69,21 +69,39 @@ def test_a_capture_saves_the_desktop_as_it_stands(
     # The first capture there is: no order to follow, and nothing to keep.
     assert capture_live(r"C:\repos").windows[0].tabs == [codex, renamed, parked, claude]
 
-    # A window that cannot be read, an elevated one say, holding no session:
-    # it stopped every save until it was closed (#92).
+
+
+def test_an_elevated_window_stops_a_save_only_with_an_agent_in_it(
+        monkeypatch, fake_desktop, fake_processes):
+    """One with a plain prompt stopped every save until it was closed (#92). An
+    agent's directory there cannot be read: left out, its saved tab would be
+    dropped as closed."""
+    app = r"C:\repos\app"
+    fake_desktop.window(100, "app")
     fake_desktop.window(200, "Administrator: PowerShell")
     fake_desktop.unreadable.add(200)
-    assert capture_live(r"C:\repos", previous).windows == lo.windows
-    # One with a session in it does: that one would be saved as closed.
-    fake_desktop.unreadable.add(100)
-    with pytest.raises(tabs_mod.UIAUnavailable, match="0x64"):
-        capture_live(r"C:\repos", previous)
+    monkeypatch.setattr(win32_mod, "list_monitors", lambda: MONITORS)
+    monkeypatch.setattr(win32_mod, "get_geometry",
+                        lambda hwnd: ([1, 2, 3, 4], "normal", "D2", 96))
+    monkeypatch.setattr(win32_mod, "frame_inset", lambda hwnd: [0, 0, 0, 0])
+    monkeypatch.setattr(win32_mod, "tab_shells", lambda: {10: 100, 11: 200})
+    monkeypatch.setattr(discover_mod, "sessions", real_sessions)
+    for shell in (10, 11):
+        fake_processes.add(shell, "pwsh.exe")
+    fake_processes.add(20, "claude.exe", ppid=10, cwd=app, argv=["claude"])
+
+    assert [t.cwd for t in capture_live(r"C:\repos").tabs()] == [app]
+
+    fake_processes.add(21, "claude.exe", ppid=11, fail={"cwd": PermissionError("denied")})
+    with pytest.raises(tabs_mod.UIAUnavailable, match="0xC8"):
+        capture_live(r"C:\repos")
 
 
 def test_no_window_is_left_out_without_uiautomation(monkeypatch, fake_desktop):
     """Read as unreadable windows with nothing in them, the reason would go
     unsaid."""
     fake_desktop.window(100, "app")
+    monkeypatch.setattr(tabs_mod, "agent_in", lambda hwnd: False)
     monkeypatch.setitem(sys.modules, "uiautomation", None)
     monkeypatch.setattr(win32_mod, "list_monitors", lambda: MONITORS)
 

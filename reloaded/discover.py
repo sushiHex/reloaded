@@ -338,10 +338,7 @@ def runs_under(pid: int, shell: Shell) -> bool:
 # them.
 DESKTOP_HOSTS = ("chatgpt.exe",)
 
-# What Windows starts an installed app from. The Claude desktop app is a
-# claude.exe too, right under it, in System32 (measured); a tab's agent is
-# started by its shell. As the parent only: the Terminal is an app as well.
-_APP_STARTER = "sihost.exe"
+_TERMINAL = "windowsterminal.exe"
 
 # How far up to look for a host. The observed nesting is three hops
 # (codex.exe <- python.exe <- hardline-mcp.exe <- claude.exe); a tab's agent
@@ -425,8 +422,7 @@ def _hosted_elsewhere(pid: int, table: dict, agent_images: Container[str]) -> bo
     """Whether this agent process is running inside something that is not a tab.
 
     Two shapes, one rule: an agent nested inside another program is that
-    program's, not a tab of its own. And one that Windows started as an app is
-    the app (_APP_STARTER).
+    program's, not a tab of its own.
 
     The desktop app hosts its own codex.exe. And an agent running a tool call
     spawns another agent - `ask_codex` from a Claude Code session is a
@@ -445,10 +441,56 @@ def _hosted_elsewhere(pid: int, table: dict, agent_images: Container[str]) -> bo
     the search and the process is kept: dropping a real session is the worse
     failure.
     """
-    above = [table[a].name.lower()
-             for a in itertools.islice(ancestry(pid, table), _HOST_SEARCH_DEPTH)]
-    return above[:1] == [_APP_STARTER] or any(
-        name in DESKTOP_HOSTS or name in agent_images for name in above)
+    for ancestor in itertools.islice(ancestry(pid, table), _HOST_SEARCH_DEPTH):
+        name = table[ancestor].name.lower()
+        if name in DESKTOP_HOSTS or name in agent_images:
+            return True
+    return False
+
+
+def _installed_app(proc, table: dict) -> bool:
+    """Whether an agent process is a desktop app of the same name: Claude's is a
+    claude.exe too, running in System32 (measured).
+
+    Windows starts an installed app itself, from sihost.exe, and keeps it under
+    WindowsApps. Both are asked, of the process and its parent only: the
+    Terminal is such an app as well, a program can be started that way without
+    being one, and dropping a real session is the worse failure. One whose
+    program cannot be read is kept.
+    """
+    parent = next(ancestry(proc.pid, table), None)
+    if parent is None or table[parent].name.lower() != "sihost.exe":
+        return False
+    try:
+        return "\\windowsapps\\" in proc.exe().lower()
+    except Exception:
+        return False
+
+
+def agent_in(hwnd: int) -> bool | None:
+    """Whether an agent runs in a tab of Terminal window `hwnd`. False only
+    where that is known: the window's tabs are, by their shells, and no agent
+    in a tab is without a window. None where it is not.
+
+    From the process list alone - names and parents - which holds an elevated
+    window's processes too. `sessions` does not list those: their directories
+    cannot be read, and an agent it leaves out is still there.
+    """
+    try:
+        table, shells = win32.process_table(), win32.tab_shells()
+    except Exception:
+        return None
+    known = hwnd in shells.values()
+    for pid, proc in table.items():
+        if proc.name.lower() not in agents_mod.BY_PROCESS:
+            continue
+        line = (pid, *ancestry(pid, table))
+        window = next((shells[a] for a in line if a in shells), None)
+        if window == hwnd:
+            return True
+        if window is None and any(table[a].name.lower() == _TERMINAL for a in line):
+            known = False
+    return False if known else None
 
 
 def _agent_processes(table: dict) -> Iterator[tuple[int, str, str]]:
@@ -469,7 +511,7 @@ def _agent_processes(table: dict) -> Iterator[tuple[int, str, str]]:
         # A failure to look skips rather than keeps, unlike same_process: the
         # next sweep sees whatever this one could not read.
         proc = opened(pid, table[pid].created)
-        if proc is None:
+        if proc is None or _installed_app(proc, table):
             continue
         try:
             cwd = proc.cwd()

@@ -12,7 +12,7 @@ import time
 from collections.abc import Iterator
 
 from . import win32
-from .discover import strip_glyph
+from .discover import agent_in, strip_glyph
 
 # How long to let Claude Code's slash-command menu settle after `/exit` is
 # typed, before Enter is pressed. Measured, not guessed: reading the terminal
@@ -155,24 +155,22 @@ def list_tab_items(
     return box.get("value", [])  # type: ignore[return-value]
 
 
-def windows(sessions) -> Iterator[tuple[int, list[tuple[str, object]]]]:
+def windows() -> Iterator[tuple[int, list[tuple[str, object]]]]:
     """Every Terminal window with its list_tab_items, in Z-order.
 
-    One that cannot be read is left out where no session is in it, and said
-    so: an elevated window cannot be by a process that is not, and one of
-    those, holding no session, kept every capture from saving for two days
-    (#92). With a session in it the read fails as a whole, as without
-    uiautomation: what is there would be taken for closed. `sessions()` gives
-    the running ones (discover.sessions), each placed by its shell's window,
-    and is asked only then.
+    One that cannot be read is left out where it is known to run no agent
+    (discover.agent_in), and said so: an elevated window cannot be by a process
+    that is not, and one of those kept every capture from saving for two days
+    (#92). Otherwise the read fails as a whole, as without uiautomation: a
+    session in it would be taken for closed, or for one in another window.
     """
     for hwnd in win32.list_wt_windows():
         try:
             items = list_tab_items(hwnd)
         except WindowUnreadable as exc:
-            if any(s.hwnd == hwnd for s in sessions()):
+            if agent_in(hwnd) is not False:
                 raise
-            print(f"[reloaded] {exc} — no session found in that window, so it is left out",
+            print(f"[reloaded] {exc} — no agent runs in that window, so it is left out",
                   file=sys.stderr)
             continue
         yield hwnd, items

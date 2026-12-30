@@ -99,16 +99,15 @@ def test_only_the_named_repos_are_targets(fake_desktop, only, picked):
     assert all(p.total_tabs == len(fake_desktop.windows[p.hwnd]) for p in plans)
 
 
-@pytest.mark.parametrize("in_it", [False, True])
-def test_a_window_that_cannot_be_read_stops_nothing_unless_a_session_is_in_it(
-        fake_desktop, monkeypatch, capsys, in_it):
+@pytest.mark.parametrize("agent", [False, True, None])
+def test_a_window_that_cannot_be_read_stops_nothing_where_no_agent_is_in_it(
+        fake_desktop, monkeypatch, capsys, agent):
     fake_desktop.window(1, "app-a")
     fake_desktop.window(2, "Administrator: PowerShell")
     fake_desktop.unreadable.add(2)
-    monkeypatch.setattr(discover_mod, "sessions", lambda: [
-        discover_mod.Session(222, CWD_B, "claude", 1.0, 2 if in_it else None)])
+    monkeypatch.setattr(tabs_mod, "agent_in", {2: agent}.get)
 
-    if in_it:
+    if agent is not False:
         with pytest.raises(tabs_mod.UIAUnavailable):
             _planned()
         return
@@ -488,8 +487,7 @@ def test_a_session_opened_in_a_window_that_cannot_be_read_keeps_it_open(world, m
     """Its tab cannot be seen, but its shell says which window it is in."""
     def opens(into, key):
         world.desk.unreadable.add(1)
-        monkeypatch.setattr(discover_mod, "sessions", lambda: [
-            discover_mod.Session(999, rf"{REPOS}\new", "claude", 1.0, 1)])
+        monkeypatch.setattr(discover_mod, "agent_in", {1: True}.get)
 
     world.desk.on_key(opens)
 
