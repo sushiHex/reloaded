@@ -34,7 +34,7 @@ from .capture import resolve_tab
 from .paths import norm, shell_marker, write_atomic
 
 EXIT_TIMEOUT_SECONDS = 20.0
-EXIT_POLL_SECONDS = 0.1
+EXIT_POLL_SECONDS = 0.5
 # If a session hasn't exited by this far into EXIT_TIMEOUT_SECONDS, resend
 # the exit keystrokes once. Covers Claude Code's own /exit confirmation when
 # background agents are still running for that session - a warning the

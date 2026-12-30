@@ -718,6 +718,9 @@ class _Restarting:
     # accident.
     command: str
     size_bytes: int
+    # When all this was read, before anything was asked to quit: what comes
+    # back started after it.
+    read_at: float
     # The shell it runs in (discover.shell_of), which its restart request is
     # addressed to and a hand-started one is brought back into. Its `loop` is
     # what the tab runs, a different question from `agent`: conflating the two
@@ -765,17 +768,17 @@ def _launch_single_tab(s: _Restarting) -> None:
                         s.size_bytes)
 
 
-def _wait_for_session(cwd: str, *, not_pid: int | None = None) -> int | None:
-    """Poll for a live session at `cwd`, returning its pid or None on timeout.
+def _wait_for_session(cwd: str, since: float) -> int | None:
+    """Poll for a session at `cwd` that started after `since`, when the restart
+    began, returning its pid or None on timeout.
 
-    ``not_pid`` is the pid this restart tried to end, and a match for it is not
-    an answer. Accepting any pid meant a session that ignored /exit - still
-    running, still the same process - satisfied the poll on the first tick and
-    got reported as restarted. That was not a narrow reaping race: it held for
-    as long as the old process stayed alive, which for a timed-out exit is
-    indefinitely.
+    Accepting any pid meant a session that ignored /exit - still running,
+    still the same process - satisfied the poll on the first tick and got
+    reported as restarted. That was not a narrow reaping race: it held for as
+    long as the old process stayed alive, which for a timed-out exit is
+    indefinitely. Nor is it any other session older than the restart.
 
-    Nor is the first new pid: it counts once it is RELAUNCH_SETTLE_SECONDS
+    Nor is it the first new pid: it counts once it is RELAUNCH_SETTLE_SECONDS
     old. Taken at once, a relaunch that died seconds later was reported as
     restarted, under the pid of the attempt that died rather than of the
     session that replaced it (#69). By its own age, not from when it was first
@@ -784,12 +787,12 @@ def _wait_for_session(cwd: str, *, not_pid: int | None = None) -> int | None:
     key = norm(cwd)
     deadline = time.time() + RELAUNCH_WAIT_SECONDS + RELAUNCH_SETTLE_SECONDS
     while True:
-        census = discover_mod.census()
-        pid = census.live().get(key)
+        # Before the census: one it saw was that old then, however long it took.
         now = time.time()
-        if (pid not in (None, not_pid)
-                and now - census.started[pid] >= RELAUNCH_SETTLE_SECONDS):
-            return pid
+        census = discover_mod.census()
+        for pid, _kind in census.found.get(key, ()):
+            if since < census.started[pid] <= now - RELAUNCH_SETTLE_SECONDS:
+                return pid
         if now >= deadline:
             return None
         time.sleep(RELAUNCH_POLL_SECONDS)
@@ -1015,6 +1018,7 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
     sizes = _transcript_sizes()
     recorded = _recorded_tabs(args)
     handed_off = parked_mod.by_key(parked_mod.load_all())
+    read_at = time.time()
 
     sessions = []
     for plan in plans:
@@ -1040,6 +1044,7 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
                 agent=agent,
                 command=command,
                 size_bytes=sizes.get(key, 0),
+                read_at=read_at,
                 shell=discover_mod.shell_of(t.pid),
                 # Only a command read off the session itself: its loop knows
                 # its own better than the layout does.
@@ -1151,7 +1156,7 @@ def _relaunch_by_typing(s: _Restarting) -> bool:
     except (relaunch_mod.NotBroughtBack, OSError) as exc:
         print(f"    [warn] could not bring {s.cwd} back ({exc}) — start it by hand")
         return False
-    pid = _wait_for_session(s.cwd, not_pid=s.pid)
+    pid = _wait_for_session(s.cwd, s.read_at)
     if pid is None:
         print(f"    [warn] {s.cwd} did not come back — start it by hand")
         return False
@@ -1162,7 +1167,7 @@ def _relaunch_by_typing(s: _Restarting) -> bool:
 
 def _await_relaunch(s: _Restarting) -> bool:
     """Reloaded-launched: its own shell reads the marker and relaunches in place."""
-    pid = _wait_for_session(s.cwd, not_pid=s.pid)
+    pid = _wait_for_session(s.cwd, s.read_at)
     if pid is not None:
         print(f"    restarted in place -> {s.cwd} (pid {pid})")
         return True
@@ -1190,7 +1195,7 @@ def _reopen_in_a_new_tab(s: _Restarting) -> bool:
     # given that pid would find it past its TTL, or swept.
     discard(s.marker)
     _launch_single_tab(s)
-    if _wait_for_session(s.cwd) is None:
+    if _wait_for_session(s.cwd, s.read_at) is None:
         print(f"    [warn] {s.cwd} did not come back — start it by hand")
         return False
     return True

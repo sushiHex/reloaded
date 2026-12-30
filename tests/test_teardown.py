@@ -335,10 +335,6 @@ def test_a_codex_target_is_quit_with_codex_s_keys(world, monkeypatch):
     assert result["exited"] == [("app-a", CWD_A)]
 
 
-# A virtual clock that adds up tenths of a second lands a hair off.
-ROUNDING = 1e-6
-
-
 def test_execute_down_resends_exit_after_a_partial_wait(world):
     """If a session hasn't exited by EXIT_RETRY_AFTER_SECONDS - the concrete
     case being Claude Code's own /exit confirmation when background agents
@@ -355,7 +351,7 @@ def test_execute_down_resends_exit_after_a_partial_wait(world):
     # Resent - the window brought forward again - at the first poll past
     # EXIT_RETRY_AFTER_SECONDS, counted from the first send: not before, and
     # not a poll later.
-    waited = world.desk.focused_at[1] - world.submits[0] + ROUNDING
+    waited = world.desk.focused_at[1] - world.submits[0]
     assert teardown_mod.EXIT_RETRY_AFTER_SECONDS <= waited
     assert waited < teardown_mod.EXIT_RETRY_AFTER_SECONDS + 2 * teardown_mod.EXIT_POLL_SECONDS
     assert "resending /exit" in _said(world)
@@ -374,7 +370,7 @@ def test_a_session_that_never_quits_is_resent_to_once_and_left_alone(world):
     # Given up EXIT_TIMEOUT_SECONDS after the first send, at the first poll
     # past it.
     [gave_up] = [t for t, line in world.logs if "did not exit" in line]
-    waited = gave_up - world.submits[0] + ROUNDING
+    waited = gave_up - world.submits[0]
     assert teardown_mod.EXIT_TIMEOUT_SECONDS <= waited
     assert waited < teardown_mod.EXIT_TIMEOUT_SECONDS + 2 * teardown_mod.EXIT_POLL_SECONDS
     assert result == {"exited": [], "timed_out": [("app-a", CWD_A)], "closed": [],

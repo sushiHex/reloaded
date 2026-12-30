@@ -292,8 +292,8 @@ command line:
   like any other, which its command line does not show, so requests go there
   too, `down`'s stop included. In a plain prompt nothing reads them.
 
-A named restart counts a session as back once a new pid has stayed at its
-directory for five seconds, and reports that pid. The first new pid can be a
+A named restart counts a session as back once one that started after the
+restart did is five seconds old, and reports its pid. The first new pid can be a
 resume that fails about two seconds in, replaced by the fallback above.
 
 The restart coordinator leaves timed-out markers in place because a slow

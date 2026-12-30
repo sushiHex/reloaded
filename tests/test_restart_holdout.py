@@ -19,7 +19,7 @@ SHELL = main_mod.discover_mod.Shell(4242, "pwsh.exe", 1.0, "pwsh -Command $rlV=2
 def _holdout(shell=SHELL):
     return main_mod._Restarting(
         hwnd=1, window_tabs=1, cwd=CWD, pid=111,
-        agent="claude", command="", size_bytes=0, shell=shell)
+        agent="claude", command="", size_bytes=0, read_at=0.0, shell=shell)
 
 
 def test_a_holdout_is_told_what_is_really_left(capsys, fake_clock):

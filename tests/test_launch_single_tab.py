@@ -21,7 +21,7 @@ OTHER = r"C:\repos\somewhere-else"
 def _session(**kw) -> main_mod._Restarting:
     """A reloaded-launched Claude session, unless a test says otherwise."""
     fields = dict(hwnd=1, window_tabs=1, cwd=CWD,
-                  pid=111, agent="claude", command="", size_bytes=0)
+                  pid=111, agent="claude", command="", size_bytes=0, read_at=0.0)
     fields.update(kw)
     return main_mod._Restarting(**fields)
 

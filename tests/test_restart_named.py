@@ -8,6 +8,7 @@ timeout cannot pass for a restart.
 from __future__ import annotations
 
 import re
+import time
 import types
 
 import pytest
@@ -40,12 +41,16 @@ class Machine:
         desk.window(1)
         desk.on_key(self._key)
 
-    def session(self, cwd, kind="claude", argv=None, shell=0):
+    def session(self, cwd, kind="claude", argv=None, shell=0, created=None):
         """A running session. In no tab this tool can see, without `shell`."""
         cwd = cwd if ":" in cwd else rf"C:\repos\{cwd}"
         agent = agents.AGENTS[kind]
         return self.procs.add(next(self.pids), agent.process, ppid=shell, cwd=cwd,
-                              argv=argv or [agent.binary])
+                              argv=argv or [agent.binary], created=created)
+
+    def back(self, cwd, kind="claude", shell=0):
+        """A session the restart brought back, started now."""
+        return self.session(cwd, kind, shell=shell, created=time.time())
 
     def tab(self, name, loop=LOOP, then="loops", kind="claude", argv=None):
         """A tab holding a session. `then` is what its shell does once that has
@@ -73,7 +78,7 @@ class Machine:
         if t.then in ("loops", "fails") and shell_marker(t.shell).exists():
             shell_marker(t.shell).unlink()
             if t.then == "loops":
-                t.session = self.session(t.session.cwd_path, t.kind, None, t.shell)
+                t.session = self.back(t.session.cwd_path, t.kind, t.shell)
         if t.then in ("closes", "ends"):
             self.procs.end(t.shell)
         if t.then == "closes":
@@ -86,7 +91,7 @@ class Machine:
             cwd = argv[argv.index("-d") + 1]
             self.reopened.append(cwd)
             if self.starts:
-                self.session(cwd)
+                self.back(cwd)
             return None
         if not self.starts:
             return types.SimpleNamespace(
@@ -95,7 +100,7 @@ class Machine:
         self.written.append(shell)
         [t] = [t for t in self.tabs if t.shell == shell]
         if t.then != "deaf":
-            t.session = self.session(t.session.cwd_path, t.kind, None, shell)
+            t.session = self.back(t.session.cwd_path, t.kind, shell)
         return types.SimpleNamespace(returncode=0, communicate=lambda timeout: (b"", b""))
 
     def restart(self, *repos, **kw):

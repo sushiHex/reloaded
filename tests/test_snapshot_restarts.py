@@ -29,7 +29,7 @@ CWD = r"C:\repos\thing"
 def _plans(kind):
     return [main_mod.teardown_mod.WindowPlan(
         hwnd=7, total_tabs=3,
-        targets=[target("thing", CWD, 111, OpaqueTab(), kind)])]
+        targets=[target("thing", CWD, 111, OpaqueTab(), kind, created=12.5)])]
 
 
 @pytest.fixture
@@ -75,7 +75,7 @@ def test_the_live_process_wins(sources):
     s = _snapshot(sources)
 
     assert (s.agent, s.command) == ("codex", "codex resume --last")
-    assert sources["asked"] == [(111, 0.0)]  # by its start time: pids are reused
+    assert sources["asked"] == [(111, 12.5)]  # by its start time: pids are reused
 
 
 def test_the_layout_fills_in_an_unreadable_process(sources):

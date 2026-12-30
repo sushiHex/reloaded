@@ -63,3 +63,15 @@ def test_a_pid_that_is_another_process_by_now_yields_no_command(fake_processes):
 
     assert discover_mod.session_command(7, 7.0) == ""
     assert discover_mod.session_command(7, 50.0) == "claude --continue"
+
+
+def test_nor_does_one_handed_out_again_while_it_was_being_read(fake_processes):
+    first = fake_processes.add(7, "claude.exe", argv=["claude.exe", "--continue"])
+
+    def reused():
+        fake_processes.add(7, "svchost.exe", created=50.0)
+        return ["svchost.exe", "-k", "netsvcs"]
+
+    first.cmdline = reused
+
+    assert discover_mod.session_command(7, 7.0) == ""

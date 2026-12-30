@@ -20,8 +20,14 @@ OLD = 111
 
 
 class Script(list):
+    """`began` is when the restart did; the old session is older."""
+
     def __init__(self):
-        self.started = {}
+        self.began = time.time()
+        self.started = {OLD: self.began - 100.0}
+
+    def wait(self):
+        return main_mod._wait_for_session(CWD, self.began)
 
 
 @pytest.fixture
@@ -46,33 +52,57 @@ def polls(monkeypatch, fake_clock):
 def test_the_pid_reported_is_the_one_that_stayed(polls):
     polls += [OLD, 82008, 82008, 73020]
 
-    assert main_mod._wait_for_session(CWD, not_pid=OLD) == 73020
+    assert polls.wait() == 73020
 
 
 def test_a_relaunch_that_died_is_not_a_restart(polls):
     polls += [OLD, 82008, 82008, None]
 
-    assert main_mod._wait_for_session(CWD, not_pid=OLD) is None
+    assert polls.wait() is None
 
 
-def test_the_old_session_still_running_is_not_a_restart(polls):
-    polls += [OLD]
+@pytest.mark.parametrize("seen", [
+    [OLD],
+    # Another session of that directory, which the restart did not start: one
+    # it could not see at first, say, and which shows up once or stays.
+    [None, 333, None],
+    [None, 333],
+])
+def test_a_session_older_than_the_restart_is_not_its_result(polls, seen):
+    polls.started[333] = polls.began - 10.0
+    polls += seen
 
-    assert main_mod._wait_for_session(CWD, not_pid=OLD) is None
+    assert polls.wait() is None
 
 
 def test_a_session_that_stays_is_confirmed(polls):
     polls += [OLD, 222]
 
-    assert main_mod._wait_for_session(CWD, not_pid=OLD) == 222
+    assert polls.wait() == 222
 
 
-def test_a_session_that_has_been_up_that_long_is_confirmed_at_once(polls, fake_clock):
+def test_a_session_that_has_been_up_that_long_is_confirmed_at_once(polls):
     """The wait was counted from when each was first asked about, so a restart
     of six took thirty seconds more after all six were back."""
+    time.sleep(20.0)
     polls += [222]
     polls.started[222] = time.time() - 5.0
     asked = time.time()
 
-    assert main_mod._wait_for_session(CWD, not_pid=OLD) == 222
+    assert polls.wait() == 222
     assert time.time() == asked
+
+
+def test_one_that_dies_while_the_census_is_read_was_not_up_that_long(polls, monkeypatch):
+    """Two seconds old when it was seen; the walk took six more."""
+    polls += [82008, None]
+    census = main_mod.discover_mod.census
+
+    def slow():
+        found = census()
+        time.sleep(6.0)
+        return found
+
+    monkeypatch.setattr(main_mod.discover_mod, "census", slow)
+
+    assert polls.wait() is None

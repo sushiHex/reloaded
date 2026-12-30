@@ -627,11 +627,12 @@ def session_command(pid: int, created: float) -> str:
     to paste into PowerShell (agents.format_command) - or "" where it cannot be
     read, or that pid is another process by now: its command, put beside this
     session's kind, would relaunch the wrong CLI, or none."""
-    proc = opened(pid, created)
     try:
-        return agents_mod.format_command(proc.cmdline()) if proc is not None else ""
+        command = agents_mod.format_command(_ps().Process(pid).cmdline())
     except Exception:
         return ""
+    # Asked after the read: one that is still that process was it throughout.
+    return command if opened(pid, created) is not None else ""
 
 
 def _str_field(obj: dict, key: str) -> bool:
