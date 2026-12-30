@@ -94,7 +94,8 @@ def test_a_session_that_has_been_up_that_long_is_confirmed_at_once(polls):
 
 
 def test_one_that_dies_while_the_census_is_read_was_not_up_that_long(polls, monkeypatch):
-    """Two seconds old when it was seen; the walk took six more."""
+    """Just started when it was seen; the walk took six seconds more."""
+    time.sleep(1.0)
     polls += [82008, None]
     census = main_mod.discover_mod.census
 
