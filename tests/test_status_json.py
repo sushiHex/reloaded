@@ -41,7 +41,7 @@ def desktop(monkeypatch):
         norm(APP): [(11, "claude"), (12, "codex")],
         norm(BETA): [(15, "claude")],
         norm(GAMMA): [(13, "codex"), (14, "codex")],
-    }))
+    }, started=dict.fromkeys(range(11, 16), 1.0)))
     monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: p != GONE)
     monkeypatch.setattr(main_mod.win32_mod, "list_monitors", lambda: MONITORS)
     monkeypatch.setattr(main_mod.readiness_mod, "wait_for_ready",

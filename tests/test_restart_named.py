@@ -14,7 +14,6 @@ import pytest
 
 import reloaded.__main__ as main_mod
 from conftest import cli_args, make_layout, make_window
-from fakes import FakeTab
 from reloaded import agents, relaunch
 from reloaded.discover import LOOP_VERSION
 from reloaded.layout import Tab, save
@@ -57,9 +56,8 @@ class Machine:
         None: the session never quits."""
         shell = self.procs.add(next(self.pids), "pwsh.exe", argv=[loop])
         t = types.SimpleNamespace(shell=shell.pid, then=then, kind=kind,
-                                  item=FakeTab(self.desk, 1, name),
+                                  item=self.desk.add_tab(1, name),
                                   session=self.session(name, kind, argv, shell.pid))
-        self.desk.windows[1].append(t.item)
         self.tabs.append(t)
         return t
 

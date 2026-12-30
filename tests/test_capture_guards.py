@@ -4,7 +4,6 @@ Each test names the failure it prevents, not the code shape it asserts.
 """
 from __future__ import annotations
 
-import json
 import threading
 import time
 from collections import Counter
@@ -17,8 +16,8 @@ from reloaded.__main__ import _capture_shrinkage, _unresolved_sessions
 from reloaded.capture import merge_pinned
 from reloaded.discover import Census
 from reloaded.layout import Layout, save, Tab, Window
-from reloaded.paths import norm, parked_record
-from conftest import census_of, make_layout, make_window
+from reloaded.paths import norm
+from conftest import census_of, make_layout, make_window, park
 
 CWD_A = "C:\\repos\\alpha"
 CWD_B = "C:\\repos\\beta"
@@ -78,8 +77,7 @@ def test_a_save_is_refused_for_a_session_still_running(tmp_path, saved, captured
     fresh = make_layout([make_window([0, 0, 100, 100], _tabs(captured))])
     for tab in fresh.tabs():
         if tab.parked:
-            parked_record(tab.cwd, tab.agent).write_text(
-                json.dumps({"cwd": tab.cwd, "agent": tab.agent}), encoding="utf-8")
+            park(tab.cwd, tab.agent)
     live = {}
     for pid, tab in enumerate(_tabs(running), 1):
         live.setdefault(norm(tab.cwd), []).append((pid, tab.agent))

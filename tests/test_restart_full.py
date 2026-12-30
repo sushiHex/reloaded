@@ -8,20 +8,16 @@ windows and processes; only the launch itself is recorded instead of performed.
 """
 from __future__ import annotations
 
-import json
-
 import pytest
 
 import reloaded.__main__ as main_mod
 import reloaded.agents as agents
-import reloaded.capture as capture_mod
 import reloaded.deploy as deploy_mod
 import reloaded.discover as discover_mod
 import reloaded.win32 as win32_mod
-from conftest import MONITORS, cli_args, make_layout, make_window
-from fakes import FakeTab
+from conftest import MONITORS, cli_args, make_layout, make_window, park
 from reloaded.layout import Tab, save
-from reloaded.paths import layout_path, parked_record
+from reloaded.paths import layout_path
 
 # Bound at import, before the autouse fixture swaps in its empty answer.
 real_sessions = discover_mod.sessions
@@ -62,9 +58,7 @@ class Machine:
         return pid
 
     def tab(self, hwnd, name, kind, pid=None):
-        item = FakeTab(self.desk, hwnd, agents.tab_label(kind, name))
-        self.desk.windows[hwnd].append(item)
-        self.desk.selected.setdefault(hwnd, item)
+        item = self.desk.add_tab(hwnd, agents.tab_label(kind, name))
         self.items[id(item)] = (item, pid, agents.AGENTS[kind].quit_keys[-1])
 
     def _key(self, item, key):
@@ -86,9 +80,7 @@ class Machine:
             self.procs.add(2000, "pwsh.exe")
             self.shells[2000] = hwnd
             self.tab(hwnd, name, kind)
-        parked_record(cwd, kind).write_text(json.dumps({
-            "cwd": cwd, "agent": kind, "command": agents.launching(kind, "", thread),
-            "shell_pid": 2000, "shell_created": 2000 * 1000}), encoding="utf-8")
+        park(cwd, kind, agents.launching(kind, "", thread), 2000, 2000)
 
     def restart(self):
         main_mod.cmd_restart(cli_args(repos_root=str(self.root)))

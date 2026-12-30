@@ -229,7 +229,7 @@ def _capture_layout(args):
     discovery snapshot capture_live used, so a caller doing more work against
     the same live state (the shrinkage guard, restart's teardown plan) can
     reuse it instead of re-scanning, and the tab each session got, by pid.
-    Raises UIAUnavailable; callers report it via _report_uia_unavailable.
+    Raises UIAUnavailable, which `main` reports.
 
     One process walk per capture: `sessions()`, which placing the tabs needs
     anyway, and the census is its view. The capture, the guard and the
@@ -262,7 +262,7 @@ def cmd_capture(args) -> int:
         # Printed only, this was silent under pyw on every reconcile.
         refusal_mod.note(args.layout,
                          f"[reloaded] capture could not read tabs: {exc}", _record)
-        return _report_uia_unavailable(exc)
+        raise
 
     unresolved = _unresolved_sessions(lo, census.running())
     if not lo.windows:
@@ -465,8 +465,9 @@ def _log(message: str) -> None:
     _append(line)
 
 
-def _transcript_sizes(index) -> dict[str, int]:
-    return {norm(info.cwd): info.size for info in index.values()}
+def _transcript_sizes() -> dict[str, int]:
+    return {cwd: info.size for cwd, info in
+            discover_mod.transcript_index(need_title=False).items()}
 
 
 def _reporter(args):
@@ -501,8 +502,7 @@ def _deploy_layout(lo, args, captured=None) -> int:
     say = _reporter(args)
     monitors = win32_mod.list_monitors()
     before = discover_mod.census()
-    plan = deploy_mod.plan_deploy(lo, before, monitors, _transcript_sizes(
-        discover_mod.transcript_index(need_title=False)), captured)
+    plan = deploy_mod.plan_deploy(lo, before, monitors, _transcript_sizes(), captured)
 
     if not plan:
         say(f"All {len(list(lo.tabs()))} session(s) already running — nothing to do.")
@@ -558,7 +558,8 @@ def _deploy_layout(lo, args, captured=None) -> int:
         blank=True)
 
     elapsed = time.monotonic() - started_at
-    silent = _never_started(plan, results, discover_mod.census().since(before), elapsed)
+    silent, pending = _not_started(
+        plan, results, discover_mod.census().since(before), elapsed)
     if silent:
         say(f"[reloaded] {len(silent)} tab(s) opened but no session started:",
             blank=True)
@@ -568,7 +569,6 @@ def _deploy_layout(lo, args, captured=None) -> int:
         say("    before it starts. Answer it in the tab - this tool will not")
         say("    answer a security question on your behalf.")
 
-    pending = _still_starting(plan, results, elapsed)
     if pending:
         last = max(d for entry in plan for d in entry.delays)
         say(f"[reloaded] {len(pending)} session(s) still starting; the last "
@@ -578,8 +578,11 @@ def _deploy_layout(lo, args, captured=None) -> int:
     return 1 if failures else 0
 
 
-def _never_started(plan, results, started, elapsed: float) -> list[str]:
-    """Tabs THIS deploy opened whose turn has come and gone without a session.
+def _not_started(plan, results, started, elapsed: float) -> tuple[list[str], list[str]]:
+    """Of the tabs THIS deploy opened: those whose turn has come and gone without
+    a session, and those still waiting for theirs. Both are said, because a
+    restore that launched thirteen sessions and reported nothing about twelve
+    of them reads as one that did nothing.
 
     `started` counts the sessions there are now and were not when it was
     planned (discover.Census.since): per session, so that a directory's Codex
@@ -593,8 +596,11 @@ def _never_started(plan, results, started, elapsed: float) -> list[str]:
     asked to do anything when `execute` returns. Judging it then reported 12
     of 13 tabs as failed five seconds into a forty-eight second start, under
     an explanation about a Codex trust prompt that had not been shown yet.
+    Each is timed from the `wt` that opened it (LaunchResult). The first tab
+    of a window that was never identified has no such time, and has missed no
+    turn: the window's failure is reported by name instead.
 
-    Usually Codex asking whether to trust a directory it has not seen: the tab
+    A turn missed is usually Codex asking whether to trust a directory it has not seen: the tab
     opens, the prompt waits, and no session ever appears. Reported rather than
     answered - it is a security question, and a launcher has no business
     clicking through one for the user.
@@ -608,47 +614,18 @@ def _never_started(plan, results, started, elapsed: float) -> list[str]:
     started", under an explanation about a trust prompt that had nothing to do
     with it. A tab that was never opened cannot have failed to start.
     """
-    return [
-        t.cwd
-        for t, delay, spawned_at in _spawn_offsets(plan, results)
-        if not t.parked  # opened waiting, on purpose
-        and spawned_at is not None
-        and spawned_at + delay + deploy_mod.SESSION_START_ALLOWANCE <= elapsed
-        and not discover_mod.claim_running(started, layout_mod.session_key(t))
-    ]
-
-
-def _spawn_offsets(plan, results):
-    """Each opened tab, with its delay and when its `wt` was actually spawned.
-
-    A window's first tab comes from the call that made the window, its others
-    from those that added them once it was placed (deploy.wt_argvs) - each
-    tab is timed from its own. A window whose HWND was never identified has
-    no spawn time for its first tab, and that tab has had no turn to miss -
-    blaming it would be blaming it for the window's failure, which is
-    reported separately and by name. Tabs whose `wt` could not be spawned at
-    all were never opened, and are left out; that too is reported by name.
-    """
-    out = []
+    silent, waiting = [], []
     for entry, result in zip(plan, results):
-        out += zip(entry.tabs, entry.delays, [result.spawned_at, *result.rest_spawned])
-    return out
-
-
-def _still_starting(plan, results, elapsed: float) -> list[str]:
-    """Tabs whose launch delay has not run out yet.
-
-    Named because the alternative is silence: a restore that launched thirteen
-    sessions and reported nothing about twelve of them reads as one that did
-    nothing.
-    """
-    return [
-        t.cwd
-        for t, delay, spawned_at in _spawn_offsets(plan, results)
-        if not t.parked
-        and (spawned_at is None
-             or spawned_at + delay + deploy_mod.SESSION_START_ALLOWANCE > elapsed)
-    ]
+        for t, delay, spawned_at in zip(entry.tabs, entry.delays,
+                                        [result.spawned_at, *result.rest_spawned]):
+            if t.parked:
+                continue  # opened waiting, on purpose
+            if (spawned_at is None
+                    or spawned_at + delay + deploy_mod.SESSION_START_ALLOWANCE > elapsed):
+                waiting.append(t.cwd)
+            elif not discover_mod.claim_running(started, layout_mod.session_key(t)):
+                silent.append(t.cwd)
+    return silent, waiting
 
 
 def cmd_up(args) -> int:
@@ -788,14 +765,6 @@ def _launch_single_tab(s: _Restarting) -> None:
                         s.size_bytes)
 
 
-def _live_tab_count(hwnd: int) -> int:
-    """How many tabs that window has now, or 0 if it is gone."""
-    try:
-        return len(tabs_mod.list_tab_items(hwnd))
-    except Exception:
-        return 0
-
-
 def _wait_for_session(cwd: str, *, not_pid: int | None = None) -> int | None:
     """Poll for a live session at `cwd`, returning its pid or None on timeout.
 
@@ -806,24 +775,21 @@ def _wait_for_session(cwd: str, *, not_pid: int | None = None) -> int | None:
     as long as the old process stayed alive, which for a timed-out exit is
     indefinitely.
 
-    Nor is the first new pid: it counts once it has stayed the session there
-    for RELAUNCH_SETTLE_SECONDS. Taken at once, a relaunch that died seconds
-    later was reported as restarted, under the pid of the attempt that died
-    rather than of the session that replaced it (#69). The pid returned is
-    the one still there.
+    Nor is the first new pid: it counts once it is RELAUNCH_SETTLE_SECONDS
+    old. Taken at once, a relaunch that died seconds later was reported as
+    restarted, under the pid of the attempt that died rather than of the
+    session that replaced it (#69). By its own age, not from when it was first
+    seen here: several sessions settle together, not one after another.
     """
     key = norm(cwd)
     deadline = time.time() + RELAUNCH_WAIT_SECONDS + RELAUNCH_SETTLE_SECONDS
-    seen, since = None, 0.0
     while True:
-        pid = discover_mod.live_sessions().get(key)
+        census = discover_mod.census()
+        pid = census.live().get(key)
         now = time.time()
-        if pid in (None, not_pid):
-            seen = None
-        elif pid != seen:
-            seen, since = pid, now
-        if seen is not None and now - since >= RELAUNCH_SETTLE_SECONDS:
-            return seen
+        if (pid not in (None, not_pid)
+                and now - census.started[pid] >= RELAUNCH_SETTLE_SECONDS):
+            return pid
         if now >= deadline:
             return None
         time.sleep(RELAUNCH_POLL_SECONDS)
@@ -850,20 +816,13 @@ def cmd_restart_one(args, repos: list[str]) -> int:
     census = discover_mod.census()
     live, crowded = census.live(), census.crowded()
 
-    refusal = _nothing_running_there(cwds, live)
+    refusal = (_nothing_running_there(cwds, live) or _shared_directory(cwds, crowded)
+               or _shared_name(cwds, live))
     if refusal:
         print(refusal)
         return 1
 
-    refusal = _shared_directory(cwds, crowded) or _shared_name(cwds, live)
-    if refusal:
-        print(refusal)
-        return 1
-
-    try:
-        plans = teardown_mod.plan_down(args.repos_root, census=census, only=cwds)
-    except tabs_mod.UIAUnavailable as exc:
-        return _report_uia_unavailable(exc)
+    plans = teardown_mod.plan_down(args.repos_root, census=census, only=cwds)
 
     refusal = _no_tab_to_type_into(cwds, plans)
     if refusal:
@@ -1053,7 +1012,7 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
     asked to quit. See _Restarting for why the order is load-bearing rather
     than merely tidy.
     """
-    sizes = _transcript_sizes(discover_mod.transcript_index(need_title=False))
+    sizes = _transcript_sizes()
     recorded = _recorded_tabs(args)
     handed_off = parked_mod.by_key(parked_mod.load_all())
 
@@ -1061,22 +1020,11 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
     for plan in plans:
         for t in plan.targets:
             key = norm(t.cwd)
-            saved = recorded.get(key)
-            # The kind is the target's, from the census that found it - the
-            # same answer teardown quits it by. The command is read off its
-            # process, and kept only if that process still reads as the same
-            # kind: one that does not is no longer this session, and its
-            # command would relaunch another CLI (see session_launch).
             agent = t.agent.kind
-            kind, command = discover_mod.session_launch(t.pid)
-            if kind != agent:
-                command = ""
+            saved = recorded.get((key, agent))
+            command = discover_mod.session_command(t.pid, t.created)
             read = bool(command)
-            if not read and saved is not None and agent == saved.agent:
-                # The layout lends its command line only to the agent it
-                # recorded it for. A repo that has changed CLI since the last
-                # capture would otherwise hand claude's flags to a Codex tab,
-                # and launcher_command trusts the command over the agent.
+            if not read and saved is not None:
                 command = saved.command
             as_saved = command
             # No other session is running there: a directory with two was
@@ -1196,7 +1144,7 @@ def _relaunch_by_typing(s: _Restarting) -> bool:
         return _await_relaunch(s)
     except relaunch_mod.ShellGone as exc:
         # Gone with its tab: there is no slot left to restart into.
-        if _live_tab_count(s.hwnd) < s.window_tabs:
+        if tabs_mod.tab_count(s.hwnd) < s.window_tabs:
             return _reopen_in_a_new_tab(s)
         print(f"    [warn] could not bring {s.cwd} back ({exc}) — start it by hand")
         return False
@@ -1223,7 +1171,7 @@ def _await_relaunch(s: _Restarting) -> bool:
     # and its loop is at its prompt, below the error. Those need opposite
     # responses, so ask the window rather than inferring from the absent pid:
     # a second tab beside an error message is the worst of both.
-    if _live_tab_count(s.hwnd) >= s.window_tabs:
+    if tabs_mod.tab_count(s.hwnd) >= s.window_tabs:
         print(f"    [warn] {s.cwd} did not come back, but still has its tab — "
               "read the error in that window rather than opening another")
         return False
@@ -1313,10 +1261,7 @@ def cmd_restart(args) -> int:
     if _restore_in_flight(args):
         return 1
 
-    try:
-        lo, path, census, title_map, captured = _capture_layout(args)
-    except tabs_mod.UIAUnavailable as exc:
-        return _report_uia_unavailable(exc)
+    lo, path, census, title_map, captured = _capture_layout(args)
 
     if not lo.windows:
         print("No agent sessions found — nothing to restart.")
@@ -1360,14 +1305,10 @@ def cmd_restart(args) -> int:
     if not _save_capture(lo, path, args, writer="restart"):
         return 1
 
-    try:
-        # The relaunch is worked out first, and only what it starts again is
-        # exited.
-        plans = teardown_mod.plan_down(
-            args.repos_root, census=census, title_map=title_map,
-            returning=deploy_mod.brought_back(lo, census, captured))
-    except tabs_mod.UIAUnavailable as exc:
-        return _report_uia_unavailable(exc)
+    # The relaunch is worked out first, and only what it starts again is exited.
+    plans = teardown_mod.plan_down(
+        args.repos_root, census=census, title_map=title_map,
+        returning=deploy_mod.brought_back(lo, census, captured))
 
     _announce_quit(plans)
     down_result = teardown_mod.execute_down(plans)
@@ -1382,10 +1323,7 @@ def cmd_restart(args) -> int:
 
 
 def cmd_down(args) -> int:
-    try:
-        plans = teardown_mod.plan_down(args.repos_root)
-    except tabs_mod.UIAUnavailable as exc:
-        return _report_uia_unavailable(exc)
+    plans = teardown_mod.plan_down(args.repos_root)
 
     if not plans:
         print("No session in a tab it can be told by — nothing to exit.")
@@ -1520,7 +1458,7 @@ def _on_shared_server(census) -> list:
         for pid, kind in census.found[cwd]:
             if not agents_mod.for_kind(kind).own_server_flag:
                 continue
-            command = discover_mod.session_command(pid)
+            command = discover_mod.session_command(pid, census.started[pid])
             if command and agents_mod.own_server(kind, command) != command:
                 out.append((cwd, kind))
     return out
@@ -1624,7 +1562,8 @@ def _print_status(s: _Status) -> None:
 
 
 def _recorded_tabs(args) -> dict:
-    """The saved layout's tab per repo, by normalized directory.
+    """The saved layout's tab per session (layout.session_key): a directory's
+    Codex tab is never lent its Claude tab's command line.
 
     The fallback for a session whose live process cannot be read. Empty when
     there is no layout, or none can be parsed - callers then fall back again,
@@ -1636,11 +1575,11 @@ def _recorded_tabs(args) -> dict:
     lo = _saved_layout(layout_path(args.layout))
     if lo is None:
         return {}
-    # First match wins, not last: a directory can have several tabs, and a dict
+    # First match wins, not last: a session can have several tabs, and a dict
     # comprehension would quietly read the last.
     out: dict = {}
     for t in lo.tabs():
-        out.setdefault(norm(t.cwd), t)
+        out.setdefault(layout_mod.session_key(t), t)
     return out
 
 
@@ -1662,12 +1601,13 @@ def cmd_open(args) -> int:
               f"back, or `reloaded unpark {args.repo}` first.")
         return 1
 
-    sizes = _transcript_sizes(discover_mod.transcript_index(need_title=False))
+    sizes = _transcript_sizes()
     # Nothing is running to read the kind off, so the saved layout is the
     # only record of what this repo runs, and of which conversation. Absent
     # from it, or no layout at all, means Claude Code - which is what every
     # repo meant before a second kind existed.
-    tab = _recorded_tabs(args).get(norm(cwd)) or layout_mod.Tab(cwd)
+    tab = next((t for (saved, _kind), t in _recorded_tabs(args).items()
+                if saved == norm(cwd)), layout_mod.Tab(cwd))
     argv = deploy_mod.open_tab(tab, sizes.get(norm(cwd), 0), launch=not args.dry_run)
 
     if args.dry_run:
@@ -1706,10 +1646,7 @@ def cmd_edit(args) -> int:
         # editor does, and `s` persists it just the same.
         if _restore_in_flight(args):
             return 1
-        try:
-            lo, path, *_ = _capture_layout(args)
-        except tabs_mod.UIAUnavailable as exc:
-            return _report_uia_unavailable(exc)
+        lo, path, *_ = _capture_layout(args)
         if not lo.windows:
             print("No agent sessions found. Open some sessions first.")
             return 1
@@ -1803,6 +1740,8 @@ def main(argv: list[str] | None = None) -> int:
         return _dispatch(args)
     except SystemExit:
         raise
+    except tabs_mod.UIAUnavailable as exc:
+        return _report_uia_unavailable(exc)
     except BaseException:
         return _report_crash(args)
 

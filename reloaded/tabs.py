@@ -159,6 +159,14 @@ def tab_titles(hwnd: int) -> list[str]:
     return [title for title, _item in list_tab_items(hwnd) if title]
 
 
+def tab_count(hwnd: int) -> int:
+    """How many tabs that window has now, or 0 if it is gone or unreadable."""
+    try:
+        return len(list_tab_items(hwnd))
+    except Exception:
+        return 0
+
+
 def close_tab(tab_item) -> bool:
     """Close one tab by invoking its own Close Tab button.
 

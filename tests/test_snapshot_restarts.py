@@ -5,10 +5,10 @@ teardown quits the session by it. The command has three sources, each knowing
 strictly less than the one before: the live process, then the saved layout,
 then the kind's own default.
 
-The agent and the command are ONE fact about ONE process, so they are read
-together and fall back together. Split apart they can be sourced from
-different places and produce a pair that never existed - agent "codex"
-carrying a command line that runs claude, or the reverse. Teardown picks its
+The agent and the command are ONE fact about ONE process: the command is read
+off the very process the census named the kind of, or lent by a tab saved for
+that kind. Sourced from different places they make a pair that never existed -
+agent "codex" carrying a command line that runs claude, or the reverse. Teardown picks its
 quit keystrokes from the agent while launcher_command picks the invocation
 from the command, so a mismatched pair interrupts one CLI and relaunches the
 other. That is the exact failure this branch exists to prevent, arrived at
@@ -36,11 +36,11 @@ def _plans(kind):
 def sources(monkeypatch):
     """What a restart can learn about a session.
 
-    `kind` is the target's, from the census. `live` is the pair
-    session_launch returns from one process - both or neither. `saved` is the
-    same pair, as the layout on disk has it.
+    `kind` is the target's, from the census. `live` is the command read off
+    its process, "" where it cannot be, and `asked` the processes it was asked
+    of. `saved` is the (kind, command) of each tab the layout has there.
     """
-    state = {"kind": "claude", "live": ("", ""), "saved": None}
+    state = {"kind": "claude", "live": "", "asked": [], "saved": []}
 
     monkeypatch.setattr(main_mod.discover_mod, "transcript_index",
                         lambda *a, **k: {})
@@ -48,16 +48,16 @@ def sources(monkeypatch):
         10, "pwsh.exe", 1.0, "pwsh -NoExit -Command $rlV=2; claude"))
     monkeypatch.setattr(main_mod.discover_mod, "census",
                         lambda: pytest.fail("a second walk for a kind the target carries"))
-    monkeypatch.setattr(main_mod.discover_mod, "session_launch",
-                        lambda pid: state["live"])
+    monkeypatch.setattr(main_mod.discover_mod, "session_command",
+                        lambda *process: state["asked"].append(process) or state["live"])
     return state
 
 
 def _snapshot(sources) -> main_mod._Restarting:
     if sources["saved"]:
-        agent, command = sources["saved"]
         save(make_layout([make_window([0, 0, 800, 600], [
-            Tab(cwd=CWD.upper(), agent=agent, command=command)])]), layout_path("default"))
+            Tab(cwd=CWD.upper(), agent=agent, command=command)
+            for agent, command in sources["saved"]])]), layout_path("default"))
     return main_mod._snapshot_restarts(_plans(sources["kind"]), cli_args())[0]
 
 
@@ -69,29 +69,38 @@ def _script(s) -> str:
 
 def test_the_live_process_wins(sources):
     sources["kind"] = "codex"
-    sources["live"] = ("codex", "codex resume --last")
-    sources["saved"] = ("codex", "codex resume")
+    sources["live"] = "codex resume --last"
+    sources["saved"] = [("codex", "codex resume")]
 
     s = _snapshot(sources)
 
     assert (s.agent, s.command) == ("codex", "codex resume --last")
+    assert sources["asked"] == [(111, 0.0)]  # by its start time: pids are reused
 
 
 def test_the_layout_fills_in_an_unreadable_process(sources):
     """Nothing could be read off the pid, but the census named the kind."""
     sources["kind"] = "codex"
-    sources["saved"] = ("codex", "codex resume --last")
+    sources["saved"] = [("codex", "codex resume --last")]
 
     s = _snapshot(sources)
 
     assert (s.agent, s.command) == ("codex", "codex resume --last")
+
+
+def test_the_layout_lends_the_command_of_the_tab_of_that_kind(sources):
+    """Not of the first tab saved for the directory, whose kind it was not."""
+    sources["kind"] = "codex"
+    sources["saved"] = [("claude", "claude --continue"), ("codex", "codex resume --last")]
+
+    assert _snapshot(sources).command == "codex resume --last"
 
 
 def test_a_layout_that_disagrees_about_the_kind_lends_nothing(sources):
     """The repo has changed CLI since the last capture. Its old command line
     describes a different agent, and launcher_command would run it."""
     sources["kind"] = "codex"
-    sources["saved"] = ("claude", "claude --dangerously-skip-permissions")
+    sources["saved"] = [("claude", "claude --dangerously-skip-permissions")]
 
     s = _snapshot(sources)
 
@@ -106,28 +115,13 @@ def test_the_layout_does_not_override_the_targets_kind(sources):
     keys. Trusting a layout that calls it codex would then relaunch claude's
     tab as codex."""
     sources["kind"] = "claude"
-    sources["live"] = ("claude", "claude --continue")
-    sources["saved"] = ("codex", "codex resume --last")
+    sources["live"] = "claude --continue"
+    sources["saved"] = [("codex", "codex resume --last")]
 
     s = _snapshot(sources)
 
     assert s.agent == "claude", "the layout overrode what the census said"
     assert s.command == "claude --continue"
-
-
-def test_a_command_read_off_another_kind_is_not_this_sessions(sources):
-    """The census found a Codex session at this pid; the pid now reads as
-    claude. Windows reuses pids, so that is another process - and its command
-    line, paired with the codex kind teardown quits by, is the mismatched pair
-    this module exists to prevent."""
-    sources["kind"] = "codex"
-    sources["live"] = ("claude", "claude --dangerously-skip-permissions")
-
-    s = _snapshot(sources)
-
-    assert s.agent == "codex"
-    assert s.command == ""
-    assert "claude" not in _script(s)
 
 
 def test_nothing_read_leaves_the_kinds_default(sources):
@@ -139,7 +133,7 @@ def test_nothing_read_leaves_the_kinds_default(sources):
 def test_everything_is_read_before_anything_is_asked_to_quit(sources):
     """The whole point of the record. Stated as a test so it cannot quietly
     stop being true: the snapshot is complete when it is returned."""
-    sources["live"] = ("codex", "codex resume --last")
+    sources["live"] = "claude --continue"
 
     s = _snapshot(sources)
 

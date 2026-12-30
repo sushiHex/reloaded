@@ -209,6 +209,11 @@ def _kernel_table(what: str, size: int, query):
     return buf, min(needed.value, size)
 
 
+def epoch_seconds(filetime: int) -> float:
+    """A Windows file time as time.time() counts."""
+    return (filetime - _FILETIME_EPOCH) / 1e7
+
+
 def process_table() -> dict[int, Proc]:
     """Every process on the machine: pid -> (parent pid, image name, created).
 
@@ -217,8 +222,10 @@ def process_table() -> dict[int, Proc]:
     126 of them, 3.3s of a 4.5s `status`. This is that same list, read once,
     with the creation times that tell a live parent from a reused pid.
     """
+    # Room for twice the processes measured here (2.3 MB at 1,222): too small,
+    # and the kernel builds the whole list again.
     buf, written = _kernel_table(
-        "NtQuerySystemInformation", 1 << 21, lambda *args: _ntdll.NtQuerySystemInformation(
+        "NtQuerySystemInformation", 1 << 22, lambda *args: _ntdll.NtQuerySystemInformation(
             _SYSTEM_PROCESS_INFORMATION_CLASS, *args))
 
     table: dict[int, Proc] = {}
@@ -235,7 +242,7 @@ def process_table() -> dict[int, Proc]:
         name = ctypes.wstring_at(image.Buffer, image.Length // 2) if image.Buffer else ""
         table[info.UniqueProcessId or 0] = Proc(
             info.InheritedFromUniqueProcessId or 0, name,
-            (info.CreateTime - _FILETIME_EPOCH) / 1e7)
+            epoch_seconds(info.CreateTime))
         if not info.NextEntryOffset:
             return table
         offset += info.NextEntryOffset
@@ -454,6 +461,16 @@ FOREGROUND_SETTLE_SECONDS = 1.0
 FOREGROUND_POLL_SECONDS = 0.01
 
 
+def wait_until(done, seconds: float, poll: float = 0.1) -> bool:
+    """Whether `done()` comes true within `seconds`."""
+    deadline = time.monotonic() + seconds
+    while not done():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(poll)
+    return True
+
+
 def set_foreground(hwnd: int) -> bool:
     """Bring a window to the foreground and verify it actually happened.
 
@@ -478,16 +495,12 @@ def set_foreground(hwnd: int) -> bool:
     if not _wt_class(hwnd):
         return False
     _u32.SetForegroundWindow(wintypes.HWND(hwnd))
-    deadline = time.monotonic() + FOREGROUND_SETTLE_SECONDS
     # GetForegroundWindow.restype is set to HWND above so this compares
     # correctly regardless of the handle's sign bit - left as plain c_int
     # (ctypes' default), a HWND with bit 31 set would read back negative and
     # never equal the positive hwnd, always reporting failure.
-    while _u32.GetForegroundWindow() != hwnd:
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(FOREGROUND_POLL_SECONDS)
-    return True
+    return wait_until(lambda: _u32.GetForegroundWindow() == hwnd,
+                      FOREGROUND_SETTLE_SECONDS, FOREGROUND_POLL_SECONDS)
 
 
 def is_foreground(hwnd: int) -> bool:
@@ -539,24 +552,13 @@ def close_window(hwnd: int) -> bool:
         return False
     if not _u32.PostMessageW(wintypes.HWND(hwnd), WM_CLOSE, 0, 0):
         return False
-    return not _survives(hwnd)
+    return wait_until(lambda: not is_wt_window(hwnd), CLOSE_SETTLE_SECONDS)
 
 
 # How long to give a window to act on WM_CLOSE before calling it a refusal.
 # A window that is going to close does so promptly; one holding a confirmation
 # prompt never will, and waiting longer only delays an accurate answer.
 CLOSE_SETTLE_SECONDS = 1.0
-CLOSE_POLL_SECONDS = 0.1
-
-
-def _survives(hwnd: int) -> bool:
-    """Whether the window is still there shortly after being asked to close."""
-    deadline = time.time() + CLOSE_SETTLE_SECONDS
-    while time.time() < deadline:
-        if not is_wt_window(hwnd):
-            return False
-        time.sleep(CLOSE_POLL_SECONDS)
-    return is_wt_window(hwnd)
 
 
 class Placed(NamedTuple):

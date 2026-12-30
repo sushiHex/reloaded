@@ -243,7 +243,7 @@ def test_a_tab_with_a_thread_launches_into_it():
     ([], ""),
 ])
 def test_capture_records_the_thread_only_when_it_is_the_only_one(monkeypatch, held, expected):
-    monkeypatch.setattr(discover_mod, "session_command", lambda pid: "codex resume --last")
+    monkeypatch.setattr(discover_mod, "session_command", lambda *a: "codex resume --last")
     monkeypatch.setattr(discover_mod, "held_threads", lambda pid, kind: held)
     lo = capture_mod.build_layout(
         [{"titles": ["app"], "rect": [0, 0, 100, 100]}], MONITORS, {},

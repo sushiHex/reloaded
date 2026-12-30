@@ -17,7 +17,7 @@ import reloaded.deploy as deploy_mod
 import reloaded.discover as discover_mod
 import reloaded.readiness as readiness_mod
 import reloaded.win32 as win32_mod
-from conftest import cli_args, make_layout, make_window, MONITORS
+from conftest import cli_args, make_layout, make_window, MONITORS, park
 from reloaded.layout import Tab, save
 from reloaded.paths import layout_path, parked_record
 
@@ -62,9 +62,7 @@ def machine(tmp_path, monkeypatch, fake_processes):
     fake_processes.add(10, "pwsh.exe")  # the shell "open" waits in
     for name, shell in (("open", 10), ("closed", 11), ("closed-gone", 12)):
         cwd = str(tmp_path / name)
-        parked_record(cwd, "codex").write_text(json.dumps({
-            "cwd": cwd, "agent": "codex", "command": "codex resume --last",
-            "shell_pid": shell, "shell_created": shell * 1000}), encoding="utf-8")
+        park(cwd, pid=shell, created=shell)
     monkeypatch.setattr(win32_mod, "list_monitors", lambda: MONITORS)
     monkeypatch.setattr(readiness_mod, "check_wt_version", lambda: (True, "ok"))
     save(make_layout([make_window([0, 0, 800, 600], [

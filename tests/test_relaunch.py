@@ -794,24 +794,6 @@ def test_a_marker_that_will_not_delete_still_brings_it_back(helper, monkeypatch)
     assert helper["typed"] == [(10, _line())]
 
 
-class _Gone(Exception):
-    pass
-
-
-@pytest.mark.parametrize("error, alive", [(_Gone, False), (PermissionError, True)])
-def test_only_a_missing_process_counts_as_ended(monkeypatch, error, alive):
-    """Read as ended, a session that merely could not be inspected would get
-    a command written into its prompt. Read as alive, the wait runs out and
-    nothing is written."""
-    def _process(pid):
-        raise error()
-
-    monkeypatch.setattr(discover_mod, "_ps", lambda: types.SimpleNamespace(
-        Process=_process, NoSuchProcess=_Gone))
-
-    assert relaunch_mod._alive(20, 1.0) is alive
-
-
 def test_nothing_is_written_to_a_shell_that_is_gone(helper):
     helper["machine"].end(10)
 

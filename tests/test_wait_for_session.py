@@ -8,26 +8,35 @@ reported as a restart all the same.
 """
 from __future__ import annotations
 
+import time
+
 import pytest
 
 import reloaded.__main__ as main_mod
-from reloaded.paths import norm
+import reloaded.discover as discover_mod
 
 CWD = r"C:\repos\alpha"
 OLD = 111
 
 
+class Script(list):
+    def __init__(self):
+        self.started = {}
+
+
 @pytest.fixture
 def polls(monkeypatch, fake_clock):
-    """`live_sessions` answers from a script, one entry per poll, the last
-    repeating; each poll's sleep advances the fake clock. Returns the script."""
-    script: list = []
+    """The census answers from a script, one pid per poll, the last repeating;
+    each poll's sleep advances the fake clock. A pid starts at the first poll
+    that shows it, or when the script's `started` says. Returns the script."""
+    script = Script()
 
-    def live():
+    def census():
         pid = script.pop(0) if len(script) > 1 else script[0]
-        return {} if pid is None else {norm(CWD): pid}
+        return discover_mod.Census.of([] if pid is None else [discover_mod.Session(
+            pid, CWD, "claude", script.started.setdefault(pid, time.time()), None)])
 
-    monkeypatch.setattr(main_mod.discover_mod, "live_sessions", live)
+    monkeypatch.setattr(main_mod.discover_mod, "census", census)
     monkeypatch.setattr(main_mod, "RELAUNCH_POLL_SECONDS", 1.0)
     monkeypatch.setattr(main_mod, "RELAUNCH_SETTLE_SECONDS", 5.0)
     monkeypatch.setattr(main_mod, "RELAUNCH_WAIT_SECONDS", 20.0)
@@ -56,3 +65,14 @@ def test_a_session_that_stays_is_confirmed(polls):
     polls += [OLD, 222]
 
     assert main_mod._wait_for_session(CWD, not_pid=OLD) == 222
+
+
+def test_a_session_that_has_been_up_that_long_is_confirmed_at_once(polls, fake_clock):
+    """The wait was counted from when each was first asked about, so a restart
+    of six took thirty seconds more after all six were back."""
+    polls += [222]
+    polls.started[222] = time.time() - 5.0
+    asked = time.time()
+
+    assert main_mod._wait_for_session(CWD, not_pid=OLD) == 222
+    assert time.time() == asked

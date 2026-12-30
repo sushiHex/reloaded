@@ -34,7 +34,7 @@ from .capture import resolve_tab
 from .paths import norm, shell_marker, write_atomic
 
 EXIT_TIMEOUT_SECONDS = 20.0
-EXIT_POLL_SECONDS = 0.5
+EXIT_POLL_SECONDS = 0.1
 # If a session hasn't exited by this far into EXIT_TIMEOUT_SECONDS, resend
 # the exit keystrokes once. Covers Claude Code's own /exit confirmation when
 # background agents are still running for that session - a warning the
@@ -286,19 +286,6 @@ def _send_exit(hwnd: int, target: Target, *, dismiss_overlay: bool = True,
     return Sent(reached=True, keys=keys, alive=alive)
 
 
-def _still_has_tabs(hwnd: int) -> bool:
-    """Whether that window still holds any tab, asked right now.
-
-    False when the window is gone, and false when it cannot be read: an
-    unreadable window is not evidence that something is in it, and this only
-    ever gates *not* closing.
-    """
-    try:
-        return bool(tabs.list_tab_items(hwnd))
-    except Exception:
-        return False
-
-
 def execute_down(
     plans: list[WindowPlan],
     log=print,
@@ -352,7 +339,7 @@ def execute_down(
                 (exited if ended else timed_out).append((t.title, t.cwd))
                 if ended:
                     gone.append(t)
-            emptied = _close_if_emptied(plan, gone, close_emptied, log)
+            emptied = close_emptied and _close_if_emptied(plan, gone, log)
             (closed if emptied else left_open).append(plan.hwnd)
     finally:
         for stop in filter(None, stops):
@@ -468,15 +455,11 @@ def _exit_one(hwnd: int, t: Target, log, before_exit) -> bool:
     return True
 
 
-def _close_if_emptied(plan: WindowPlan, gone: list[Target], close_emptied: bool,
-                      log) -> bool:
+def _close_if_emptied(plan: WindowPlan, gone: list[Target], log) -> bool:
     """Close what `plan`'s window no longer needs, once its targets have been
     asked: the tabs of the sessions in `gone`, and the window itself when
     every tab in it was a target and every target is gone. Whether the window
     is closed now - False leaves it open."""
-    if not close_emptied:
-        return False
-
     # A tab running the loop closes itself, told to by _write_stop. One
     # started by hand does not - its shell is a plain interactive prompt - so
     # `down` used to leave a dead tab where a session had been. Closed through
@@ -494,7 +477,8 @@ def _close_if_emptied(plan: WindowPlan, gone: list[Target], close_emptied: bool,
         log(f"    left window 0x{plan.hwnd:X} open - it has tabs this "
             "teardown did not touch")
         return False
-    if _still_has_tabs(plan.hwnd):
+    # An unreadable window is no evidence that something is in it.
+    if tabs.tab_count(plan.hwnd):
         # total_tabs was counted when the plan was built, and teardown can
         # spend EXIT_TIMEOUT_SECONDS on every target since. A tab opened in
         # that window in the meantime - by the user, by `reloaded open`, by a

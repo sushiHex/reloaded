@@ -62,9 +62,9 @@ def test_a_tab_whose_turn_passed_without_a_session_is_named(tabs, up, elapsed, s
     plan = staggered_plan(tabs)
     waiting = [r for r in (f"r{i}" for i in range(tabs)) if r not in up and r not in silent]
 
-    assert main_mod._never_started(plan, _opened(plan), _started(*_tabs(*up)), elapsed) == [
+    assert main_mod._not_started(plan, _opened(plan), _started(*_tabs(*up)), elapsed)[0] == [
         rf"C:\repos\{r}" for r in silent]
-    assert main_mod._still_starting(plan, _opened(plan), elapsed) == [
+    assert main_mod._not_started(plan, _opened(plan), Counter(), elapsed)[1] == [
         rf"C:\repos\{r}" for r in waiting]
 
 
@@ -74,7 +74,7 @@ def test_only_the_tabs_this_deploy_opened_are_judged():
     plan = [_window("w1", 0)]
     plan[0].skipped, plan[0].missing = _tabs("running"), _tabs("gone")
 
-    assert main_mod._never_started(plan, _opened(plan), Counter(), 10_000) == [r"C:\repos\w1-0"]
+    assert main_mod._not_started(plan, _opened(plan), Counter(), 10_000)[0] == [r"C:\repos\w1-0"]
 
 
 # ── judged from the call that opened it ──────────────────────────────────
@@ -100,7 +100,7 @@ def test_a_tab_is_judged_from_its_own_windows_spawn(slow):
 
     # The spawn, not the end of the twenty-second hunt for the window.
     assert [r.spawned_at for r in results] == [0.0, 20.0]
-    assert main_mod._never_started(plan, results, Counter(), 30.0) == [r"C:\repos\w1-0"]
+    assert main_mod._not_started(plan, results, Counter(), 30.0)[0] == [r"C:\repos\w1-0"]
 
 
 def test_captures_are_held_off_again_after_every_spawn(slow, monkeypatch, fake_clock):
@@ -128,7 +128,7 @@ def test_a_window_that_never_launched_judges_nothing(slow, monkeypatch):
     results = deploy_mod.execute(plan)
 
     assert results[0].spawned_at is None
-    assert main_mod._never_started(plan, results, Counter(), 10_000) == []
+    assert main_mod._not_started(plan, results, Counter(), 10_000)[0] == []
 
 
 @pytest.mark.parametrize("rest, silent, starting", [
@@ -146,9 +146,9 @@ def test_a_windows_other_tabs_are_timed_from_the_call_that_added_them(rest, sile
     entry = _window("w1", 0, 4, 8)
     results = [LaunchResult("w1", hwnd=1, placed=True, spawned_at=0.0, **rest)]
 
-    assert main_mod._never_started([entry], results, Counter(), 30.0) == [
+    assert main_mod._not_started([entry], results, Counter(), 30.0)[0] == [
         rf"C:\repos\{n}" for n in silent]
-    assert main_mod._still_starting([entry], results, 30.0) == [
+    assert main_mod._not_started([entry], results, Counter(), 30.0)[1] == [
         rf"C:\repos\{n}" for n in starting]
 
 

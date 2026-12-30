@@ -10,7 +10,6 @@ import dataclasses
 import importlib.util
 import json
 import pathlib
-import sys
 import types
 
 import pytest
@@ -19,7 +18,7 @@ import reloaded.agents as agents_mod
 import reloaded.layout as layout_mod
 import reloaded.tabs as tabs_mod
 import reloaded.win32 as win32_mod
-from conftest import make_layout, make_window, SelectableTab
+from conftest import make_layout, make_window
 
 _PATH = pathlib.Path(__file__).resolve().parents[1] / "tools" / "smoke.py"
 _spec = importlib.util.spec_from_file_location("smoke", _PATH)
@@ -65,14 +64,17 @@ def test_a_key_the_fake_cannot_read_is_refused(key):
 
 
 @pytest.fixture
-def run(monkeypatch, tmp_path):
+def run(monkeypatch, tmp_path_factory):
     """A finished run of one repo, `alpha`, with nothing left running; and
-    Claude's folders, written by the test."""
-    root = tmp_path / "reloaded-smoke"
-    monkeypatch.setattr(smoke, "HOME", tmp_path)
+    Claude's folders, written by the test. Under a short name: Claude's folder
+    for a repo has the repo's whole path in its name, and the two together
+    passed Windows' 248 characters under a `tmp_path`."""
+    home = tmp_path_factory.mktemp("s")
+    root = home / "reloaded-smoke"
+    monkeypatch.setattr(smoke, "HOME", home)
     monkeypatch.setattr(smoke, "ROOT", root)
     monkeypatch.setattr(smoke, "BACKUP", root / ".backup" / "default.json")
-    claude = dataclasses.replace(agents_mod.CLAUDE, sessions_dir=str(tmp_path / "projects"))
+    claude = dataclasses.replace(agents_mod.CLAUDE, sessions_dir=str(home / "projects"))
     monkeypatch.setattr(agents_mod, "CLAUDE", claude)
     monkeypatch.setitem(agents_mod.AGENTS, "claude", claude)
     alpha = root / "alpha"
@@ -98,7 +100,7 @@ def run(monkeypatch, tmp_path):
         smoke.layout_path().write_text(default(*live), encoding="utf-8")
 
     layouts([], [])
-    return types.SimpleNamespace(root=root, alpha=alpha, beside=tmp_path,
+    return types.SimpleNamespace(root=root, alpha=alpha, beside=home,
                                  converse=converse, layouts=layouts)
 
 
@@ -153,23 +155,18 @@ def test_smoke_tabs_alone_do_not(run):
 
 
 @pytest.fixture
-def desk(monkeypatch, fake_clock):
-    """A tab that selects, a window that has focus, and a uiautomation that
-    records what was typed instead of typing it."""
+def desk(monkeypatch, fake_desktop):
+    """fake_desktop, with alpha's tab in it."""
     monkeypatch.delenv("MSYSTEM", raising=False)
-    typed = []
-    fake = types.SimpleNamespace(SendKeys=lambda key, *a, **k: typed.append(key))
-    monkeypatch.setitem(sys.modules, "uiautomation", fake)
-    monkeypatch.setattr(win32_mod, "set_foreground", lambda hwnd: True)
-    item = SelectableTab()
+    [item] = fake_desktop.window(0x1234, "alpha")
     monkeypatch.setattr(smoke, "_tab", lambda repo: (0x1234, item))
-    return types.SimpleNamespace(typed=typed, item=item)
+    return fake_desktop
 
 
 def test_each_press_is_sent_on_its_own(desk, capsys):
     smoke.keys("alpha", "/exit", "{Enter}")
 
-    assert desk.typed == ["/exit", "{Enter}"]
+    assert desk.keys() == ["/exit", "{Enter}"]
     assert "sent ['/exit', '{Enter}']" in capsys.readouterr().out
 
 
@@ -178,7 +175,7 @@ def test_nothing_is_sent_to_a_tab_that_will_not_select(desk, monkeypatch):
 
     with pytest.raises(SystemExit, match="nothing sent"):
         smoke.keys("alpha", "/exit")
-    assert desk.typed == []
+    assert desk.keys() == []
 
 
 def test_focus_is_asked_again_before_every_key(desk, monkeypatch):
@@ -189,19 +186,15 @@ def test_focus_is_asked_again_before_every_key(desk, monkeypatch):
 
     with pytest.raises(SystemExit, match="1 key"):
         smoke.keys("alpha", "/exit", "{Enter}")
-    assert desk.typed == ["/exit"]
+    assert desk.keys() == ["/exit"]
 
 
-def test_selection_is_asked_again_before_every_key(desk, monkeypatch):
-    def deselect(key, *a, **k):
-        desk.typed.append(key)
-        desk.item.selected = False
-
-    sys.modules["uiautomation"].SendKeys = deselect
+def test_selection_is_asked_again_before_every_key(desk):
+    desk.on_key(lambda tab, key: desk.selected.clear())
 
     with pytest.raises(SystemExit):
         smoke.keys("alpha", "{Ctrl}c", "{Ctrl}c")
-    assert desk.typed == ["{Ctrl}c"]
+    assert desk.keys() == ["{Ctrl}c"]
 
 
 def test_git_bash_is_refused_before_anything_is_aimed(desk, monkeypatch):
@@ -214,7 +207,7 @@ def test_git_bash_is_refused_before_anything_is_aimed(desk, monkeypatch):
     for press in ("/exit", "D:/Tools/MSYS/exit"):
         with pytest.raises(SystemExit, match="PowerShell"):
             smoke.keys("alpha", press)
-    assert desk.typed == []
+    assert desk.keys() == []
 
 
 def test_setup_leaves_a_root_it_did_not_make(run, capsys):
@@ -264,14 +257,14 @@ def test_a_teardown_a_fixture_held_open_can_be_run_again(run, monkeypatch, fake_
     assert not run.root.exists()
 
 
-def test_setup_makes_nothing_outside_its_root(run, tmp_path):
+def test_setup_makes_nothing_outside_its_root(run):
     smoke.shutil.rmtree(run.root)
     smoke.layout_path("smoke").unlink()
 
     with pytest.raises(SystemExit, match="is not under"):
         smoke.setup("--real", "../elsewhere:claude")
 
-    assert not (tmp_path / "elsewhere").exists() and not run.root.exists()
+    assert not (run.beside / "elsewhere").exists() and not run.root.exists()
 
 
 def test_teardown_waits_for_a_session_moved_to_the_background(run, fake_processes):

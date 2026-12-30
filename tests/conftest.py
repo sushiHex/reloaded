@@ -19,6 +19,7 @@ and a test that forgets gets a loud error instead of a wrecked desktop.
 """
 import functools
 import itertools
+import json
 import os
 import pathlib
 import re
@@ -47,6 +48,7 @@ import reloaded.win32 as win32_mod  # noqa: E402
 from fakes import install_processes  # noqa: E402
 from reloaded.agents import AGENTS  # noqa: E402
 from reloaded.layout import LAYOUT_VERSION, Layout, Monitor, Tab, Window  # noqa: E402
+from reloaded.paths import parked_record  # noqa: E402
 
 # Should a script ever get past _guarded_popen, the task it changes is not the
 # user's. Before any test module imports the name.
@@ -446,17 +448,13 @@ PRIMARY = r"\\.\DISPLAY1"
 MONITORS = [Monitor(device=PRIMARY, primary=True, work=[0, 0, 2560, 1392], dpi=96)]
 
 
-def make_window(rect, tabs, state="normal", monitor=PRIMARY, dpi=96) -> Window:
-    return Window(monitor=monitor, rect=rect, state=state, dpi=dpi, tabs=tabs)
+def make_window(rect, tabs) -> Window:
+    return Window(monitor=PRIMARY, rect=rect, state="normal", dpi=96, tabs=tabs)
 
 
-def make_layout(windows, monitors=None, saved_ts="t") -> Layout:
-    return Layout(
-        version=LAYOUT_VERSION,
-        saved_ts=saved_ts,
-        monitors=list(MONITORS if monitors is None else monitors),
-        windows=windows,
-    )
+def make_layout(windows) -> Layout:
+    return Layout(version=LAYOUT_VERSION, saved_ts="t", monitors=list(MONITORS),
+                  windows=windows)
 
 
 def one_window_layout(*repos) -> Layout:
@@ -479,9 +477,9 @@ def sessions_at(live: dict, kind: str = "claude") -> list:
     return [discover_mod.Session(pid, cwd, kind, 0.0, None) for cwd, pid in live.items()]
 
 
-def census_of(live: dict, kind: str = "claude"):
-    """The discover.Census of `sessions_at(live, kind)`."""
-    return discover_mod.Census.of(sessions_at(live, kind))
+def census_of(live: dict):
+    """The discover.Census of `sessions_at(live)`."""
+    return discover_mod.Census.of(sessions_at(live))
 
 
 def target(title, cwd, pid, item, kind="claude", created=0.0):
@@ -491,6 +489,13 @@ def target(title, cwd, pid, item, kind="claude", created=0.0):
     import reloaded.teardown as teardown_mod
 
     return teardown_mod.Target(title, cwd, pid, item, agents_mod.for_kind(kind), created)
+
+
+def park(cwd, agent="codex", command="codex resume --last", pid=4242, created=0.0):
+    """The record the tab of shell `pid`, started at `created`, wrote when parked."""
+    parked_record(cwd, agent).write_text(json.dumps({
+        "cwd": cwd, "agent": agent, "command": command,
+        "shell_pid": pid, "shell_created": int(created * 1000)}), encoding="utf-8")
 
 
 def staggered_plan(n):
@@ -523,25 +528,6 @@ class OpaqueTab:
     Nothing about it is read. Code that does try gets an AttributeError, the
     same as from a tab element that has gone away.
     """
-
-
-class SelectableTab:
-    """A UIA tab element with a selection pattern and nothing else: selected
-    unless told otherwise, and Select() selects it."""
-
-    def __init__(self, selected=True):
-        self.selected = selected
-
-    def GetSelectionItemPattern(self):
-        tab = self
-
-        class _P:
-            IsSelected = property(lambda _self: tab.selected)
-
-            def Select(_self):
-                tab.selected = True
-
-        return _P()
 
 
 def drive_editor(monkeypatch, layout, path, commands, *, ending=("q", "y"),
