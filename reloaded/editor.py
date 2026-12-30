@@ -28,11 +28,11 @@ def _live_agent(cwd: str) -> tuple[str, str]:
     so a repo that is NOT open can be added.
     """
     try:
-        pid = discover_mod.live_sessions().get(norm(cwd))
-        if pid is None:
+        census = discover_mod.census()
+        if norm(cwd) not in census.found:
             return agents_mod.DEFAULT_KIND, ""
-        kind, command = discover_mod.session_launch(pid)
-        return kind or agents_mod.DEFAULT_KIND, command
+        pid, kind = census.found[norm(cwd)][-1]
+        return kind, discover_mod.session_command(pid, census.started[pid])
     except Exception:
         return agents_mod.DEFAULT_KIND, ""
 

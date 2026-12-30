@@ -471,21 +471,6 @@ def test_the_new_window_is_identified_by_its_first_tab_only(monkeypatch):
     assert seen == ["a"]
 
 
-def test_a_window_that_could_not_be_found_still_gets_the_rest_of_its_tabs(monkeypatch):
-    """Added by the window's name, not its handle: its sessions start, just
-    not necessarily at the right size."""
-    rest = []
-    monkeypatch.setattr(deploy_mod, "launch_window", lambda argv, tab: None)
-    monkeypatch.setattr(deploy_mod.subprocess, "Popen",
-                        lambda argv, **kw: rest.append(argv))
-    entry = _entry("w1")
-    entry.rest_argvs = [["wt", "-w", "reloaded-w1-x"]]
-
-    execute([entry])
-
-    assert rest == [["wt", "-w", "reloaded-w1-x"]]
-
-
 def test_the_first_tab_keeps_its_own_spawn_time(monkeypatch):
     """Timed from the later call that added the others, a first tab that never
     started would read as newly spawned - and the one check after `execute`

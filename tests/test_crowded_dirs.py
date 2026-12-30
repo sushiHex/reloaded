@@ -63,7 +63,8 @@ def test_status_warns_about_a_shared_directory(monkeypatch, capsys):
     monkeypatch.setattr(
         main_mod.discover_mod, "census",
         lambda: discover_mod.Census({norm(r"C:\repos\app"): [(1, "codex"),
-                                                            (2, "claude")]}))
+                                                            (2, "claude")]},
+                                    started={1: 1.0, 2: 1.0}))
 
     main_mod.cmd_status(cli_args())
 

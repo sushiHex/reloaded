@@ -35,7 +35,7 @@ META = REPOS + r"\meta"
 @pytest.fixture(autouse=True)
 def _commands(monkeypatch):
     monkeypatch.setattr(capture_mod.discover, "session_command",
-                        lambda pid: f"command-of-{pid}")
+                        lambda pid, created: f"command-of-{pid}")
 
 
 def _window(hwnd, titles):

@@ -4,13 +4,13 @@ import json
 import re
 from dataclasses import replace
 
-from conftest import MONITORS, make_layout as _lo, make_window as _win, sessions_at
+from conftest import MONITORS, make_layout as _lo, make_window as _win, park, sessions_at
 
 import reloaded.discover as discover_mod
 import reloaded.win32 as win32_mod
 from reloaded.capture import build_layout, capture_live, merge_pinned, resolve_tab
 from reloaded.layout import LAYOUT_VERSION, Layout, Tab, Window
-from reloaded.paths import norm, parked_record
+from reloaded.paths import norm
 
 # Bound at import, before the autouse fixture swaps in its empty answer.
 real_sessions = discover_mod.sessions
@@ -37,9 +37,7 @@ def test_a_capture_saves_the_desktop_as_it_stands(
     fake_processes.add(20, "codex.exe", ppid=10, cwd=app, argv=["codex", "resume", "--last"])
     fake_processes.add(21, "claude.exe", ppid=11, cwd=app, argv=["claude", "-c"])
     fake_processes.add(22, "claude.exe", ppid=12, cwd=chat, argv=["claude", "--resume", "it"])
-    parked_record(site, "codex").write_text(json.dumps({
-        "cwd": site, "agent": "codex", "command": "codex resume a-thread",
-        "shell_pid": 13, "shell_created": 13000}), encoding="utf-8")
+    park(site, command="codex resume a-thread", pid=13, created=13)
     monkeypatch.setattr(discover_mod, "default_projects_dir", lambda: tmp_path)
     (tmp_path / "chat").mkdir()
     (tmp_path / "chat" / "t.jsonl").write_text(

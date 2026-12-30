@@ -301,9 +301,8 @@ CODEX = Agent(
 
 AGENTS = {a.kind: a for a in (CLAUDE, CODEX)}
 
-# Kind by image name (lowercase, as psutil reports it) and by launch binary.
+# Kind by image name (lowercase, as psutil reports it).
 BY_PROCESS = {a.process: a.kind for a in AGENTS.values()}
-BY_BINARY = {a.binary: a.kind for a in AGENTS.values()}
 
 
 def launching(kind, command: str, session_id: str = "") -> str:

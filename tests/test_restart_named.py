@@ -8,13 +8,13 @@ timeout cannot pass for a restart.
 from __future__ import annotations
 
 import re
+import time
 import types
 
 import pytest
 
 import reloaded.__main__ as main_mod
 from conftest import cli_args, make_layout, make_window
-from fakes import FakeTab
 from reloaded import agents, relaunch
 from reloaded.discover import LOOP_VERSION
 from reloaded.layout import Tab, save
@@ -41,12 +41,16 @@ class Machine:
         desk.window(1)
         desk.on_key(self._key)
 
-    def session(self, cwd, kind="claude", argv=None, shell=0):
+    def session(self, cwd, kind="claude", argv=None, shell=0, created=None):
         """A running session. In no tab this tool can see, without `shell`."""
         cwd = cwd if ":" in cwd else rf"C:\repos\{cwd}"
         agent = agents.AGENTS[kind]
         return self.procs.add(next(self.pids), agent.process, ppid=shell, cwd=cwd,
-                              argv=argv or [agent.binary])
+                              argv=argv or [agent.binary], created=created)
+
+    def back(self, cwd, kind="claude", shell=0):
+        """A session the restart brought back, started now."""
+        return self.session(cwd, kind, shell=shell, created=time.time())
 
     def tab(self, name, loop=LOOP, then="loops", kind="claude", argv=None):
         """A tab holding a session. `then` is what its shell does once that has
@@ -57,9 +61,8 @@ class Machine:
         None: the session never quits."""
         shell = self.procs.add(next(self.pids), "pwsh.exe", argv=[loop])
         t = types.SimpleNamespace(shell=shell.pid, then=then, kind=kind,
-                                  item=FakeTab(self.desk, 1, name),
+                                  item=self.desk.add_tab(1, name),
                                   session=self.session(name, kind, argv, shell.pid))
-        self.desk.windows[1].append(t.item)
         self.tabs.append(t)
         return t
 
@@ -75,7 +78,7 @@ class Machine:
         if t.then in ("loops", "fails") and shell_marker(t.shell).exists():
             shell_marker(t.shell).unlink()
             if t.then == "loops":
-                t.session = self.session(t.session.cwd_path, t.kind, None, t.shell)
+                t.session = self.back(t.session.cwd_path, t.kind, t.shell)
         if t.then in ("closes", "ends"):
             self.procs.end(t.shell)
         if t.then == "closes":
@@ -88,7 +91,7 @@ class Machine:
             cwd = argv[argv.index("-d") + 1]
             self.reopened.append(cwd)
             if self.starts:
-                self.session(cwd)
+                self.back(cwd)
             return None
         if not self.starts:
             return types.SimpleNamespace(
@@ -97,7 +100,7 @@ class Machine:
         self.written.append(shell)
         [t] = [t for t in self.tabs if t.shell == shell]
         if t.then != "deaf":
-            t.session = self.session(t.session.cwd_path, t.kind, None, shell)
+            t.session = self.back(t.session.cwd_path, t.kind, shell)
         return types.SimpleNamespace(returncode=0, communicate=lambda timeout: (b"", b""))
 
     def restart(self, *repos, **kw):
@@ -304,6 +307,52 @@ def test_a_session_that_will_come_back_empty_is_named_before_it_quits(world):
     world.restart("app-a")
 
     assert "EMPTY" in said[0]
+
+
+# ── another session opened there meanwhile ───────────────────────────────
+
+
+@pytest.fixture
+def opened_meanwhile(world):
+    """Opens a session of a kind in app-a, in a shell of its own, as the first
+    key is typed: before the one asked for is back."""
+    def of(kind):
+        shell = world.procs.add(next(world.pids), "pwsh.exe").pid
+
+        def opens(item, key):
+            if key == "{Esc}":
+                time.sleep(0.5)     # later than the restart began
+                world.back("app-a", kind, shell)
+
+        world.desk.on_key(opens)
+    return of
+
+
+@pytest.mark.parametrize("kind", ["codex", "claude"])
+@pytest.mark.parametrize("then, said", [
+    ("fails", "still has its tab"),
+    ("closes", "start it by hand"),
+])
+def test_it_is_not_reported_as_the_restart_that_failed(world, opened_meanwhile, kind, then, said):
+    world.tab("app-a", then=then)
+    world.starts = False
+    opened_meanwhile(kind)
+
+    rc, out = world.restart("app-a")
+
+    assert rc == 1, out
+    assert "restarted in place" not in out and said in out
+
+
+@pytest.mark.parametrize("kind", ["codex", "claude"])
+def test_nor_in_place_of_the_one_that_worked(world, opened_meanwhile, kind):
+    a = world.tab("app-a")
+    opened_meanwhile(kind)
+
+    rc, out = world.restart("app-a")
+
+    assert rc == 0, out
+    assert f"(pid {a.session.pid})" in out
 
 
 # ── a shell its user started ─────────────────────────────────────────────

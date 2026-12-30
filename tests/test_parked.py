@@ -7,7 +7,6 @@ PowerShell in test_restart_loop.py. These cover what reads them.
 """
 from __future__ import annotations
 
-import json
 import types
 from collections import Counter
 
@@ -18,10 +17,10 @@ from reloaded import capture as capture_mod, deploy as deploy_mod, discover as d
 from reloaded import parked as parked_mod
 from reloaded.discover import Census
 from reloaded.layout import Tab
-from reloaded.paths import norm, parked_dir, parked_record
+from reloaded.paths import parked_dir, parked_record
 from reloaded.win32 import Proc
 
-from conftest import cli_args, make_layout, make_window, MONITORS
+from conftest import cli_args, make_layout, make_window, MONITORS, park
 
 APP = r"C:\repos\app"
 SITE = r"C:\repos\site"
@@ -29,9 +28,7 @@ RESUME = "codex resume 01a045f4-a5ff-7ee1-ab94-d1ac3e775990 --no-daemon"
 
 
 def _park(cwd=APP, agent="codex", command=RESUME, pid=4242, created=1_700_000_000.0):
-    parked_record(cwd, agent).write_text(json.dumps({
-        "cwd": cwd, "agent": agent, "command": command,
-        "shell_pid": pid, "shell_created": int(created * 1000)}), encoding="utf-8")
+    park(cwd, agent, command, pid, created)
     return pid, created
 
 
@@ -120,8 +117,8 @@ def test_a_parked_tab_is_not_reported_as_failing_to_start():
     tab = Tab(cwd=APP, title="app", agent="codex", parked=True)
     entry = types.SimpleNamespace(tabs=[tab], delays=[0], rest_argvs=[])
     result = types.SimpleNamespace(spawned_at=0.0, rest_spawned=[], rest_error="")
-    assert main_mod._never_started([entry], [result], Counter(), elapsed=600.0) == []
-    assert main_mod._still_starting([entry], [result], elapsed=0.0) == []
+    assert main_mod._not_started([entry], [result], Counter(), elapsed=600.0)[0] == []
+    assert main_mod._not_started([entry], [result], Counter(), elapsed=0.0)[1] == []
 
 
 # --- capture ----------------------------------------------------------------
@@ -135,7 +132,7 @@ def test_capture_keeps_an_open_parked_tab_in_its_place(monkeypatch):
     """Its shell stands in for its session, placed by the window that shell
     is in and by its title, between the live tabs either side of it."""
     monkeypatch.setattr(capture_mod.discover, "held_threads", lambda pid, kind: [])
-    monkeypatch.setattr(capture_mod.discover, "session_command", lambda pid: "codex")
+    monkeypatch.setattr(capture_mod.discover, "session_command", lambda *a: "codex")
     pid, created = _park()
     record = parked_mod.load_all()[0]
     sessions = [discover_mod.Session(1, SITE, "codex", 1.0, 77),

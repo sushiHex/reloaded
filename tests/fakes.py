@@ -345,11 +345,16 @@ class FakeDesktop:
 
     def window(self, hwnd: int, *titles: str) -> list[FakeTab]:
         """A window holding a tab per title, the first selected."""
-        tabs = [FakeTab(self, hwnd, t) for t in titles]
-        self.windows[hwnd] = tabs
-        if tabs:
-            self.selected[hwnd] = tabs[0]
-        return tabs
+        self.windows[hwnd] = []
+        self.selected.pop(hwnd, None)
+        return [self.add_tab(hwnd, t) for t in titles]
+
+    def add_tab(self, hwnd: int, title: str) -> FakeTab:
+        """One more tab in window `hwnd`, selected if it is the first."""
+        tab = FakeTab(self, hwnd, title)
+        self.windows[hwnd].append(tab)
+        self.selected.setdefault(hwnd, tab)
+        return tab
 
     def keys(self, tab: FakeTab | None = None) -> list[str]:
         """The keys typed - all of them, or those that landed in `tab` (that

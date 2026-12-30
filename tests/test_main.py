@@ -55,7 +55,7 @@ def test_a_missing_uiautomation_is_reported_not_a_traceback(desk, monkeypatch, c
     module = main_mod.capture_mod if fails == "capture_live" else main_mod.teardown_mod
     monkeypatch.setattr(module, fails, unavailable)
 
-    assert getattr(main_mod, f"cmd_{command}")(cli_args()) == 1
+    assert main_mod.main([] if command == "edit" else [command]) == 1
     out = capsys.readouterr().out
     assert "uiautomation is not installed" in out
     assert "pip install uiautomation" in out

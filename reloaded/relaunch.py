@@ -595,7 +595,7 @@ def taken_by_loop(marker, say) -> bool:
     One that will not delete is still there, so nothing took it. It expires
     on its own; the tab would not, so the session is brought back anyway.
     """
-    _wait_until(lambda: not marker.exists(), LOOP_GRACE_SECONDS)
+    win32_mod.wait_until(lambda: not marker.exists(), LOOP_GRACE_SECONDS)
     try:
         marker.unlink()
     except FileNotFoundError:
@@ -735,39 +735,20 @@ def _wait_until_outside(session_pid: int, seconds: float) -> bool:
                    for pid in discover_mod.ancestry(me, table)]
         return True
 
-    if not _wait_until(walked, seconds):
+    if not win32_mod.wait_until(walked, seconds):
         return False
     pids = [pid for pid, _created in line]
     if session_pid not in pids:
         return True
     links = line[:pids.index(session_pid)]
-    return _wait_until(lambda: not all(_alive(pid, created) for pid, created in links),
-                       deadline - time.time())
-
-
-def _wait_until(done, seconds: float) -> bool:
-    """Whether `done()` comes true within `seconds`."""
-    deadline = time.time() + seconds
-    while not done():
-        if time.time() > deadline:
-            return False
-        time.sleep(0.1)
-    return True
+    return win32_mod.wait_until(
+        lambda: not all(discover_mod.same_process(pid, created) for pid, created in links),
+        deadline - time.time())
 
 
 def _wait_until_gone(pid: int, created: float, seconds: float) -> bool:
     """Whether `pid` is gone within `seconds`."""
-    return _wait_until(lambda: not _alive(pid, created), seconds)
-
-
-def _alive(pid: int, created: float) -> bool:
-    """Whether `pid` is still the process it was - pids are reused.
-
-    discover.same_process: only a missing process counts as gone, and any
-    other failure to look reads as alive, which at worst runs out the wait
-    and types nothing.
-    """
-    return discover_mod.same_process(pid, created)
+    return win32_mod.wait_until(lambda: not discover_mod.same_process(pid, created), seconds)
 
 
 class _KEY_EVENT_RECORD(ctypes.Structure):
@@ -817,7 +798,7 @@ def send_keys(pid: int, keys, created: float) -> None:
     for i, key in enumerate(keys):
         if i:
             time.sleep(KEY_PAUSE_SECONDS)
-            if not _alive(pid, created):
+            if not discover_mod.same_process(pid, created):
                 return
         _write_input(pid, _key_records(key))
 

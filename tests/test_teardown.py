@@ -294,12 +294,6 @@ def _said(world):
     return "\n".join(line for _, line in world.logs)
 
 
-def _add_tab(world, title):
-    tab = type(world.tab)(world.desk, 1, title)
-    world.desk.windows[1].append(tab)
-    return tab
-
-
 def test_execute_down_closes_a_window_once_all_its_tabs_exit(world):
     result = teardown_mod.execute_down([world.plan()], log=world.log)
 
@@ -332,8 +326,8 @@ def test_a_codex_target_is_quit_with_codex_s_keys(world, monkeypatch):
     used to travel beside the plan in a map keyed by directory, and one the
     map missed got `/exit` typed into a Codex tab."""
     world.kind, world.quits_on = "codex", 2
-    monkeypatch.setattr(discover_mod, "session_launch",
-                        lambda pid: pytest.fail("asked the machine for the kind"))
+    monkeypatch.setattr(discover_mod, "census",
+                        lambda: pytest.fail("asked the machine for the kind"))
 
     result = teardown_mod.execute_down([world.plan()], log=world.log)
 
@@ -426,7 +420,7 @@ def test_execute_down_never_closes_a_window_with_a_non_claude_tab(world, other):
     a tab this teardown did not touch, and that alone keeps it open - the
     recount after the tabs close is a second guard, not this one."""
     if other == "visible":
-        _add_tab(world, "Windows PowerShell")
+        world.desk.add_tab(1, "Windows PowerShell")
 
     result = teardown_mod.execute_down([world.plan(total_tabs=2)], log=world.log)
 
@@ -446,7 +440,7 @@ def test_a_tab_opened_during_teardown_keeps_its_window_open(world):
     EXIT_TIMEOUT_SECONDS on every target since. A tab opened meanwhile - by
     the user, by `reloaded open` - is in neither number, and WM_CLOSE would
     take it and its session with the window."""
-    world.desk.on_key(lambda into, key: key == "{Enter}" and _add_tab(world, "new-repo"))
+    world.desk.on_key(lambda into, key: key == "{Enter}" and world.desk.add_tab(1, "new-repo"))
 
     result = teardown_mod.execute_down([world.plan()], log=world.log)
 
@@ -539,7 +533,7 @@ def test_no_key_follows_one_after_which_the_aim_is_lost(world, lose, sends):
     """Selection is proved once a send, and the keys after it are more than a
     second apart: long enough for the session to end, for another tab to take
     its window, or another window the focus, which SendKeys follows."""
-    _add_tab(world, "neighbour")
+    world.desk.add_tab(1, "neighbour")
     world.desk.window(2, "elsewhere")
     world.desk.on_key(lambda into, key: key == "/exit" and lose(world))
 

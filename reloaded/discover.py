@@ -246,7 +246,7 @@ def _recorded_thread(pid: int, kind: str) -> str:
         with open(os.path.join(folder, f"{pid}.json"), encoding="utf-8") as fh:
             record = json.load(fh)
         thread = record["sessionId"]
-        proc = opened(pid, int(record["procStart"]) / 1e7 - 11_644_473_600)
+        proc = opened(pid, win32.epoch_seconds(int(record["procStart"])))
         transcripts = proc and agents_mod.conversations_dir(kind, proc.cwd())
         there = transcripts and os.path.isfile(
             os.path.join(transcripts, thread + ".jsonl"))
@@ -322,6 +322,14 @@ def shell_of(pid: int) -> Shell | None:
     except Exception:
         command = ""
     return Shell(parent, table[parent].name, table[parent].created, command)
+
+
+def runs_under(pid: int, shell: Shell) -> bool:
+    """Whether process `pid` was started by `shell`, or by something it started:
+    by that shell, not by another process its pid was handed to since."""
+    table = win32.process_table()
+    return (shell.pid in ancestry(pid, table)
+            and same_start(table[shell.pid].created, shell.created))
 
 
 # Codex also runs as a child of its desktop app, where it is not a terminal tab
@@ -622,70 +630,17 @@ def live_sessions() -> dict[str, int]:
     return census().live()
 
 
-def session_launch(pid: int) -> tuple[str, str]:
-    """One live session's (agent kind, command line), read from one process.
-
-    Both facts or neither. Read from separate sweeps they drift apart: a
-    process that vanishes between them gives its kind to one call and nothing
-    to the other, the gap gets filled from a saved layout that may describe a
-    different CLI entirely, and the result is a pair that never existed -
-    agent "codex" carrying claude's command line, or the reverse. That is not
-    cosmetic. Teardown picks its quit keystrokes from the agent while
-    launcher_command picks the invocation from the command, so a mismatched
-    pair interrupts one CLI and relaunches the other.
-
-    The kind comes from the image name, and falls back to the command's own
-    argv[0] - a command line that names `claude` is evidence about which agent
-    it is. That fallback is what keeps the promise above: anything that yields
-    a command also yields a kind.
-
-    ("", "") when the process cannot be read, which callers treat as "fall
-    back" rather than as a failure.
-    """
+def session_command(pid: int, created: float) -> str:
+    """The command line session `pid`, started at `created`, is running, safe
+    to paste into PowerShell (agents.format_command) - or "" where it cannot be
+    read, or that pid is another process by now: its command, put beside this
+    session's kind, would relaunch the wrong CLI, or none."""
     try:
-        proc = _ps().Process(pid)
+        command = agents_mod.format_command(_ps().Process(pid).cmdline())
     except Exception:
-        return "", ""
-
-    # Guarded separately: on Windows the image name is usually readable when
-    # the command line is not, and losing both to one AccessDenied would throw
-    # away the more reliable of the two.
-    try:
-        name = (proc.name() or "").lower()
-    except Exception:
-        name = ""
-    try:
-        argv = list(proc.cmdline())
-    except Exception:
-        argv = []
-
-    command = agents_mod.format_command(argv)
-    # Both lookups fold case. `name` is already lowered; argv[0] is whatever
-    # the process was launched with, and `CODEX.EXE` on the command line is
-    # the same program as `codex.exe`. A case-sensitive miss here does not
-    # produce a wrong answer - it produces no answer, and the caller then
-    # relaunches from a default instead of from what was actually running.
-    kind = (agents_mod.BY_PROCESS.get(name)
-            or agents_mod.BY_BINARY.get(
-                command.split(" ", 1)[0].lower())
-            or "")
-    if not kind:
-        # A command line that belongs to no agent is not a command line worth
-        # keeping. Windows reuses pids, so this pid may have been the session
-        # when the plan was built and be something else entirely by now - and
-        # the caller's only guard against a stale command is that it is empty.
-        # Handing back `node server.js` here gets it typed into a terminal.
-        return "", ""
-    return kind, command
-
-
-def session_command(pid: int) -> str:
-    """The command line a live session is running, for a captured tab.
-
-    Capture wants only this half; restart wants the pair, and takes it from
-    session_launch rather than from here.
-    """
-    return session_launch(pid)[1]
+        return ""
+    # Asked after the read: one that is still that process was it throughout.
+    return command if opened(pid, created) is not None else ""
 
 
 def _str_field(obj: dict, key: str) -> bool:
@@ -705,10 +660,12 @@ def _str_field(obj: dict, key: str) -> bool:
     return isinstance(value, str) and bool(value)
 
 
-def _iter_json_lines(blob: str):
+def _iter_json_lines(blob: str, having: str = ""):
+    """The JSON objects among `blob`'s lines - only those with `having` in
+    them, which is far cheaper than parsing a line to find it is not there."""
     for line in blob.splitlines():
         line = line.strip()
-        if not line:
+        if not line or having not in line:
             continue
         try:
             obj = json.loads(line)
@@ -766,7 +723,7 @@ def read_transcript_info(jsonl_path, stat_result=None, need_title: bool = True) 
                 else:
                     fh.seek(0)
                     tail = fh.read().decode("utf-8", errors="replace")
-                for obj in _iter_json_lines(tail):
+                for obj in _iter_json_lines(tail, '"customTitle"' if cwd else ""):
                     if _str_field(obj, "customTitle"):
                         title = obj["customTitle"]  # last one wins
                     if not cwd and _str_field(obj, "cwd"):

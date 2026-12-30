@@ -6,14 +6,13 @@ not by a failing test.
 """
 from __future__ import annotations
 
-import json
 
 import pytest
 
-from conftest import cli_args, make_layout, make_window
+from conftest import cli_args, make_layout, make_window, park
 import reloaded.__main__ as main_mod
 from reloaded.layout import Tab, save
-from reloaded.paths import layout_path, norm, parked_record
+from reloaded.paths import layout_path, norm
 
 CWD = r"C:\repos\constructicon"
 OTHER = r"C:\repos\somewhere-else"
@@ -22,7 +21,7 @@ OTHER = r"C:\repos\somewhere-else"
 def _session(**kw) -> main_mod._Restarting:
     """A reloaded-launched Claude session, unless a test says otherwise."""
     fields = dict(hwnd=1, window_tabs=1, cwd=CWD,
-                  pid=111, agent="claude", command="", size_bytes=0)
+                  pid=111, agent="claude", command="", size_bytes=0, read_at=0.0)
     fields.update(kw)
     return main_mod._Restarting(**fields)
 
@@ -116,8 +115,7 @@ def test_open_opens_only_a_repo_that_is_closed(
     monkeypatch.setattr(main_mod.discover_mod, "live_sessions", lambda: live)
     monkeypatch.setattr(main_mod.os.path, "isdir", lambda p: there)
     if parked:
-        parked_record(parked, "codex").write_text(
-            json.dumps({"cwd": parked, "agent": "codex"}), encoding="utf-8")
+        park(parked)
 
     assert main_mod.cmd_open(cli_args(repo="constructicon")) == code
 

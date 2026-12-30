@@ -41,7 +41,7 @@ DENIED = PermissionError("denied")
 def test_the_running_command_is_read_back(fake_processes, argv, command):
     fake_processes.add(7, "", argv=argv)
 
-    assert discover_mod.session_command(7) == command
+    assert discover_mod.session_command(7, 7.0) == command
 
 
 @pytest.mark.parametrize("there", [True, False])
@@ -52,46 +52,26 @@ def test_an_unreadable_process_yields_no_command(fake_processes, there):
     if there:
         fake_processes.add(7, fail={"cmdline": DENIED})
 
-    assert discover_mod.session_command(7) == ""
+    assert discover_mod.session_command(7, 7.0) == ""
 
 
-# ── session_launch: the kind and the command, from one process ───────────
+def test_a_pid_that_is_another_process_by_now_yields_no_command(fake_processes):
+    """Windows hands pids out again. Beside this session's kind, another
+    process's command line would interrupt one CLI and relaunch the other, or
+    type `svchost -k netsvcs` into a terminal."""
+    fake_processes.add(7, "claude.exe", created=50.0, argv=["claude.exe", "--continue"])
+
+    assert discover_mod.session_command(7, 7.0) == ""
+    assert discover_mod.session_command(7, 50.0) == "claude --continue"
 
 
-@pytest.mark.parametrize("image, argv, launch", [
-    ("codex.exe", [r"C:\x\codex.exe", "resume"], ("codex", "codex resume")),
-    ("claude.exe", [r"C:\x\claude.exe", "--continue"], ("claude", "claude --continue")),
-    ("CODEX.EXE", [r"C:\x\codex.exe"], ("codex", "codex")),
-    # The image name does not read: a command line that starts with `claude`
-    # is evidence about which agent it is, in whatever case the launcher used.
-    (DENIED, [r"C:\x\claude.exe", "--continue"], ("claude", "claude --continue")),
-    (DENIED, [r"C:\x\CODEX.EXE", "resume"], ("codex", "CODEX resume")),
-    # The other way round, and the common one on Windows. The kind is worth
-    # keeping.
-    ("codex.exe", DENIED, ("codex", "")),
-    ("codex.exe", [], ("codex", "")),
-    # A pid now belonging to something else. The command alone would be the
-    # dangerous half: the caller's only guard against a stale one is that it
-    # comes back empty, so `svchost -k netsvcs` would have gone straight into
-    # the relaunch script.
-    ("svchost.exe", [r"C:\Windows\svchost.exe", "-k", "netsvcs"], ("", "")),
-    ("wrapper.exe", [r"C:\x\wrapper.exe"], ("", "")),
-    (DENIED, [r"C:\tools\node.exe", "cli.js"], ("", "")),
-    ("co dex;evil.exe", [r"C:\x\co dex;evil.exe"], ("", "")),
-    (DENIED, DENIED, ("", "")),
-    (None, None, ("", "")),
-])
-def test_a_command_never_arrives_without_a_kind(fake_processes, image, argv, launch):
-    """A caller that gets a command without a kind fills the kind in from
-    somewhere else - a cwd-keyed sweep, or a saved layout - and can end up
-    pairing one process's command line with another's identity. Teardown
-    chooses quit keystrokes from the kind while launcher_command chooses the
-    invocation from the command, so that pair interrupts one CLI and relaunches
-    the other."""
-    if image is not None:
-        fail = {what: value for what, value in (("name", image), ("cmdline", argv))
-                if value is DENIED}
-        fake_processes.add(7, "" if image is DENIED else image,
-                           argv=[] if argv is DENIED else argv, fail=fail)
+def test_nor_does_one_handed_out_again_while_it_was_being_read(fake_processes):
+    first = fake_processes.add(7, "claude.exe", argv=["claude.exe", "--continue"])
 
-    assert discover_mod.session_launch(7) == launch
+    def reused():
+        fake_processes.add(7, "svchost.exe", created=50.0)
+        return ["svchost.exe", "-k", "netsvcs"]
+
+    first.cmdline = reused
+
+    assert discover_mod.session_command(7, 7.0) == ""

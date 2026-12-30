@@ -6,10 +6,12 @@ code writes, and one of another version, which is refused.
 """
 from __future__ import annotations
 
+import pytest
+
 from fakes import install_processes
 from reloaded.deploy import launcher_command, new_tab_args
 from reloaded.discover import (CURRENT, HAND, LOOP_VERSION, RETIRED, Shell,
-                               shell_of)
+                               runs_under, shell_of)
 
 CWD = r"C:\repos\retro"
 
@@ -99,3 +101,22 @@ def test_the_marks_are_the_launcher_s_variables_not_the_word_reloaded(monkeypatc
     _stub(monkeypatch, [r"C:\Program Files\PowerShell\7\pwsh.exe", "-WorkingDirectory",
                         r"C:\Users\kfaim\repos\reloaded"])
     assert shell_of(999).loop == HAND
+
+
+@pytest.mark.parametrize("between", [False, True])
+def test_a_session_runs_under_the_shell_that_started_it(fake_processes, between):
+    """Itself, or through a program between them."""
+    fake_processes.add(10, "pwsh.exe", argv=["pwsh"])
+    fake_processes.add(11, "pwsh.exe", argv=["pwsh"])
+    fake_processes.add(20, "node.exe", ppid=10)
+    fake_processes.add(30, "codex.exe", ppid=20 if between else 10)
+
+    assert runs_under(30, Shell(10, "pwsh.exe", 10.0, "pwsh"))
+    assert not runs_under(30, Shell(11, "pwsh.exe", 11.0, "pwsh"))
+
+
+def test_nor_under_another_shell_given_its_pid(fake_processes):
+    fake_processes.add(10, "pwsh.exe", created=20.0, argv=["pwsh"])
+    fake_processes.add(30, "claude.exe", ppid=10)
+
+    assert not runs_under(30, Shell(10, "pwsh.exe", 1.0, "pwsh"))

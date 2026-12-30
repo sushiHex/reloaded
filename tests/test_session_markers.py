@@ -61,8 +61,8 @@ def _table(monkeypatch, shell_cmdline):
 
 def _snapshot(monkeypatch):
     monkeypatch.setattr(main_mod.discover_mod, "transcript_index", lambda **k: {})
-    monkeypatch.setattr(main_mod.discover_mod, "session_launch",
-                        lambda pid: ("claude", "claude --continue"))
+    monkeypatch.setattr(main_mod.discover_mod, "session_command",
+                        lambda pid, created: "claude --continue")
     plan = teardown_mod.WindowPlan(hwnd=1, total_tabs=1, targets=[
         target("shared", CWD, 20, object())])
     [s] = main_mod._snapshot_restarts([plan], cli_args())

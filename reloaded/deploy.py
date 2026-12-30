@@ -829,14 +829,8 @@ def _await_tabs(hwnd: int | None, count: int) -> None:
     the first's `wt` had exited or before. A window that cannot be read, or
     was never found, gets the whole wait: its tabs may come out of order, but
     they come."""
-    deadline = time.monotonic() + TABS_SHOWN_SECONDS
-    while time.monotonic() < deadline:
-        try:
-            if hwnd is not None and len(tabs_mod.list_tab_items(hwnd)) >= count:
-                return
-        except Exception:
-            pass
-        time.sleep(0.25)
+    win32.wait_until(lambda: hwnd is not None and tabs_mod.tab_count(hwnd) >= count,
+                     TABS_SHOWN_SECONDS, 0.25)
 
 
 def execute(plan: list[PlanEntry]) -> list[LaunchResult]:
@@ -844,10 +838,6 @@ def execute(plan: list[PlanEntry]) -> list[LaunchResult]:
     mark_restoring(plan)
     started_at = time.monotonic()
     results: list[LaunchResult] = []
-    # (result, target rect, target state) for every window placed below, so
-    # the settle-and-verify pass after the loop knows what each one should
-    # look like without re-deriving it from the plan.
-    to_verify: list[tuple[LaunchResult, list[int], str]] = []
 
     for entry in plan:
         # Before the call, not after. `launch_window` runs Popen and then polls
@@ -870,21 +860,19 @@ def execute(plan: list[PlanEntry]) -> list[LaunchResult]:
             # wt --pos got it close; this makes the rect exact and restores
             # maximized state, which --size (character cells) cannot express.
             placed = win32.set_geometry(hwnd, entry.rect, entry.state)
-        result = LaunchResult(window_id=entry.id, hwnd=hwnd,
-                              placed=placed.ok, why=placed.why,
-                              spawned_at=None if hwnd is None else spawned_at)
-        results.append(result)
-        if placed.ok:
-            to_verify.append((result, entry.rect, entry.state))
+        results.append(LaunchResult(window_id=entry.id, hwnd=hwnd,
+                                    placed=placed.ok, why=placed.why,
+                                    spawned_at=None if hwnd is None else spawned_at))
 
-    if to_verify:
+    if any(result.placed for result in results):
         # One shared wait for Windows Terminal's own startup layout to
         # settle, not one per window - every placement above already
         # happened; this only decides whether any of them need correcting.
         time.sleep(GEOMETRY_SETTLE_SECONDS)
-        for result, rect, state in to_verify:
-            verified = win32.verify_and_fix_geometry(result.hwnd, rect, state)
-            result.placed, result.why = verified.ok, verified.why
+        for entry, result in zip(plan, results):
+            if result.placed:
+                verified = win32.verify_and_fix_geometry(result.hwnd, entry.rect, entry.state)
+                result.placed, result.why = verified.ok, verified.why
 
     # Only now, with every window at its final size, do the rest of the tabs
     # go in - see wt_argvs. By name, so a window that could not be found or

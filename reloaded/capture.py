@@ -160,7 +160,8 @@ def build_layout(
             thread = discover.held_thread(session.pid, session.kind)
             tab = Tab(cwd=cwd, title=title, low_confidence=low, agent=session.kind,
                       command=agents.bringing_back(
-                          session.kind, discover.session_command(session.pid), thread,
+                          session.kind,
+                          discover.session_command(session.pid, session.started), thread,
                           alone=alike[norm(session.cwd), session.kind] == 1
                           and (norm(session.cwd), session.kind) not in handed_off),
                       session_id=thread)

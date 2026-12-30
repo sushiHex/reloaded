@@ -11,7 +11,7 @@ import datetime
 
 import pytest
 
-from conftest import (cli_args, make_layout, one_window_layout, sessions_at,
+from conftest import (make_layout, one_window_layout, sessions_at,
                       stub_capture_world)
 import reloaded.__main__ as main_mod
 import reloaded.paths as paths_mod
@@ -167,7 +167,7 @@ def test_each_layout_keeps_its_own_record(log):
     assert log.lines == ["refused: beta"]
 
 
-# --- through cmd_capture -------------------------------------------------
+# --- through `capture` ----------------------------------------------------
 
 
 @pytest.fixture
@@ -178,8 +178,8 @@ def capture(monkeypatch, tmp_path):
         sessions=lambda: sessions_at(state["running"]),
     ).log
 
-    def run(**kw):
-        main_mod.cmd_capture(cli_args(**kw))
+    def run():
+        main_mod.main(["capture"])
         return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
     state["run"] = run
