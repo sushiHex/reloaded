@@ -26,8 +26,10 @@ class Script(list):
         self.began = time.time()
         self.started = {OLD: self.began - 100.0}
 
-    def wait(self):
-        return main_mod._wait_for_session(CWD, self.began)
+    def wait(self, agent="claude"):
+        return main_mod._wait_for_session(main_mod._Restarting(
+            hwnd=1, window_tabs=1, cwd=CWD, pid=OLD, agent=agent, command="",
+            size_bytes=0, read_at=self.began), self.began)
 
 
 @pytest.fixture
@@ -79,6 +81,13 @@ def test_a_session_that_stays_is_confirmed(polls):
     polls += [OLD, 222]
 
     assert polls.wait() == 222
+
+
+def test_a_session_of_the_other_kind_is_not_its_result(polls):
+    """Where its tab was reopened, no shell is known to tell them apart."""
+    polls += [OLD, 222]
+
+    assert polls.wait("codex") is None
 
 
 def test_a_session_that_has_been_up_that_long_is_confirmed_at_once(polls):

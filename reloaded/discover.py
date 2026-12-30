@@ -324,6 +324,11 @@ def shell_of(pid: int) -> Shell | None:
     return Shell(parent, table[parent].name, table[parent].created, command)
 
 
+def runs_under(pid: int, shell: Shell) -> bool:
+    """Whether process `pid` was started by `shell`, or by something it started."""
+    return shell.pid in ancestry(pid, win32.process_table())
+
+
 # Codex also runs as a child of its desktop app, where it is not a terminal tab
 # at all - both are live on this machine at once. Excluding by image name would
 # lose the real tab along with it, so the parent process is what distinguishes

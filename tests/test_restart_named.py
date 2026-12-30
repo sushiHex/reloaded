@@ -309,6 +309,52 @@ def test_a_session_that_will_come_back_empty_is_named_before_it_quits(world):
     assert "EMPTY" in said[0]
 
 
+# ── another session opened there meanwhile ───────────────────────────────
+
+
+@pytest.fixture
+def opened_meanwhile(world):
+    """Opens a session of a kind in app-a, in a shell of its own, as the first
+    key is typed: before the one asked for is back."""
+    def of(kind):
+        shell = world.procs.add(next(world.pids), "pwsh.exe").pid
+
+        def opens(item, key):
+            if key == "{Esc}":
+                time.sleep(0.5)     # later than the restart began
+                world.back("app-a", kind, shell)
+
+        world.desk.on_key(opens)
+    return of
+
+
+@pytest.mark.parametrize("kind", ["codex", "claude"])
+@pytest.mark.parametrize("then, said", [
+    ("fails", "still has its tab"),
+    ("closes", "start it by hand"),
+])
+def test_it_is_not_reported_as_the_restart_that_failed(world, opened_meanwhile, kind, then, said):
+    world.tab("app-a", then=then)
+    world.starts = False
+    opened_meanwhile(kind)
+
+    rc, out = world.restart("app-a")
+
+    assert rc == 1, out
+    assert "restarted in place" not in out and said in out
+
+
+@pytest.mark.parametrize("kind", ["codex", "claude"])
+def test_nor_in_place_of_the_one_that_worked(world, opened_meanwhile, kind):
+    a = world.tab("app-a")
+    opened_meanwhile(kind)
+
+    rc, out = world.restart("app-a")
+
+    assert rc == 0, out
+    assert f"(pid {a.session.pid})" in out
+
+
 # ── a shell its user started ─────────────────────────────────────────────
 
 

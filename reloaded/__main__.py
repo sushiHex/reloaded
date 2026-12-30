@@ -768,9 +768,12 @@ def _launch_single_tab(s: _Restarting) -> None:
                         s.size_bytes)
 
 
-def _wait_for_session(cwd: str, since: float) -> int | None:
-    """Poll for a session at `cwd` that started after `since`, when the restart
-    began, returning its pid or None on timeout.
+def _wait_for_session(s: _Restarting, since: float,
+                      shell: discover_mod.Shell | None = None) -> int | None:
+    """Poll for what `s` came back as, returning its pid or None on timeout: a
+    session of its kind in its directory, started no earlier than `since`, under
+    `shell` where that is known. Asked neither kind nor shell, one opened there
+    by hand while a long batch quit was reported as the restart that had failed.
 
     Accepting any pid meant a session that ignored /exit - still running,
     still the same process - satisfied the poll on the first tick and got
@@ -784,14 +787,15 @@ def _wait_for_session(cwd: str, since: float) -> int | None:
     session that replaced it (#69). By its own age, not from when it was first
     seen here: several sessions settle together, not one after another.
     """
-    key = norm(cwd)
     deadline = time.time() + RELAUNCH_WAIT_SECONDS + RELAUNCH_SETTLE_SECONDS
     while True:
         # Before the census: one it saw was that old then, however long it took.
         now = time.time()
         census = discover_mod.census()
-        for pid, _kind in census.found.get(key, ()):
-            if since < census.started[pid] <= now - RELAUNCH_SETTLE_SECONDS:
+        for pid, kind in census.found.get(s.key, ()):
+            if (kind == s.agent
+                    and since <= census.started[pid] <= now - RELAUNCH_SETTLE_SECONDS
+                    and (shell is None or discover_mod.runs_under(pid, shell))):
                 return pid
         if now >= deadline:
             return None
@@ -1156,7 +1160,7 @@ def _relaunch_by_typing(s: _Restarting) -> bool:
     except (relaunch_mod.NotBroughtBack, OSError) as exc:
         print(f"    [warn] could not bring {s.cwd} back ({exc}) — start it by hand")
         return False
-    pid = _wait_for_session(s.cwd, s.read_at)
+    pid = _wait_for_session(s, s.read_at, s.shell)
     if pid is None:
         print(f"    [warn] {s.cwd} did not come back — start it by hand")
         return False
@@ -1167,7 +1171,7 @@ def _relaunch_by_typing(s: _Restarting) -> bool:
 
 def _await_relaunch(s: _Restarting) -> bool:
     """Reloaded-launched: its own shell reads the marker and relaunches in place."""
-    pid = _wait_for_session(s.cwd, s.read_at)
+    pid = _wait_for_session(s, s.read_at, s.shell)
     if pid is not None:
         print(f"    restarted in place -> {s.cwd} (pid {pid})")
         return True
@@ -1194,8 +1198,9 @@ def _reopen_in_a_new_tab(s: _Restarting) -> bool:
     # shell does not have, so nothing there inherits it; and a later shell
     # given that pid would find it past its TTL, or swept.
     discard(s.marker)
+    launched_at = time.time()
     _launch_single_tab(s)
-    if _wait_for_session(s.cwd, s.read_at) is None:
+    if _wait_for_session(s, launched_at) is None:
         print(f"    [warn] {s.cwd} did not come back — start it by hand")
         return False
     return True
