@@ -9,6 +9,7 @@ from __future__ import annotations
 import sys
 import threading
 import time
+from collections.abc import Iterator
 
 from . import win32
 from .discover import strip_glyph
@@ -29,6 +30,10 @@ TAB_ITEMS_TIMEOUT_SECONDS = 5.0
 
 class UIAUnavailable(RuntimeError):
     """Raised when the uiautomation package or the WT tab tree is unreachable."""
+
+
+class WindowUnreadable(UIAUnavailable):
+    """One window's tab strip could not be read. Others' may be."""
 
 
 def install_hint() -> str:
@@ -73,11 +78,11 @@ def _list_tab_items_uia(hwnd: int) -> list[tuple[str, object]]:
 def _read_tab_strip(auto, hwnd: int) -> list[tuple[str, object]]:
     root = auto.ControlFromHandle(hwnd)
     if root is None:
-        raise UIAUnavailable(f"no UIA control for hwnd 0x{hwnd:X}")
+        raise WindowUnreadable(f"no UIA control for hwnd 0x{hwnd:X}")
 
     strip = root.Control(searchDepth=20, AutomationId="TabListView")
     if not strip.Exists(maxSearchSeconds=2):
-        raise UIAUnavailable(f"TabListView not found for hwnd 0x{hwnd:X}")
+        raise WindowUnreadable(f"TabListView not found for hwnd 0x{hwnd:X}")
 
     items: list[tuple[str, object]] = []
     for item in strip.GetChildren():
@@ -148,6 +153,29 @@ def list_tab_items(
     if "error" in box:
         raise box["error"]  # type: ignore[misc]
     return box.get("value", [])  # type: ignore[return-value]
+
+
+def windows(sessions) -> Iterator[tuple[int, list[tuple[str, object]]]]:
+    """Every Terminal window with its list_tab_items, in Z-order.
+
+    One that cannot be read is left out where no session is in it, and said
+    so: an elevated window cannot be by a process that is not, and one of
+    those, holding no session, kept every capture from saving for two days
+    (#92). With a session in it the read fails as a whole, as without
+    uiautomation: what is there would be taken for closed. `sessions()` gives
+    the running ones (discover.sessions), each placed by its shell's window,
+    and is asked only then.
+    """
+    for hwnd in win32.list_wt_windows():
+        try:
+            items = list_tab_items(hwnd)
+        except WindowUnreadable as exc:
+            if any(s.hwnd == hwnd for s in sessions()):
+                raise
+            print(f"[reloaded] {exc} — no session found in that window, so it is left out",
+                  file=sys.stderr)
+            continue
+        yield hwnd, items
 
 
 def tab_titles(hwnd: int) -> list[str]:

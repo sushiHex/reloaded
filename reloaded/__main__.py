@@ -1135,6 +1135,17 @@ def _marker_life_left(s: _Restarting) -> float:
     return max(0.0, deploy_mod.RESTART_MARKER_TTL_SECONDS - age)
 
 
+def _tab_closed(s: _Restarting) -> bool:
+    """Whether `s`'s tab is gone, so that opening another is no second one:
+    its shell has ended, and its window has fewer tabs.
+
+    The count alone does not say it: another tab closing lowers it, and a
+    strip that cannot be read counts none. Nor does the shell alone: a shell
+    that failed leaves its tab open, below the error."""
+    return (not discover_mod.same_process(s.shell.pid, s.shell.created)
+            and tabs_mod.tab_count(s.hwnd) < s.window_tabs)
+
+
 def _relaunch_by_typing(s: _Restarting) -> bool:
     """Nothing took its restart request: its shell is idle at a prompt in a
     tab nothing will close - started by hand, or a loop left with Ctrl+C.
@@ -1153,7 +1164,7 @@ def _relaunch_by_typing(s: _Restarting) -> bool:
         return _await_relaunch(s)
     except relaunch_mod.ShellGone as exc:
         # Gone with its tab: there is no slot left to restart into.
-        if tabs_mod.tab_count(s.hwnd) < s.window_tabs:
+        if _tab_closed(s):
             return _reopen_in_a_new_tab(s)
         print(f"    [warn] could not bring {s.cwd} back ({exc}) — start it by hand")
         return False
@@ -1178,9 +1189,9 @@ def _await_relaunch(s: _Restarting) -> bool:
 
     # Nothing live at that cwd. Either the tab closed, or the relaunch ended
     # and its loop is at its prompt, below the error. Those need opposite
-    # responses, so ask the window rather than inferring from the absent pid:
-    # a second tab beside an error message is the worst of both.
-    if tabs_mod.tab_count(s.hwnd) >= s.window_tabs:
+    # responses, so ask after the tab rather than inferring from the absent
+    # pid: a second tab beside an error message is the worst of both.
+    if not _tab_closed(s):
         print(f"    [warn] {s.cwd} did not come back, but still has its tab — "
               "read the error in that window rather than opening another")
         return False

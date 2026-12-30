@@ -171,8 +171,7 @@ def plan_down(
             print(f"    [warn] leaving the tab {name} alone  [{cwd}]: {why}")
 
     plans: list[WindowPlan] = []
-    for hwnd in win32.list_wt_windows():
-        items = tabs.list_tab_items(hwnd)
+    for hwnd, items in tabs.windows(discover.sessions):
         targets = []
         for title, item in items:
             # An unnameable tab still counts toward total_tabs below, so the
@@ -477,8 +476,10 @@ def _close_if_emptied(plan: WindowPlan, gone: list[Target], log) -> bool:
         log(f"    left window 0x{plan.hwnd:X} open - it has tabs this "
             "teardown did not touch")
         return False
-    # An unreadable window is no evidence that something is in it.
-    if tabs.tab_count(plan.hwnd):
+    # An unreadable window is no evidence that something is in it, but a
+    # session found there by its shell is.
+    if (tabs.tab_count(plan.hwnd)
+            or any(s.hwnd == plan.hwnd for s in discover.sessions())):
         # total_tabs was counted when the plan was built, and teardown can
         # spend EXIT_TIMEOUT_SECONDS on every target since. A tab opened in
         # that window in the meantime - by the user, by `reloaded open`, by a

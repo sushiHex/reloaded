@@ -52,16 +52,26 @@ def test_both_kinds_are_reported_together(running):
     }
 
 
-def test_a_tab_under_windows_terminal_is_kept(running):
+@pytest.mark.parametrize("starter", ["explorer.exe", "sihost.exe"])
+def test_a_tab_under_windows_terminal_is_kept(running, starter):
     """The real shape: agent, its shell, the terminal. Nothing above the shell
-    is an agent, so nothing about this is nested."""
+    is an agent, so nothing about this is nested. The Terminal is itself an
+    app, which Windows may have started as one."""
     running(1, "codex.exe", REPOS + r"\beta",
-            above=("pwsh.exe", "WindowsTerminal.exe", "explorer.exe"))
+            above=("pwsh.exe", "WindowsTerminal.exe", starter))
 
     assert discover_mod.live_sessions() == {norm(REPOS + r"\beta"): 1}
 
 
 # ── the two things that are not tabs ─────────────────────────────────────
+
+
+def test_the_claude_desktop_app_is_no_session(running):
+    """It is a claude.exe, in System32, and was listed as one."""
+    running(1, "claude.exe", r"C:\Windows\System32", above=("sihost.exe", "svchost.exe"))
+    running(2, "claude.exe", REPOS + r"\alpha")
+
+    assert discover_mod.live_sessions() == {norm(REPOS + r"\alpha"): 2}
 
 
 def test_a_terminal_codex_beside_a_desktop_one_is_still_found(running):

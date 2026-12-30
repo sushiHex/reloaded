@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from dataclasses import replace
+
+import pytest
 
 from conftest import MONITORS, make_layout as _lo, make_window as _win, park, sessions_at
 
 import reloaded.discover as discover_mod
+import reloaded.tabs as tabs_mod
 import reloaded.win32 as win32_mod
 from reloaded.capture import build_layout, capture_live, merge_pinned, resolve_tab
 from reloaded.layout import LAYOUT_VERSION, Layout, Tab, Window
@@ -64,6 +68,27 @@ def test_a_capture_saves_the_desktop_as_it_stands(
                         inset=[9, 0, 9, 8], tabs=[claude, renamed, parked, codex, pinned])])
     # The first capture there is: no order to follow, and nothing to keep.
     assert capture_live(r"C:\repos").windows[0].tabs == [codex, renamed, parked, claude]
+
+    # A window that cannot be read, an elevated one say, holding no session:
+    # it stopped every save until it was closed (#92).
+    fake_desktop.window(200, "Administrator: PowerShell")
+    fake_desktop.unreadable.add(200)
+    assert capture_live(r"C:\repos", previous).windows == lo.windows
+    # One with a session in it does: that one would be saved as closed.
+    fake_desktop.unreadable.add(100)
+    with pytest.raises(tabs_mod.UIAUnavailable, match="0x64"):
+        capture_live(r"C:\repos", previous)
+
+
+def test_no_window_is_left_out_without_uiautomation(monkeypatch, fake_desktop):
+    """Read as unreadable windows with nothing in them, the reason would go
+    unsaid."""
+    fake_desktop.window(100, "app")
+    monkeypatch.setitem(sys.modules, "uiautomation", None)
+    monkeypatch.setattr(win32_mod, "list_monitors", lambda: MONITORS)
+
+    with pytest.raises(tabs_mod.UIAUnavailable, match="not installed"):
+        capture_live(r"C:\repos")
 
 
 def test_resolve_tab_prefers_the_transcript_title_map():

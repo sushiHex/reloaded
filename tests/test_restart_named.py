@@ -187,6 +187,27 @@ def test_a_tab_that_closed_is_reopened(world, starts, rc):
     assert not shell_marker(a.shell).exists()
 
 
+@pytest.mark.parametrize("meanwhile", ["another tab closes", "the strip cannot be read"])
+def test_a_tab_still_there_gets_no_second_one(world, meanwhile):
+    """Its window counts fewer tabs all the same. A second tab would resume the
+    conversation the first may still be starting."""
+    world.tab("app-a", then="fails")
+    other = world.tab("app-b")
+
+    def happens(item, key):
+        if meanwhile == "another tab closes":
+            world.desk.windows[1] = [t for t in world.desk.windows[1] if t is not other.item]
+        elif key == CLAUDE_QUIT[-1]:
+            world.desk.unreadable.add(1)
+
+    world.desk.on_key(happens)
+
+    rc, out = world.restart("app-a")
+
+    assert rc == 1 and "still has its tab" in out
+    assert world.reopened == []
+
+
 def test_a_marker_that_will_not_delete_does_not_stop_the_reopen(world):
     """It is the closed shell's own: the new tab's shell has another pid and
     never reads it."""

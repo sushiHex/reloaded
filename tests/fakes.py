@@ -325,6 +325,8 @@ class FakeDesktop:
         self.selected: dict[int, FakeTab] = {}
         self.foreground: int | None = None
         self.unfocusable: set[int] = set()
+        # Windows whose tab strip cannot be read, as an elevated one's cannot.
+        self.unreadable: set[int] = set()
         self.refuse_close: set[int] = set()
         # Windows Terminal closes a window with its last tab. Off unless a
         # test is about that, so a window outlives its tabs and a test can
@@ -339,7 +341,8 @@ class FakeDesktop:
         desk = self
         self.uiautomation = types.SimpleNamespace(
             SendKeys=self._send_keys,
-            ControlFromHandle=lambda hwnd: _Root(desk, hwnd),
+            ControlFromHandle=lambda hwnd: (None if hwnd in desk.unreadable
+                                            else _Root(desk, hwnd)),
             UIAutomationInitializerInThread=_Initializer,
         )
 

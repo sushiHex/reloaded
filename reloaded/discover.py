@@ -338,6 +338,11 @@ def runs_under(pid: int, shell: Shell) -> bool:
 # them.
 DESKTOP_HOSTS = ("chatgpt.exe",)
 
+# What Windows starts an installed app from. The Claude desktop app is a
+# claude.exe too, right under it, in System32 (measured); a tab's agent is
+# started by its shell. As the parent only: the Terminal is an app as well.
+_APP_STARTER = "sihost.exe"
+
 # How far up to look for a host. The observed nesting is three hops
 # (codex.exe <- python.exe <- hardline-mcp.exe <- claude.exe); a tab's agent
 # has its shell as the immediate parent.
@@ -420,7 +425,8 @@ def _hosted_elsewhere(pid: int, table: dict, agent_images: Container[str]) -> bo
     """Whether this agent process is running inside something that is not a tab.
 
     Two shapes, one rule: an agent nested inside another program is that
-    program's, not a tab of its own.
+    program's, not a tab of its own. And one that Windows started as an app is
+    the app (_APP_STARTER).
 
     The desktop app hosts its own codex.exe. And an agent running a tool call
     spawns another agent - `ask_codex` from a Claude Code session is a
@@ -439,11 +445,10 @@ def _hosted_elsewhere(pid: int, table: dict, agent_images: Container[str]) -> bo
     the search and the process is kept: dropping a real session is the worse
     failure.
     """
-    for ancestor in itertools.islice(ancestry(pid, table), _HOST_SEARCH_DEPTH):
-        name = table[ancestor].name.lower()
-        if name in DESKTOP_HOSTS or name in agent_images:
-            return True
-    return False
+    above = [table[a].name.lower()
+             for a in itertools.islice(ancestry(pid, table), _HOST_SEARCH_DEPTH)]
+    return above[:1] == [_APP_STARTER] or any(
+        name in DESKTOP_HOSTS or name in agent_images for name in above)
 
 
 def _agent_processes(table: dict) -> Iterator[tuple[int, str, str]]:

@@ -14,6 +14,7 @@ import pytest
 
 import reloaded.agents as agents_mod
 import reloaded.discover as discover_mod
+import reloaded.tabs as tabs_mod
 import reloaded.teardown as teardown_mod
 import reloaded.win32 as win32_mod
 from conftest import census_of, sessions_at, target
@@ -96,6 +97,23 @@ def test_only_the_named_repos_are_targets(fake_desktop, only, picked):
     # The tabs left out still occupy their window: total_tabs is what stops
     # execute_down closing it over them.
     assert all(p.total_tabs == len(fake_desktop.windows[p.hwnd]) for p in plans)
+
+
+@pytest.mark.parametrize("in_it", [False, True])
+def test_a_window_that_cannot_be_read_stops_nothing_unless_a_session_is_in_it(
+        fake_desktop, monkeypatch, capsys, in_it):
+    fake_desktop.window(1, "app-a")
+    fake_desktop.window(2, "Administrator: PowerShell")
+    fake_desktop.unreadable.add(2)
+    monkeypatch.setattr(discover_mod, "sessions", lambda: [
+        discover_mod.Session(222, CWD_B, "claude", 1.0, 2 if in_it else None)])
+
+    if in_it:
+        with pytest.raises(tabs_mod.UIAUnavailable):
+            _planned()
+        return
+    assert [p.hwnd for p in _planned()] == [1]
+    assert "0x2" in capsys.readouterr().err
 
 
 def test_two_tabs_for_one_repo_are_one_target_in_two_tabs(fake_desktop):
@@ -464,6 +482,20 @@ def test_a_window_that_cannot_be_read_is_closed_unless_a_session_is_left(
     result = teardown_mod.execute_down([world.plan()], log=world.log)
 
     assert result["closed"] == world.desk.close_attempts == closed
+
+
+def test_a_session_opened_in_a_window_that_cannot_be_read_keeps_it_open(world, monkeypatch):
+    """Its tab cannot be seen, but its shell says which window it is in."""
+    def opens(into, key):
+        world.desk.unreadable.add(1)
+        monkeypatch.setattr(discover_mod, "sessions", lambda: [
+            discover_mod.Session(999, rf"{REPOS}\new", "claude", 1.0, 1)])
+
+    world.desk.on_key(opens)
+
+    result = teardown_mod.execute_down([world.plan()], log=world.log)
+
+    assert (result["left_open"], world.desk.close_attempts) == ([1], [])
 
 
 def test_execute_down_never_types_into_a_window_that_did_not_actually_foreground(world):
