@@ -171,7 +171,8 @@ def plan_down(
             print(f"    [warn] leaving the tab {name} alone  [{cwd}]: {why}")
 
     plans: list[WindowPlan] = []
-    for hwnd, items in tabs.windows():
+    # All of them before any is matched: see _sessions_fitting.
+    for hwnd, items in list(tabs.windows()):
         targets = []
         for title, item in items:
             # An unnameable tab still counts toward total_tabs below, so the
@@ -220,9 +221,19 @@ def plan_down(
 def _sessions_fitting(census, cwd: str, kind: str | None, hwnd: int) -> list:
     """(pid, kind) of every session a tab in window `hwnd`, resolved to `cwd`,
     could hold: those there of `kind`, or with no mark of any, whose window is
-    this one or not known."""
+    this one, or is not known and which are still running.
+
+    One that has ended since the census may have been in a window that is left
+    out (tabs.windows), being no agent there any more; a tab of its name in
+    another window was then taken for its own, and closed.
+    """
+    def here(pid):
+        window = census.windows.get(pid)
+        return window == hwnd or window is None and discover.same_process(
+            pid, census.started[pid])
+
     return [(pid, k) for pid, k in census.found.get(norm(cwd), [])
-            if kind in (None, k) and census.windows.get(pid) in (None, hwnd)]
+            if kind in (None, k) and here(pid)]
 
 
 def _running(t: Target) -> bool:
