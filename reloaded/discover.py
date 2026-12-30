@@ -325,8 +325,11 @@ def shell_of(pid: int) -> Shell | None:
 
 
 def runs_under(pid: int, shell: Shell) -> bool:
-    """Whether process `pid` was started by `shell`, or by something it started."""
-    return shell.pid in ancestry(pid, win32.process_table())
+    """Whether process `pid` was started by `shell`, or by something it started:
+    by that shell, not by another process its pid was handed to since."""
+    table = win32.process_table()
+    return (shell.pid in ancestry(pid, table)
+            and same_start(table[shell.pid].created, shell.created))
 
 
 # Codex also runs as a child of its desktop app, where it is not a terminal tab
