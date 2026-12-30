@@ -477,7 +477,8 @@ def _close_if_emptied(plan: WindowPlan, gone: list[Target], log) -> bool:
             "teardown did not touch")
         return False
     # An unreadable window is no evidence that something is in it, but an
-    # agent under one of its shells is.
+    # agent under one of its shells is. Not known is no reason to keep it: that
+    # is the answer for a window whose shells have all gone, an emptied one.
     if tabs.tab_count(plan.hwnd) or discover.agent_in(plan.hwnd):
         # total_tabs was counted when the plan was built, and teardown can
         # spend EXIT_TIMEOUT_SECONDS on every target since. A tab opened in

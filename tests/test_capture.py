@@ -71,8 +71,13 @@ def test_a_capture_saves_the_desktop_as_it_stands(
 
 
 
+@pytest.mark.parametrize("ppid, cwd", [
+    (11, None),
+    # Its line does not reach its shell: what started it has exited.
+    (99, None), (99, r"C:\repos\app"),
+])
 def test_an_elevated_window_stops_a_save_only_with_an_agent_in_it(
-        monkeypatch, fake_desktop, fake_processes):
+        monkeypatch, fake_desktop, fake_processes, ppid, cwd):
     """One with a plain prompt stopped every save until it was closed (#92). An
     agent's directory there cannot be read: left out, its saved tab would be
     dropped as closed."""
@@ -92,7 +97,7 @@ def test_an_elevated_window_stops_a_save_only_with_an_agent_in_it(
 
     assert [t.cwd for t in capture_live(r"C:\repos").tabs()] == [app]
 
-    fake_processes.add(21, "claude.exe", ppid=11, fail={"cwd": PermissionError("denied")})
+    fake_processes.add(21, "claude.exe", ppid=ppid, cwd=cwd)
     with pytest.raises(tabs_mod.UIAUnavailable, match="0xC8"):
         capture_live(r"C:\repos")
 

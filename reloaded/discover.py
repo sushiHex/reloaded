@@ -338,8 +338,6 @@ def runs_under(pid: int, shell: Shell) -> bool:
 # them.
 DESKTOP_HOSTS = ("chatgpt.exe",)
 
-_TERMINAL = "windowsterminal.exe"
-
 # How far up to look for a host. The observed nesting is three hops
 # (codex.exe <- python.exe <- hardline-mcp.exe <- claude.exe); a tab's agent
 # has its shell as the immediate parent.
@@ -469,27 +467,33 @@ def _installed_app(proc, table: dict) -> bool:
 
 def agent_in(hwnd: int) -> bool | None:
     """Whether an agent runs in a tab of Terminal window `hwnd`. False only
-    where that is known: the window's tabs are, by their shells, and no agent
-    in a tab is without a window. None where it is not.
+    where that is known: the window's tabs are, by their shells, and every
+    agent there is runs in another window's or is known to be in no tab. None
+    where it is not: one that cannot be placed, its parent gone say, may be in
+    this window.
 
-    From the process list alone - names and parents - which holds an elevated
+    Placed by the process list - names and parents - which holds an elevated
     window's processes too. `sessions` does not list those: their directories
     cannot be read, and an agent it leaves out is still there.
     """
     try:
-        table, shells = win32.process_table(), win32.tab_shells()
+        # In this order: a tab opened in between leaves its agent unplaced.
+        shells = win32.tab_shells()
+        table = win32.process_table()
     except Exception:
         return None
     known = hwnd in shells.values()
-    for pid, proc in table.items():
-        if proc.name.lower() not in agents_mod.BY_PROCESS:
+    for pid in table:
+        kind = agents_mod.BY_PROCESS.get(table[pid].name.lower())
+        if kind is None:
             continue
-        line = (pid, *ancestry(pid, table))
-        window = next((shells[a] for a in line if a in shells), None)
+        window = next((shells[a] for a in (pid, *ancestry(pid, table)) if a in shells), None)
         if window == hwnd:
             return True
-        if window is None and any(table[a].name.lower() == _TERMINAL for a in line):
-            known = False
+        if window is None and not _hosted_elsewhere(pid, table, agents_mod.BY_PROCESS):
+            proc = opened(pid, table[pid].created)
+            if proc is None or not (_installed_app(proc, table) or _serving(proc, kind)):
+                known = False
     return False if known else None
 
 
