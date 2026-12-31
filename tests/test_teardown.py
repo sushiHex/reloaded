@@ -138,16 +138,23 @@ def test_a_session_that_ends_in_a_window_left_out_leaves_other_tabs_alone(
     assert (plan.hwnd, [t.pid for t in plan.targets]) == (2, [222])
 
 
-def test_a_session_that_ended_in_a_known_window_leaves_a_tab_to_close(
-        fake_desktop, fake_processes, monkeypatch, planned):
-    fake_desktop.window(1, "app-a")
+@pytest.mark.parametrize("sessions, picked", [
+    # Its window is known, so the tab is its own, left there to close.
+    ([(222, "claude", 2.0, 1)], [222]),
+    # Not known, but one of the two tabs may be: the keys for the session
+    # still running went into whichever came first.
+    ([(222, "claude", 2.0), (333, "claude", 3.0, 1)], []),
+])
+def test_a_session_that_ended_while_the_windows_were_read(
+        fake_desktop, fake_processes, monkeypatch, planned, sessions, picked):
+    fake_desktop.window(1, "app-a", "app-a")
     windows = tabs_mod.windows
     monkeypatch.setattr(tabs_mod, "windows",
                         lambda: fake_processes.end(222) or windows())
 
-    [plan] = planned(_shared_dir_census((222, "claude", 2.0, 1)))
+    plans = planned(_shared_dir_census(*sessions))
 
-    assert [t.pid for t in plan.targets] == [222]
+    assert [t.pid for t in teardown_mod.targets(plans)] == picked
 
 
 def test_two_tabs_for_one_repo_are_one_target_in_two_tabs(fake_desktop, planned):

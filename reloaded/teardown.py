@@ -171,7 +171,7 @@ def plan_down(
             print(f"    [warn] leaving the tab {name} alone  [{cwd}]: {why}")
 
     plans: list[WindowPlan] = []
-    # All of them before any is matched: see _sessions_fitting.
+    # Every window read before a tab is matched: see the check of `pid` below.
     for hwnd, items in list(tabs.windows()):
         targets = []
         for title, item in items:
@@ -198,6 +198,14 @@ def plan_down(
                      "one in it, and nothing says which. Quit it yourself.")
                 continue
             [(pid, kind)] = fits
+            # One that has ended since the census may have been in a window
+            # that was left out (tabs.windows), being no agent there any more.
+            # This tab would be closed as its own. Asked only of the one that
+            # fits: an ended one beside another still leaves two tabs that
+            # nothing tells apart.
+            if (census.windows.get(pid) is None
+                    and not discover.same_process(pid, census.started[pid])):
+                continue
             if returning is not None and pid not in returning:
                 skip(name, cwd, "this restart would not bring its session back.")
                 continue
@@ -221,19 +229,9 @@ def plan_down(
 def _sessions_fitting(census, cwd: str, kind: str | None, hwnd: int) -> list:
     """(pid, kind) of every session a tab in window `hwnd`, resolved to `cwd`,
     could hold: those there of `kind`, or with no mark of any, whose window is
-    this one, or is not known and which are still running.
-
-    One that has ended since the census may have been in a window that is left
-    out (tabs.windows), being no agent there any more; a tab of its name in
-    another window was then taken for its own, and closed.
-    """
-    def here(pid):
-        window = census.windows.get(pid)
-        return window == hwnd or window is None and discover.same_process(
-            pid, census.started[pid])
-
+    this one or not known."""
     return [(pid, k) for pid, k in census.found.get(norm(cwd), [])
-            if kind in (None, k) and here(pid)]
+            if kind in (None, k) and census.windows.get(pid) in (None, hwnd)]
 
 
 def _running(t: Target) -> bool:
