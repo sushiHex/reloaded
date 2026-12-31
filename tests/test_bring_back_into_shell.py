@@ -28,7 +28,7 @@ def shell(monkeypatch):
     given."""
     state = {"table": {10: Proc(0, "pwsh.exe", 1.0), 11: Proc(10, "ssh-agent.exe", 2.0)},
              "typed": []}
-    monkeypatch.setattr(relaunch_mod.win32_mod, "process_table", lambda: state["table"])
+    monkeypatch.setattr(relaunch_mod.win32_mod, "process_table", lambda: dict(state["table"]))
     monkeypatch.setattr(relaunch_mod, "type_into_console",
                         lambda pid, text: state["typed"].append((pid, text)))
     return state
