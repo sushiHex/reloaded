@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from dataclasses import replace
+
+import pytest
 
 from conftest import MONITORS, make_layout as _lo, make_window as _win, park, sessions_at
 
 import reloaded.discover as discover_mod
+import reloaded.tabs as tabs_mod
 import reloaded.win32 as win32_mod
 from reloaded.capture import build_layout, capture_live, merge_pinned, resolve_tab
 from reloaded.layout import LAYOUT_VERSION, Layout, Tab, Window
@@ -64,6 +68,50 @@ def test_a_capture_saves_the_desktop_as_it_stands(
                         inset=[9, 0, 9, 8], tabs=[claude, renamed, parked, codex, pinned])])
     # The first capture there is: no order to follow, and nothing to keep.
     assert capture_live(r"C:\repos").windows[0].tabs == [codex, renamed, parked, claude]
+
+
+
+@pytest.mark.parametrize("ppid, cwd", [
+    (11, None),
+    # Its line does not reach its shell: what started it has exited.
+    (99, None), (99, r"C:\repos\app"),
+])
+def test_an_elevated_window_stops_a_save_only_with_an_agent_in_it(
+        monkeypatch, fake_desktop, fake_processes, ppid, cwd):
+    """One with a plain prompt stopped every save until it was closed (#92). An
+    agent's directory there cannot be read: left out, its saved tab would be
+    dropped as closed."""
+    app = r"C:\repos\app"
+    fake_desktop.window(100, "app")
+    fake_desktop.window(200, "Administrator: PowerShell")
+    fake_desktop.unreadable.add(200)
+    monkeypatch.setattr(win32_mod, "list_monitors", lambda: MONITORS)
+    monkeypatch.setattr(win32_mod, "get_geometry",
+                        lambda hwnd: ([1, 2, 3, 4], "normal", "D2", 96))
+    monkeypatch.setattr(win32_mod, "frame_inset", lambda hwnd: [0, 0, 0, 0])
+    monkeypatch.setattr(win32_mod, "tab_shells", lambda: {10: 100, 11: 200})
+    monkeypatch.setattr(discover_mod, "sessions", real_sessions)
+    for shell in (10, 11):
+        fake_processes.add(shell, "pwsh.exe")
+    fake_processes.add(20, "claude.exe", ppid=10, cwd=app, argv=["claude"])
+
+    assert [t.cwd for t in capture_live(r"C:\repos").tabs()] == [app]
+
+    fake_processes.add(21, "claude.exe", ppid=ppid, cwd=cwd)
+    with pytest.raises(tabs_mod.UIAUnavailable, match="0xC8"):
+        capture_live(r"C:\repos")
+
+
+def test_no_window_is_left_out_without_uiautomation(monkeypatch, fake_desktop):
+    """Read as unreadable windows with nothing in them, the reason would go
+    unsaid."""
+    fake_desktop.window(100, "app")
+    monkeypatch.setattr(tabs_mod, "agent_in", lambda hwnd: False)
+    monkeypatch.setitem(sys.modules, "uiautomation", None)
+    monkeypatch.setattr(win32_mod, "list_monitors", lambda: MONITORS)
+
+    with pytest.raises(tabs_mod.UIAUnavailable, match="not installed"):
+        capture_live(r"C:\repos")
 
 
 def test_resolve_tab_prefers_the_transcript_title_map():

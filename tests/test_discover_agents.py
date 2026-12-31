@@ -52,16 +52,141 @@ def test_both_kinds_are_reported_together(running):
     }
 
 
-def test_a_tab_under_windows_terminal_is_kept(running):
+@pytest.mark.parametrize("starter", ["explorer.exe", "sihost.exe"])
+def test_a_tab_under_windows_terminal_is_kept(running, starter):
     """The real shape: agent, its shell, the terminal. Nothing above the shell
-    is an agent, so nothing about this is nested."""
+    is an agent, so nothing about this is nested. The Terminal is itself an
+    app, which Windows may have started as one."""
     running(1, "codex.exe", REPOS + r"\beta",
-            above=("pwsh.exe", "WindowsTerminal.exe", "explorer.exe"))
+            above=("pwsh.exe", "WindowsTerminal.exe", starter))
 
     assert discover_mod.live_sessions() == {norm(REPOS + r"\beta"): 1}
 
 
 # ── the two things that are not tabs ─────────────────────────────────────
+
+
+APP = r"C:\Program Files\WindowsApps\Claude_20.1_x64__abc\app\claude.exe"
+CLI = r"C:\Users\k\.local\bin\claude.exe"
+
+
+@pytest.mark.parametrize("exe, parent, session", [
+    (APP, "sihost.exe", False),
+    # Neither says it alone, and dropping a real session is the worse failure.
+    (CLI, "sihost.exe", True),
+    (APP, "pwsh.exe", True),
+    (None, "sihost.exe", True),
+])
+def test_the_claude_desktop_app_is_no_session(running, exe, parent, session):
+    """It is a claude.exe, in System32, and was listed as one."""
+    proc = running(1, "claude.exe", r"C:\Windows\System32", above=(parent, "svchost.exe"))
+    proc.exe_path = exe
+    if exe is None:
+        proc.fail["exe"] = PermissionError("denied")
+
+    assert (norm(r"C:\Windows\System32") in discover_mod.live_sessions()) is session
+
+
+# ── which window an agent is in ──────────────────────────────────────────
+
+
+@pytest.fixture
+def two_windows(fake_processes, monkeypatch):
+    """Windows 1 and 2, a tab in each: shells 10 and 20, under a Terminal each."""
+    shells = {10: 1, 20: 2}
+    monkeypatch.setattr(discover_mod.win32, "tab_shells", lambda: shells)
+    for terminal, shell in ((5, 10), (6, 20)):
+        fake_processes.add(terminal, "WindowsTerminal.exe")
+        fake_processes.add(shell, "pwsh.exe", ppid=terminal)
+    fake_processes.shells = shells
+    return fake_processes
+
+
+def test_an_agent_is_found_in_its_window_and_not_in_another(two_windows):
+    two_windows.add(30, "claude.exe", ppid=20)
+
+    assert (discover_mod.agent_in(1), discover_mod.agent_in(2)) == (False, True)
+
+
+def test_an_agent_in_a_terminal_a_desktop_app_started_is_found(two_windows):
+    """No session here, being under the app, but it is in the window."""
+    two_windows.add(8, "ChatGPT.exe")
+    two_windows.add(21, "pwsh.exe", ppid=8)
+    two_windows.shells[21] = 2
+    two_windows.add(30, "codex.exe", ppid=21)
+
+    assert discover_mod.agent_in(2) is True
+
+
+def test_an_elevated_agent_is_found_too(two_windows):
+    """Its directory cannot be read, so it is no session here - and its window
+    was taken for one with nothing in it."""
+    two_windows.add(30, "claude.exe", ppid=20, fail={"cwd": PermissionError("denied")})
+
+    assert discover_mod.sessions() == []
+    assert discover_mod.agent_in(2) is True
+
+
+@pytest.mark.parametrize("unknown", ["its shell", "another agent's shell", "the processes"])
+def test_a_window_is_not_said_to_be_free_of_agents_unless_that_is_known(
+        two_windows, monkeypatch, unknown):
+    if unknown == "its shell":
+        del two_windows.shells[10]
+    elif unknown == "another agent's shell":
+        two_windows.add(30, "claude.exe", ppid=20)
+        del two_windows.shells[20]
+    else:
+        def fails():
+            raise OSError("no process list")
+        monkeypatch.setattr(discover_mod.win32, "process_table", fails)
+
+    assert discover_mod.agent_in(1) is None
+
+
+@pytest.mark.parametrize("ppid, fail", [
+    (99, {}),   # What started it has exited, so its line stops short of its shell.
+    (7, {}),    # In another program's terminal, for all that is known.
+    (99, {"create_time": PermissionError("denied")}),
+])
+def test_an_agent_that_cannot_be_placed_may_be_in_any_window(two_windows, ppid, fail):
+    two_windows.add(7, "Code.exe")
+    two_windows.add(30, "claude.exe", ppid=ppid, fail=fail)
+
+    assert (discover_mod.agent_in(1), discover_mod.agent_in(2)) == (None, None)
+
+
+def test_a_tab_opened_while_looking_is_not_missed(two_windows, monkeypatch):
+    """Its shell read and its agent not, the window was one known to run none."""
+    opened = []
+
+    def then_a_tab_opens(read):
+        def reads():
+            answer = dict(read())
+            if not opened:
+                opened.append(True)
+                two_windows.shells[11] = 1
+                two_windows.add(11, "pwsh.exe", ppid=5)
+                two_windows.add(30, "claude.exe", ppid=11)
+            return answer
+        return reads
+
+    for name in ("tab_shells", "process_table"):
+        monkeypatch.setattr(discover_mod.win32, name,
+                            then_a_tab_opens(getattr(discover_mod.win32, name)))
+
+    assert discover_mod.agent_in(1) is None
+
+
+def test_agents_known_to_be_in_no_tab_leave_a_window_known(two_windows):
+    """All four beside each other on the machine this was measured on."""
+    two_windows.add(7, "sihost.exe")
+    two_windows.add(8, "ChatGPT.exe")
+    two_windows.add(30, "claude.exe", ppid=7).exe_path = APP
+    two_windows.add(31, "claude.exe", ppid=30)
+    two_windows.add(32, "codex.exe", ppid=8)
+    two_windows.add(33, "codex.exe", ppid=99, argv=["codex.exe", "app-server", "--stdio"])
+
+    assert discover_mod.agent_in(1) is False
 
 
 def test_a_terminal_codex_beside_a_desktop_one_is_still_found(running):

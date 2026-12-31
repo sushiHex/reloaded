@@ -180,6 +180,7 @@ point of writing them down.
 | `reloaded` is not found | Run `py -m pipx ensurepath`, then open a new terminal, or use your environment's executable by absolute path. |
 | `capture`/`edit` reports missing UI Automation | Install `uiautomation` into the interpreter running Reloaded; the scheduled interpreter may differ from the interactive one. |
 | Zero sessions or unmatched tabs | Confirm a terminal agent is running and `psutil` is installed. Check titles and repository-root matching. Desktop and nested agents are excluded intentionally. |
+| Capture says a window's `TabListView` was not found | That Terminal window cannot be read, as an Administrator one cannot. Where no agent runs in its tabs it is left out and the rest is saved. Where one does, or that cannot be told, nothing is saved until the window can be read or is closed. |
 | Capture refuses to replace a layout | Previously saved sessions are still running but did not match captured tabs. Let windows settle and retry; use `--force` only to accept that omission. |
 | Logon restores nothing | Inspect `reloaded.log`, confirm the saved layout exists, check the registered package path, and re-run `install-tasks`, which checks the scheduled interpreter. |
 | A tab opens without an agent | Read the tab's startup error or trust prompt. Verify the captured executable is on PATH and the repository exists. |

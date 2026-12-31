@@ -446,6 +446,57 @@ def _hosted_elsewhere(pid: int, table: dict, agent_images: Container[str]) -> bo
     return False
 
 
+def _installed_app(proc, table: dict) -> bool:
+    """Whether an agent process is a desktop app of the same name: Claude's is a
+    claude.exe too, running in System32 (measured).
+
+    Windows starts an installed app itself, from sihost.exe, and keeps it under
+    WindowsApps. Both are asked, of the process and its parent only: the
+    Terminal is such an app as well, a program can be started that way without
+    being one, and dropping a real session is the worse failure. One whose
+    program cannot be read is kept.
+    """
+    parent = next(ancestry(proc.pid, table), None)
+    if parent is None or table[parent].name.lower() != "sihost.exe":
+        return False
+    try:
+        return "\\windowsapps\\" in proc.exe().lower()
+    except Exception:
+        return False
+
+
+def agent_in(hwnd: int) -> bool | None:
+    """Whether an agent runs in a tab of Terminal window `hwnd`. False only
+    where that is known: the window's tabs are, by their shells, and every
+    agent there is runs in another window's or is known to be in no tab. None
+    where it is not: one that cannot be placed, its parent gone say, may be in
+    this window.
+
+    Placed by the process list - names and parents - which holds an elevated
+    window's processes too. `sessions` does not list those: their directories
+    cannot be read, and an agent it leaves out is still there.
+    """
+    try:
+        # In this order: a tab opened in between leaves its agent unplaced.
+        shells = win32.tab_shells()
+        table = win32.process_table()
+    except Exception:
+        return None
+    known = hwnd in shells.values()
+    for pid in table:
+        kind = agents_mod.BY_PROCESS.get(table[pid].name.lower())
+        if kind is None:
+            continue
+        window = next((shells[a] for a in (pid, *ancestry(pid, table)) if a in shells), None)
+        if window == hwnd:
+            return True
+        if window is None and not _hosted_elsewhere(pid, table, agents_mod.BY_PROCESS):
+            proc = opened(pid, table[pid].created)
+            if proc is None or not (_installed_app(proc, table) or _serving(proc, kind)):
+                known = False
+    return False if known else None
+
+
 def _agent_processes(table: dict) -> Iterator[tuple[int, str, str]]:
     """(pid, kind, cwd) for every agent process in `table` that is a session
     of its own, in pid order - the order psutil.process_iter gave.
@@ -464,7 +515,7 @@ def _agent_processes(table: dict) -> Iterator[tuple[int, str, str]]:
         # A failure to look skips rather than keeps, unlike same_process: the
         # next sweep sees whatever this one could not read.
         proc = opened(pid, table[pid].created)
-        if proc is None:
+        if proc is None or _installed_app(proc, table):
             continue
         try:
             cwd = proc.cwd()

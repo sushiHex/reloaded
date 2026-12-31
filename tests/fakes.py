@@ -102,6 +102,7 @@ class FakeProcess:
         self.created = created
         self.argv = list(argv if argv is not None else [image])
         self.cwd_path = cwd
+        self.exe_path = image
         self.files = list(files)
         self.fail = dict(fail or {})
         self.ended = False
@@ -126,6 +127,10 @@ class FakeProcess:
         if self.cwd_path is None:
             raise psutil.AccessDenied(self.pid)
         return self.cwd_path
+
+    def exe(self):
+        self._raise_if("exe")
+        return self.exe_path
 
     def create_time(self):
         self._raise_if("create_time")
@@ -281,7 +286,7 @@ class _Strip:
         self._desk, self._hwnd = desk, hwnd
 
     def Exists(self, maxSearchSeconds=0):
-        return self._hwnd in self._desk.windows
+        return self._hwnd in self._desk.windows and self._hwnd not in self._desk.unreadable
 
     def GetChildren(self):
         return list(self._desk.windows.get(self._hwnd, []))
@@ -325,6 +330,8 @@ class FakeDesktop:
         self.selected: dict[int, FakeTab] = {}
         self.foreground: int | None = None
         self.unfocusable: set[int] = set()
+        # Windows whose tab strip cannot be read, as an elevated one's cannot.
+        self.unreadable: set[int] = set()
         self.refuse_close: set[int] = set()
         # Windows Terminal closes a window with its last tab. Off unless a
         # test is about that, so a window outlives its tabs and a test can

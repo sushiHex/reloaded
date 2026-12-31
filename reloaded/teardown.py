@@ -171,8 +171,8 @@ def plan_down(
             print(f"    [warn] leaving the tab {name} alone  [{cwd}]: {why}")
 
     plans: list[WindowPlan] = []
-    for hwnd in win32.list_wt_windows():
-        items = tabs.list_tab_items(hwnd)
+    # Every window read before a tab is matched: see the check of `pid` below.
+    for hwnd, items in list(tabs.windows()):
         targets = []
         for title, item in items:
             # An unnameable tab still counts toward total_tabs below, so the
@@ -198,6 +198,14 @@ def plan_down(
                      "one in it, and nothing says which. Quit it yourself.")
                 continue
             [(pid, kind)] = fits
+            # One that has ended since the census may have been in a window
+            # that was left out (tabs.windows), being no agent there any more.
+            # This tab would be closed as its own. Asked only of the one that
+            # fits: an ended one beside another still leaves two tabs that
+            # nothing tells apart.
+            if (census.windows.get(pid) is None
+                    and not discover.same_process(pid, census.started[pid])):
+                continue
             if returning is not None and pid not in returning:
                 skip(name, cwd, "this restart would not bring its session back.")
                 continue
@@ -477,8 +485,10 @@ def _close_if_emptied(plan: WindowPlan, gone: list[Target], log) -> bool:
         log(f"    left window 0x{plan.hwnd:X} open - it has tabs this "
             "teardown did not touch")
         return False
-    # An unreadable window is no evidence that something is in it.
-    if tabs.tab_count(plan.hwnd):
+    # An unreadable window is no evidence that something is in it, but an
+    # agent under one of its shells is. Not known is no reason to keep it: that
+    # is the answer for a window whose shells have all gone, an emptied one.
+    if tabs.tab_count(plan.hwnd) or discover.agent_in(plan.hwnd):
         # total_tabs was counted when the plan was built, and teardown can
         # spend EXIT_TIMEOUT_SECONDS on every target since. A tab opened in
         # that window in the meantime - by the user, by `reloaded open`, by a
