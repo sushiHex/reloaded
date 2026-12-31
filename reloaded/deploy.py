@@ -16,8 +16,7 @@ from . import tabs as tabs_mod
 from . import win32
 from .discover import LOOP_VERSION
 from .layout import Layout, Monitor, Tab, clamp_rect, session_key, window_id
-from .paths import (norm, parked_record, restore_marker, shell_marker_parts,
-                    tab_title)
+from .paths import parked_record, restore_marker, shell_marker_parts, tab_title
 
 STAGGER_SECONDS = 4
 
@@ -312,9 +311,9 @@ def _wt_escape(s: str) -> str:
     return s.replace(";", "\\;")
 
 
-def launcher_command(cwd: str, delay: int, size_bytes: int,
-                     agent: str = agents_mod.DEFAULT_KIND, command: str = "",
-                     session_id: str = "", parked: bool = False) -> str:
+def launcher_command(cwd: str, delay: int, agent: str = agents_mod.DEFAULT_KIND,
+                     command: str = "", session_id: str = "",
+                     parked: bool = False) -> str:
     """The PowerShell command run inside one tab.
 
     `command` is what capture read off the live process; empty falls back to
@@ -352,6 +351,7 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
     name = tab_title(cwd)
     parts = [f"$rlV={LOOP_VERSION}"] + list(kind.launch_env)
 
+    size_bytes = discover.transcript_size(agent, cwd)
     if size_bytes >= SIZE_WARN_BYTES:
         warn = f"[reloaded] {name} - transcript {human_size(size_bytes)}, consider /compact"
         parts.append(f"Write-Host {pwsh.literal(warn)} -ForegroundColor Yellow")
@@ -376,8 +376,8 @@ def launcher_command(cwd: str, delay: int, size_bytes: int,
     return "; ".join(parts)
 
 
-def relaunch_script(cwd: str, size_bytes: int,
-                    agent: str = agents_mod.DEFAULT_KIND, command: str = "") -> str:
+def relaunch_script(cwd: str, agent: str = agents_mod.DEFAULT_KIND,
+                    command: str = "") -> str:
     """The launcher, as a script to run inside a shell that already exists.
 
     `restart <repo>` and `/relaunch` use this on a session started by hand
@@ -392,7 +392,7 @@ def relaunch_script(cwd: str, size_bytes: int,
     It is the launcher as it is: leaving the tab's loop ends it, and the
     shell that ran it is back at its prompt - what a reloaded tab does too.
     """
-    return launcher_command(cwd, 0, size_bytes, agent, command) + "\n"
+    return launcher_command(cwd, 0, agent, command) + "\n"
 
 
 def new_tab_args(cwd: str, command: str,
@@ -434,7 +434,7 @@ def new_tab_args(cwd: str, command: str,
     ]
 
 
-def open_tab(tab: Tab, size_bytes: int = 0, *, launch: bool = True) -> list[str]:
+def open_tab(tab: Tab, *, launch: bool = True) -> list[str]:
     """Open `tab` in Windows Terminal's most recently used window, its session
     started even if it was saved parked, and return the `wt` argv that does it
     - without running it when `launch` is False, for a dry run that shows what
@@ -446,7 +446,7 @@ def open_tab(tab: Tab, size_bytes: int = 0, *, launch: bool = True) -> list[str]
     lands is best-effort - see __main__._launch_single_tab.
     """
     argv = ["wt", "-w", "0"] + new_tab_args(tab.cwd, launcher_command(
-        tab.cwd, 0, size_bytes, tab.agent, tab.command, tab.session_id), tab.agent)
+        tab.cwd, 0, tab.agent, tab.command, tab.session_id), tab.agent)
     if launch:
         subprocess.Popen(argv, close_fds=True)
     return argv
@@ -457,8 +457,8 @@ def open_tab(tab: Tab, size_bytes: int = 0, *, launch: bool = True) -> list[str]
 MAX_COMMAND_CHARS = 30_000
 
 
-def wt_argvs(name: str, rect: list[int], tabs: list[Tab], delays: list[int],
-             sizes: list[int]) -> tuple[list[str], list[list[str]]]:
+def wt_argvs(name: str, rect: list[int], tabs: list[Tab],
+             delays: list[int]) -> tuple[list[str], list[list[str]]]:
     """The wt invocations for one window: one creating it, named `name`, with
     its first tab; and those adding the rest of its tabs to it, in order - one,
     or as many as MAX_COMMAND_CHARS makes of it, or none.
@@ -478,8 +478,8 @@ def wt_argvs(name: str, rect: list[int], tabs: list[Tab], delays: list[int],
     def tab_args(i: int) -> list[str]:
         tab = tabs[i]
         return new_tab_args(tab.cwd, launcher_command(
-            tab.cwd, delays[i], sizes[i], tab.agent, tab.command, tab.session_id,
-            tab.parked), tab.agent)
+            tab.cwd, delays[i], tab.agent, tab.command, tab.session_id, tab.parked),
+            tab.agent)
 
     x, y = rect[0], rect[1]
     # `--pos=x,y` rather than `--pos x,y`: a monitor left of the primary yields
@@ -642,7 +642,6 @@ def plan_deploy(
     lo: Layout,
     census: discover.Census,
     monitors: list[Monitor],
-    sizes: dict[str, int],
     captured: dict | None = None,
 ) -> list[PlanEntry]:
     """Compute exactly what would be launched (tab_states), without launching
@@ -656,11 +655,9 @@ def plan_deploy(
             continue
 
         delays = []
-        tab_sizes = []
         for tab in to_launch:
             # A parked tab starts nothing, so it takes no turn in the stagger.
             delays.append(0 if tab.parked else index * STAGGER_SECONDS)
-            tab_sizes.append(int(sizes.get(norm(tab.cwd), 0)))
             index += 0 if tab.parked else 1
 
         rect = clamp_rect(
@@ -668,7 +665,7 @@ def plan_deploy(
         )
         # Unique per launch: a name wt already knows adds tabs to that window.
         name = f"reloaded-{window_id(position)}-{uuid.uuid4().hex[:8]}"
-        argv, rest_argvs = wt_argvs(name, rect, to_launch, delays, tab_sizes)
+        argv, rest_argvs = wt_argvs(name, rect, to_launch, delays)
         plan.append(
             PlanEntry(
                 id=window_id(position),

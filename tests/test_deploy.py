@@ -23,7 +23,7 @@ from conftest import MONITORS, census_of, make_layout as _layout, make_window as
 from reloaded.agents import tab_label
 from reloaded.discover import Census
 from reloaded.layout import LAYOUT_VERSION, Layout, Monitor, Tab, Window
-from reloaded.paths import norm, shell_marker, shell_marker_parts
+from reloaded.paths import shell_marker, shell_marker_parts
 from reloaded.pwsh import literal
 
 CHILD_SESSION_CLEAR = "$env:CLAUDE_CODE_CHILD_SESSION=$null"
@@ -34,7 +34,7 @@ def test_the_loop_names_its_shell_s_marker_as_paths_does():
     """Python writes a shell's marker through `paths`, and the loop builds
     its name from its `$PID`. Spelled twice, a rename on one side would leave
     every request unread, and nothing would fail."""
-    loop = launcher_command(r"C:\repos\app", 0, 0)
+    loop = launcher_command(r"C:\repos\app", 0)
     head, tail = shell_marker_parts()
 
     assert f"$rlOwn={literal(head)} + $PID + {literal(tail)};" in loop
@@ -44,8 +44,8 @@ def test_the_loop_names_its_shell_s_marker_as_paths_does():
 def test_the_loop_stamps_its_version_first():
     """Where discover.Shell.loop reads it: first, so nothing a captured
     command or a directory name spells can pass for it."""
-    assert launcher_command(r"C:\repos\app", 4, 0).startswith(f"$rlV={LOOP_VERSION}; ")
-    assert launcher_command(r"C:\repos\app", 0, 0, parked=True).startswith(
+    assert launcher_command(r"C:\repos\app", 4).startswith(f"$rlV={LOOP_VERSION}; ")
+    assert launcher_command(r"C:\repos\app", 0, parked=True).startswith(
         f"$rlV={LOOP_VERSION}; ")
 
 
@@ -70,7 +70,7 @@ def test_a_claude_tab_sets_up_its_environment_first_in_the_agents_order():
     """The setup is the agent's (agents.Agent.launch_env) and opens the
     launcher, in the order it lists - the text every Claude tab ran before it
     moved there."""
-    cmd = launcher_command(r"C:\repos\editor-app", 0, 1024)
+    cmd = launcher_command(r"C:\repos\editor-app", 0)
 
     assert cmd.startswith(
         f"$rlV={LOOP_VERSION}; {CHILD_SESSION_CLEAR}; {RESUME_SUPPRESSOR}; Write-Host ")
@@ -79,7 +79,7 @@ def test_a_claude_tab_sets_up_its_environment_first_in_the_agents_order():
 def test_launcher_never_closes_its_tab():
     """Quitting to restart is common, and a closed tab's place in its window
     is gone for good. When the session ends, the tab waits for an Enter."""
-    cmd = launcher_command(r"C:\repos\editor-app", 0, 1024)
+    cmd = launcher_command(r"C:\repos\editor-app", 0)
     assert cmd.index(SESSION_STARTED_AT) < cmd.index("else { claude ")
     assert cmd.index("Read-Host") > cmd.index("else { claude ")
     # The one exit left is `down`'s, behind the stop in its marker.
@@ -87,44 +87,37 @@ def test_launcher_never_closes_its_tab():
     assert cmd.index("'stop'") < cmd.index("{ exit }") < cmd.index("Read-Host")
 
 
-def test_launcher_ended_prompt_survives_wt_argument_escaping():
-    """wt treats ';' inside an argument as a subcommand separator, so an
-    unescaped statement would be torn into extra tabs rather than run."""
-    cmd = launcher_command(r"C:\repos\editor-app", 0, 1024)
-    escaped = open_tab(Tab(cwd=r"C:\repos\editor-app"), 1024, launch=False)[-1]
-    assert "$rlAns=Read-Host" in escaped
-    unescaped = [
-        i for i, ch in enumerate(escaped) if ch == ";" and (i == 0 or escaped[i - 1] != "\\")
-    ]
-    assert unescaped == []
-    assert cmd.count(";") == escaped.count("\\;")
-
-
 def test_launcher_uses_continue_and_never_a_fresh_session():
-    cmd = launcher_command(r"C:\repos\editor-app", 0, 1024)
+    cmd = launcher_command(r"C:\repos\editor-app", 0)
     assert "claude --dangerously-skip-permissions --continue" in cmd
     assert "--resume" not in cmd
 
 
 def test_launcher_never_disables_auto_compact():
-    cmd = launcher_command(r"C:\repos\editor-app", 0, 1024)
+    cmd = launcher_command(r"C:\repos\editor-app", 0)
     assert "DISABLE_AUTO_COMPACT" not in cmd
 
 
 def test_launcher_includes_a_sleep_only_when_delay_is_positive():
-    assert "Start-Sleep" not in launcher_command(r"C:\repos\a", 0, 10)
-    assert "Start-Sleep 8" in launcher_command(r"C:\repos\a", 8, 10)
+    assert "Start-Sleep" not in launcher_command(r"C:\repos\a", 0)
+    assert "Start-Sleep 8" in launcher_command(r"C:\repos\a", 8)
 
 
-def test_launcher_warns_on_an_oversized_transcript_but_still_continues():
-    big = 483 * 1024 * 1024
-    cmd = launcher_command(r"C:\repos\editor-app", 0, big)
+def test_launcher_warns_on_an_oversized_transcript_but_still_continues(monkeypatch):
+    app = r"C:\repos\editor-app"
+    monkeypatch.setattr(deploy_mod.discover, "transcript_size", lambda kind, cwd: {
+        ("claude", app): 483 * 1024 * 1024}.get((kind, cwd), 0))
+
+    cmd = launcher_command(app, 0)
+
     assert "483 MB" in cmd
     assert "claude --dangerously-skip-permissions --continue" in cmd
+    # Told to /compact for the Claude conversation beside it.
+    assert "/compact" not in launcher_command(app, 0, "codex")
 
 
 def test_launcher_escapes_single_quotes_in_the_banner():
-    cmd = launcher_command(r"C:\repos\it's", 0, 10)
+    cmd = launcher_command(r"C:\repos\it's", 0)
     # A raw apostrophe would terminate the PowerShell single-quoted string.
     assert "it''s" in cmd
 
@@ -132,9 +125,9 @@ def test_launcher_escapes_single_quotes_in_the_banner():
 NAME = "reloaded-w1-test"
 
 
-def wt_argv(rect, tabs, delays, sizes):
+def wt_argv(rect, tabs, delays):
     """All the invocations as one list, for tests about escaping and order."""
-    window, rest = wt_argvs(NAME, rect, tabs, delays, sizes)
+    window, rest = wt_argvs(NAME, rect, tabs, delays)
     return window + [arg for argv in rest for arg in (";", *argv[3:])]
 
 
@@ -146,7 +139,7 @@ def test_the_window_is_made_with_its_first_tab_and_the_rest_added_by_name():
     jumbled when switched to."""
     tabs = [Tab(cwd=r"C:\repos\a", title="a"), Tab(cwd=r"C:\repos\b", title="b"),
             Tab(cwd=r"C:\repos\c", title="c")]
-    window, [rest] = wt_argvs(NAME, [221, 228, 1168, 624], tabs, [0, 4, 8], [0, 0, 0])
+    window, [rest] = wt_argvs(NAME, [221, 228, 1168, 624], tabs, [0, 4, 8])
 
     assert window[:4] == ["wt", "-w", NAME, "--pos=221,228"]
     assert window.count("new-tab") == 1 and r"C:\repos\a" in window
@@ -157,8 +150,7 @@ def test_the_window_is_made_with_its_first_tab_and_the_rest_added_by_name():
 
 
 def test_a_one_tab_window_has_nothing_to_add():
-    _, rest = wt_argvs(NAME, [0, 0, 800, 600], [Tab(cwd=r"C:\repos\a", title="a")],
-                       [0], [0])
+    _, rest = wt_argvs(NAME, [0, 0, 800, 600], [Tab(cwd=r"C:\repos\a", title="a")], [0])
     assert rest == []
 
 
@@ -169,14 +161,14 @@ def test_each_planned_window_gets_its_own_name():
         _window([0, 0, 800, 600], [Tab(cwd=r"C:\repos\a", title="a")]),
         _window([900, 0, 800, 600], [Tab(cwd=r"C:\repos\b", title="b")]),
     ])
-    names = [entry.argv[2] for entry in plan_deploy(lo, Census({}), MONITORS, {})]
+    names = [entry.argv[2] for entry in plan_deploy(lo, Census({}), MONITORS)]
     assert len(set(names)) == 2
-    assert names != [entry.argv[2] for entry in plan_deploy(lo, Census({}), MONITORS, {})]
+    assert names != [entry.argv[2] for entry in plan_deploy(lo, Census({}), MONITORS)]
 
 
 def test_wt_argv_places_the_window_and_orders_tabs():
     tabs = [Tab(cwd=r"C:\repos\demo-app", title="demo-app"), Tab(cwd=r"C:\repos\lb", title="lb")]
-    argv = wt_argv([221, 228, 1168, 624], tabs, [0, 4], [10, 10])
+    argv = wt_argv([221, 228, 1168, 624], tabs, [0, 4])
     assert argv[:4] == ["wt", "-w", NAME, "--pos=221,228"]
     assert argv.count("new-tab") == 2
     assert argv.count(";") == 1
@@ -192,7 +184,7 @@ def test_wt_argv_places_the_window_and_orders_tabs():
 
 def test_wt_argv_golden_string_for_a_single_tab():
     tabs = [Tab(cwd=r"C:\repos\demo-app", title="demo-app")]
-    argv = wt_argv([10, 20, 800, 600], tabs, [0], [1024])
+    argv = wt_argv([10, 20, 800, 600], tabs, [0])
     assert argv[:11] == [
         "wt", "-w", NAME, "--pos=10,20",
         "new-tab",
@@ -212,7 +204,7 @@ def test_wt_argv_uses_the_equals_form_for_pos_so_a_negative_x_is_not_misparsed()
     `--pos -1920,0` would read as two options to wt's parser; `--pos=-1920,0`
     cannot."""
     tabs = [Tab(cwd=r"C:\repos\demo-app", title="demo-app")]
-    argv = wt_argv([-1920, 0, 800, 600], tabs, [0], [0])
+    argv = wt_argv([-1920, 0, 800, 600], tabs, [0])
     assert "--pos=-1920,0" in argv
     assert "--pos" not in argv, "must not appear as a separate token"
 
@@ -220,7 +212,7 @@ def test_wt_argv_uses_the_equals_form_for_pos_so_a_negative_x_is_not_misparsed()
 def test_plan_omits_a_window_entirely_when_every_tab_is_live():
     tabs = [Tab(cwd=r"C:\repos\demo-app", title="demo-app")]
     lo = _layout([_window([0, 0, 800, 600], tabs)])
-    assert plan_deploy(lo, census_of({r"C:\repos\demo-app": 1}), MONITORS, {}) == []
+    assert plan_deploy(lo, census_of({r"C:\repos\demo-app": 1}), MONITORS) == []
 
 
 def test_plan_staggers_delays_globally_across_windows():
@@ -229,7 +221,7 @@ def test_plan_staggers_delays_globally_across_windows():
             Tab(cwd=r"C:\repos\a", title="a"), Tab(cwd=r"C:\repos\b", title="b")]),
         _window([900, 0, 800, 600], [Tab(cwd=r"C:\repos\c", title="c")]),
     ])
-    plan = plan_deploy(lo, Census({}), MONITORS, {})
+    plan = plan_deploy(lo, Census({}), MONITORS)
     assert plan[0].delays == [0, 4]
     assert plan[1].delays == [8], "the index must continue across windows, not reset"
 
@@ -242,7 +234,7 @@ def test_plan_clamps_a_rect_whose_monitor_disappeared():
                         state="normal", dpi=96,
                         tabs=[Tab(cwd=r"C:\repos\a", title="a")])],
     )
-    plan = plan_deploy(lo, Census({}), MONITORS, {})  # only DISPLAY1 available now
+    plan = plan_deploy(lo, Census({}), MONITORS)  # only DISPLAY1 available now
     x, y, w, h = plan[0].rect
     assert x + w <= 2560, "must be pulled onto the surviving monitor"
 
@@ -251,43 +243,22 @@ def test_wt_argv_escapes_semicolons_inside_the_command():
     """wt splits on `;` inside arguments, so an unescaped launcher becomes one
     tab per statement. Observed live: a 2-tab window opened with 7 tabs."""
     tabs = [Tab(cwd=r"C:\repos\demo-app", title="demo-app")]
-    argv = wt_argv([0, 0, 800, 600], tabs, [4], [10])
+    argv = wt_argv([0, 0, 800, 600], tabs, [4])
     command = argv[-1]
-    assert ";" in command, "sanity: the command really does contain separators"
-    # Every semicolon in the command must be backslash-escaped.
-    for i, ch in enumerate(command):
-        if ch == ";":
-            assert command[i - 1] == "\\", f"unescaped semicolon at {i}: {command!r}"
-
-
-def test_wt_argv_keeps_the_structural_separator_unescaped():
-    tabs = [Tab(cwd=r"C:\repos\a", title="a"), Tab(cwd=r"C:\repos\b", title="b")]
-    argv = wt_argv([0, 0, 800, 600], tabs, [0, 4], [10, 10])
-    assert ";" in argv, "the between-tabs separator must remain a bare ';' element"
-    assert argv.count(";") == 1
+    plain = launcher_command(r"C:\repos\demo-app", 4)
+    assert command.count(";") == command.count("\\;") == plain.count(";") > 0
 
 
 def test_wt_argv_escapes_a_semicolon_in_a_repo_path():
     tabs = [Tab(cwd=r"C:\repos\weird;name", title="weird")]
-    argv = wt_argv([0, 0, 800, 600], tabs, [0], [10])
+    argv = wt_argv([0, 0, 800, 600], tabs, [0])
     assert r"C:\repos\weird\;name" in argv
-
-
-def test_single_tab_argv_targets_the_current_window_and_escapes():
-    """`launch` builds its argv through the same primitive as `up`, so escaping
-    cannot be forgotten at one call site and applied at the other."""
-    argv = open_tab(Tab(cwd=r"C:\repos\demo-app"), launch=False)
-    assert argv[:3] == ["wt", "-w", "0"], "must target the current window"
-    assert argv[3] == "new-tab"
-    command = argv[-1]
-    for i, ch in enumerate(command):
-        if ch == ";":
-            assert command[i - 1] == "\\", f"unescaped semicolon: {command!r}"
 
 
 def test_single_tab_argv_shares_the_new_tab_shape_with_multi_tab():
     single = open_tab(Tab(cwd=r"C:\repos\demo-app"), launch=False)
-    multi = wt_argv([0, 0, 800, 600], [Tab(cwd=r"C:\repos\demo-app", title="demo-app")], [0], [0])
+    multi = wt_argv([0, 0, 800, 600], [Tab(cwd=r"C:\repos\demo-app", title="demo-app")], [0])
+    assert single[:3] == ["wt", "-w", "0"], "must target the current window"
     # Everything from `new-tab` onward is produced by the same primitive.
     assert single[3:] == multi[4:]
 
@@ -297,7 +268,7 @@ def test_plan_entries_carry_a_position_derived_window_id():
         _window([0, 0, 800, 600], [Tab(cwd=r"C:\repos\a", title="a")]),
         _window([900, 0, 800, 600], [Tab(cwd=r"C:\repos\b", title="b")]),
     ])
-    plan = plan_deploy(lo, Census({}), MONITORS, {})
+    plan = plan_deploy(lo, Census({}), MONITORS)
     assert [e.id for e in plan] == ["w1", "w2"]
 
 
@@ -366,13 +337,6 @@ def test_human_size_formats_megabytes_and_gigabytes():
     assert human_size(2 * 1024 * 1024 * 1024) == "2.0 GB"
 
 
-def test_plan_passes_transcript_size_through_to_the_banner():
-    big = 676 * 1024 * 1024
-    lo = _layout([_window([0, 0, 800, 600], [Tab(cwd=r"C:\repos\demo-app", title="demo-app")])])
-    plan = plan_deploy(lo, Census({}), MONITORS, {norm(r"C:\repos\demo-app"): big})
-    assert "676 MB" in " ".join(plan[0].argv)
-
-
 def _entry(id_="w1", rect=None, state="normal"):
     return PlanEntry(
         id=id_, state=state, rect=rect or [0, 0, 100, 100],
@@ -411,7 +375,7 @@ def test_a_window_too_wide_for_one_command_is_opened_in_several():
     names = [f"repo-{i}" for i in range(20)]
     tabs = [Tab(cwd=rf"C:\repos\{n}", title=n) for n in names]
 
-    _window, rest = wt_argvs(NAME, [0, 0, 800, 600], tabs, [0] * 20, [0] * 20)
+    _window, rest = wt_argvs(NAME, [0, 0, 800, 600], tabs, [0] * 20)
 
     assert len(rest) > 1
     assert all(len(subprocess.list2cmdline(argv)) < 32_767 for argv in rest)

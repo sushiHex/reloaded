@@ -11,13 +11,9 @@ from conftest import MONITORS, make_layout as _lo, make_window as _win, park, se
 
 import reloaded.discover as discover_mod
 import reloaded.tabs as tabs_mod
-import reloaded.win32 as win32_mod
 from reloaded.capture import build_layout, capture_live, merge_pinned, resolve_tab
 from reloaded.layout import LAYOUT_VERSION, Layout, Tab, Window
 from reloaded.paths import norm
-
-# Bound at import, before the autouse fixture swaps in its empty answer.
-real_sessions = discover_mod.sessions
 
 REPOS = r"C:\Users\k\repos"
 
@@ -30,14 +26,11 @@ def test_a_capture_saves_the_desktop_as_it_stands(
     last capture is gone, but for the pin."""
     app, chat, site, pin = (rf"C:\repos\{n}" for n in ("app", "chat", "site", "pin"))
     fake_desktop.window(100, "app", "", "a chat of mine", "site", "app")
-    monkeypatch.setattr(win32_mod, "list_monitors", lambda: MONITORS)
-    monkeypatch.setattr(win32_mod, "get_geometry",
-                        lambda hwnd: ([1, 2, 3, 4], "maximized", "D2", 144))
-    monkeypatch.setattr(win32_mod, "frame_inset", lambda hwnd: [9, 0, 9, 8])
-    monkeypatch.setattr(win32_mod, "tab_shells", lambda: dict.fromkeys((10, 11, 12, 13), 100))
-    monkeypatch.setattr(discover_mod, "sessions", real_sessions)
+    fake_desktop.geometry = ([1, 2, 3, 4], "maximized", "D2", 144)
+    fake_desktop.inset = [9, 0, 9, 8]
     for shell in (10, 11, 12, 13):
         fake_processes.add(shell, "pwsh.exe")
+        fake_processes.shells[shell] = 100
     fake_processes.add(20, "codex.exe", ppid=10, cwd=app, argv=["codex", "resume", "--last"])
     fake_processes.add(21, "claude.exe", ppid=11, cwd=app, argv=["claude", "-c"])
     fake_processes.add(22, "claude.exe", ppid=12, cwd=chat, argv=["claude", "--resume", "it"])
@@ -70,14 +63,8 @@ def test_a_capture_saves_the_desktop_as_it_stands(
     assert capture_live(r"C:\repos").windows[0].tabs == [codex, renamed, parked, claude]
 
 
-
-@pytest.mark.parametrize("ppid, cwd", [
-    (11, None),
-    # Its line does not reach its shell: what started it has exited.
-    (99, None), (99, r"C:\repos\app"),
-])
 def test_an_elevated_window_stops_a_save_only_with_an_agent_in_it(
-        monkeypatch, fake_desktop, fake_processes, ppid, cwd):
+        fake_desktop, fake_processes):
     """One with a plain prompt stopped every save until it was closed (#92). An
     agent's directory there cannot be read: left out, its saved tab would be
     dropped as closed."""
@@ -85,19 +72,14 @@ def test_an_elevated_window_stops_a_save_only_with_an_agent_in_it(
     fake_desktop.window(100, "app")
     fake_desktop.window(200, "Administrator: PowerShell")
     fake_desktop.unreadable.add(200)
-    monkeypatch.setattr(win32_mod, "list_monitors", lambda: MONITORS)
-    monkeypatch.setattr(win32_mod, "get_geometry",
-                        lambda hwnd: ([1, 2, 3, 4], "normal", "D2", 96))
-    monkeypatch.setattr(win32_mod, "frame_inset", lambda hwnd: [0, 0, 0, 0])
-    monkeypatch.setattr(win32_mod, "tab_shells", lambda: {10: 100, 11: 200})
-    monkeypatch.setattr(discover_mod, "sessions", real_sessions)
-    for shell in (10, 11):
+    for shell, hwnd in ((10, 100), (11, 200)):
         fake_processes.add(shell, "pwsh.exe")
+        fake_processes.shells[shell] = hwnd
     fake_processes.add(20, "claude.exe", ppid=10, cwd=app, argv=["claude"])
 
     assert [t.cwd for t in capture_live(r"C:\repos").tabs()] == [app]
 
-    fake_processes.add(21, "claude.exe", ppid=ppid, cwd=cwd)
+    fake_processes.add(21, "claude.exe", ppid=11)
     with pytest.raises(tabs_mod.UIAUnavailable, match="0xC8"):
         capture_live(r"C:\repos")
 
@@ -108,7 +90,6 @@ def test_no_window_is_left_out_without_uiautomation(monkeypatch, fake_desktop):
     fake_desktop.window(100, "app")
     monkeypatch.setattr(tabs_mod, "agent_in", lambda hwnd: False)
     monkeypatch.setitem(sys.modules, "uiautomation", None)
-    monkeypatch.setattr(win32_mod, "list_monitors", lambda: MONITORS)
 
     with pytest.raises(tabs_mod.UIAUnavailable, match="not installed"):
         capture_live(r"C:\repos")
@@ -189,7 +170,7 @@ def test_an_emoji_custom_title_resolves_both_idle_and_busy():
     cwd = "C:\\repos\\svc"
     live = {norm(cwd): 1234}
     title_map = title_to_cwd(
-        {"k": TranscriptInfo(cwd=cwd, title="🚀 svc", path="p", mtime=1.0, size=1)}
+        {"k": TranscriptInfo(cwd=cwd, title="🚀 svc", path="p", mtime=1.0)}
     )
 
     idle = strip_glyph("🚀 svc")

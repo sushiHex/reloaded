@@ -276,7 +276,7 @@ def _delete_conversations(repo: str) -> None:
         return
     folder = pathlib.Path(folder)
     for transcript in folder.glob("*.jsonl"):
-        info = discover.read_transcript_info(transcript, need_title=False)
+        info = discover.read_transcript_info(transcript)
         if info is None or not _is_smoke(info.cwd):
             continue
         # Its subagents and tool results are in a folder of its name.

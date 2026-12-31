@@ -94,14 +94,14 @@ def test_a_kind_with_no_resume_latest_is_left_alone():
 def test_the_launcher_and_its_restart_loop_never_open_the_picker():
     """The loop replays the same invocation on every restart, so the fix has
     to be in what the launcher runs, not only in what a restore starts."""
-    cmd = launcher_command(r"C:\repos\app", 0, 0, "claude", f"{SKIP} --resume")
+    cmd = launcher_command(r"C:\repos\app", 0, "claude", f"{SKIP} --resume")
 
     assert "--resume" not in cmd
     assert f"{SKIP} --continue" in cmd
 
 
 def test_the_launcher_never_starts_an_empty_conversation():
-    cmd = launcher_command(r"C:\repos\app", 0, 0, "claude", SKIP)
+    cmd = launcher_command(r"C:\repos\app", 0, "claude", SKIP)
 
     assert f"{SKIP} --continue" in cmd
 
@@ -156,4 +156,5 @@ def test_codex_needs_no_fallback():
     (measured, 0.162.1). Nor does Codex file its sessions by directory."""
     assert agents_mod.fresh("codex", agents_mod.CODEX.launch) == ""
     assert agents_mod.conversations_dir("codex", r"C:\repos\app") == ""
-    assert "$LASTEXITCODE" not in launcher_command(r"C:\repos\app", 0, 0, "codex")
+    assert "$LASTEXITCODE" not in launcher_command(r"C:\repos\app", 0, "codex")
+    assert "$LASTEXITCODE -eq 1" in launcher_command(r"C:\repos\app", 0, "claude")

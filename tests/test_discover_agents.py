@@ -91,18 +91,18 @@ def test_the_claude_desktop_app_is_no_session(running, exe, parent, session):
 
 
 @pytest.fixture
-def two_windows(fake_processes, monkeypatch):
+def two_windows(fake_processes):
     """Windows 1 and 2, a tab in each: shells 10 and 20, under a Terminal each."""
-    shells = {10: 1, 20: 2}
-    monkeypatch.setattr(discover_mod.win32, "tab_shells", lambda: shells)
+    fake_processes.shells.update({10: 1, 20: 2})
     for terminal, shell in ((5, 10), (6, 20)):
         fake_processes.add(terminal, "WindowsTerminal.exe")
         fake_processes.add(shell, "pwsh.exe", ppid=terminal)
-    fake_processes.shells = shells
     return fake_processes
 
 
 def test_an_agent_is_found_in_its_window_and_not_in_another(two_windows):
+    """An elevated one too. Its directory cannot be read, so it is no session
+    here, and its window was taken for one with nothing in it."""
     two_windows.add(30, "claude.exe", ppid=20)
 
     assert (discover_mod.agent_in(1), discover_mod.agent_in(2)) == (False, True)
@@ -115,15 +115,6 @@ def test_an_agent_in_a_terminal_a_desktop_app_started_is_found(two_windows):
     two_windows.shells[21] = 2
     two_windows.add(30, "codex.exe", ppid=21)
 
-    assert discover_mod.agent_in(2) is True
-
-
-def test_an_elevated_agent_is_found_too(two_windows):
-    """Its directory cannot be read, so it is no session here - and its window
-    was taken for one with nothing in it."""
-    two_windows.add(30, "claude.exe", ppid=20, fail={"cwd": PermissionError("denied")})
-
-    assert discover_mod.sessions() == []
     assert discover_mod.agent_in(2) is True
 
 

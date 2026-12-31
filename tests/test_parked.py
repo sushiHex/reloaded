@@ -75,7 +75,7 @@ def _plan(tabs, table, monkeypatch):
     monkeypatch.setattr(deploy_mod.win32, "process_table", lambda: table)
     monkeypatch.setattr(deploy_mod.os.path, "isdir", lambda p: True)
     lo = make_layout([make_window([0, 0, 800, 600], tabs)])
-    return deploy_mod.plan_deploy(lo, Census({}), MONITORS, {})
+    return deploy_mod.plan_deploy(lo, Census({}), MONITORS)
 
 
 @pytest.mark.parametrize("recorded, command, thread", [
@@ -186,17 +186,15 @@ def test_a_parked_tab_alone_in_its_window_is_not_moved_into_another():
     assert out.windows[1].rect == [0, 0, 800, 600]
 
 
-def test_a_parked_tab_in_a_window_capture_could_not_read_is_kept(monkeypatch):
+def test_a_parked_tab_in_a_window_capture_could_not_read_is_kept(
+        fake_desktop, fake_processes):
     """Its shell is open, but its window's tabs timed out: nothing placed it,
     so the saved layout's place for it stands."""
     pid, created = _park()
     previous = make_layout([make_window([0, 0, 800, 600], [
         Tab(cwd=APP, title="app", agent="codex", command=RESUME)])])
-    monkeypatch.setattr(capture_mod.win32, "list_monitors", lambda: MONITORS)
-    monkeypatch.setattr(capture_mod.win32, "list_wt_windows", lambda: [77])
-    monkeypatch.setattr(capture_mod.tabs, "list_tab_items", lambda hwnd: [])
-    monkeypatch.setattr(capture_mod.win32, "process_table", lambda: _table(pid, created))
-    monkeypatch.setattr(capture_mod.win32, "tab_shells", lambda: {pid: 77})
-    monkeypatch.setattr(capture_mod.discover, "sessions", lambda: [])
+    fake_desktop.window(77)
+    fake_processes.add(pid, "pwsh.exe", created=created)
+    fake_processes.shells[pid] = 77
     lo = capture_mod.capture_live(r"C:\repos", previous, title_map={})
     assert [(t.title, t.parked) for w in lo.windows for t in w.tabs] == [("app", True)]

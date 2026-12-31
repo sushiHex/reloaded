@@ -465,11 +465,6 @@ def _log(message: str) -> None:
     _append(line)
 
 
-def _transcript_sizes() -> dict[str, int]:
-    return {cwd: info.size for cwd, info in
-            discover_mod.transcript_index(need_title=False).items()}
-
-
 def _reporter(args):
     """Where this run's output goes, decided once instead of at every message.
 
@@ -502,7 +497,7 @@ def _deploy_layout(lo, args, captured=None) -> int:
     say = _reporter(args)
     monitors = win32_mod.list_monitors()
     before = discover_mod.census()
-    plan = deploy_mod.plan_deploy(lo, before, monitors, _transcript_sizes(), captured)
+    plan = deploy_mod.plan_deploy(lo, before, monitors, captured)
 
     if not plan:
         say(f"All {len(list(lo.tabs()))} session(s) already running — nothing to do.")
@@ -717,7 +712,6 @@ class _Restarting:
     # which is the outcome this whole record exists to avoid arriving at by
     # accident.
     command: str
-    size_bytes: int
     # When all this was read, before anything was asked to quit: what comes
     # back started after it.
     read_at: float
@@ -764,8 +758,7 @@ def _launch_single_tab(s: _Restarting) -> None:
     strip rather than in its old slot - restoring the slot is what the in-place
     restart is for, and this path exists because that did not happen.
     """
-    deploy_mod.open_tab(layout_mod.Tab(s.cwd, agent=s.agent, command=s.command),
-                        s.size_bytes)
+    deploy_mod.open_tab(layout_mod.Tab(s.cwd, agent=s.agent, command=s.command))
 
 
 def _wait_for_session(s: _Restarting, since: float,
@@ -1019,7 +1012,6 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
     asked to quit. See _Restarting for why the order is load-bearing rather
     than merely tidy.
     """
-    sizes = _transcript_sizes()
     recorded = _recorded_tabs(args)
     handed_off = parked_mod.by_key(parked_mod.load_all())
     read_at = time.time()
@@ -1047,7 +1039,6 @@ def _snapshot_restarts(plans, args) -> list[_Restarting]:
                 pid=t.pid,
                 agent=agent,
                 command=command,
-                size_bytes=sizes.get(key, 0),
                 read_at=read_at,
                 shell=discover_mod.shell_of(t.pid),
                 # Only a command read off the session itself: its loop knows
@@ -1159,7 +1150,7 @@ def _relaunch_by_typing(s: _Restarting) -> bool:
     try:
         relaunch_mod.bring_back_into_shell(
             s.shell.pid, s.shell.created, s.cwd, s.agent, s.command,
-            size_bytes=s.size_bytes, typist=relaunch_mod.type_from_outside)
+            typist=relaunch_mod.type_from_outside)
     except relaunch_mod.AlreadyBack:
         return _await_relaunch(s)
     except relaunch_mod.ShellGone as exc:
@@ -1622,14 +1613,13 @@ def cmd_open(args) -> int:
               f"back, or `reloaded unpark {args.repo}` first.")
         return 1
 
-    sizes = _transcript_sizes()
     # Nothing is running to read the kind off, so the saved layout is the
     # only record of what this repo runs, and of which conversation. Absent
     # from it, or no layout at all, means Claude Code - which is what every
     # repo meant before a second kind existed.
     tab = next((t for (saved, _kind), t in _recorded_tabs(args).items()
                 if saved == norm(cwd)), layout_mod.Tab(cwd))
-    argv = deploy_mod.open_tab(tab, sizes.get(norm(cwd), 0), launch=not args.dry_run)
+    argv = deploy_mod.open_tab(tab, launch=not args.dry_run)
 
     if args.dry_run:
         print(" ".join(repr(a) for a in argv))

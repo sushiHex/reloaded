@@ -29,7 +29,7 @@ class Script(list):
     def wait(self, agent="claude"):
         return main_mod._wait_for_session(main_mod._Restarting(
             hwnd=1, window_tabs=1, cwd=CWD, pid=OLD, agent=agent, command="",
-            size_bytes=0, read_at=self.began), self.began)
+            read_at=self.began), self.began)
 
 
 @pytest.fixture

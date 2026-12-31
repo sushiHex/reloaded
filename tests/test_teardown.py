@@ -108,7 +108,7 @@ def test_only_the_named_repos_are_targets(fake_desktop, only, picked, planned):
 
 @pytest.mark.parametrize("agent", [False, True, None])
 def test_a_window_that_cannot_be_read_stops_nothing_where_no_agent_is_in_it(
-        fake_desktop, monkeypatch, capsys, agent, planned):
+        fake_desktop, fake_clock, monkeypatch, capsys, agent, planned):
     fake_desktop.window(1, "app-a")
     fake_desktop.window(2, "Administrator: PowerShell")
     fake_desktop.unreadable.add(2)
@@ -120,16 +120,28 @@ def test_a_window_that_cannot_be_read_stops_nothing_where_no_agent_is_in_it(
         return
     assert [p.hwnd for p in planned()] == [1]
     assert "0x2" in capsys.readouterr().err
+    # Its strip never shows: every command took 2 s longer while one was open.
+    assert fake_clock.now == 0
 
 
-@pytest.mark.parametrize("order", [(1, 2), (2, 1)])
+def test_a_window_that_may_hold_an_agent_is_given_time_to_show_its_tabs(
+        fake_desktop, fake_clock, monkeypatch, planned):
+    """One just opened has no strip yet, and one look would refuse the lot."""
+    fake_desktop.window(1, "app-a")
+    fake_desktop.unreadable.add(1)
+    fake_clock.on_sleep(lambda clock: fake_desktop.unreadable.clear())
+    monkeypatch.setattr(tabs_mod, "agent_in", {1: True}.get)
+
+    assert [t.pid for t in teardown_mod.targets(planned())] == [111]
+
+
 def test_a_session_that_ends_in_a_window_left_out_leaves_other_tabs_alone(
-        fake_desktop, fake_processes, monkeypatch, planned, order):
+        fake_desktop, fake_processes, monkeypatch, planned):
     """In no known window, and gone by the time its window was asked about: a
-    tab of that name in another one was taken for its, and closed."""
-    for hwnd in order:
-        fake_desktop.window(hwnd, *{1: ["Administrator: PowerShell"],
-                                    2: ["app-a", "app-b"]}[hwnd])
+    tab of that name in another one, read before it, was taken for its, and
+    closed."""
+    fake_desktop.window(2, "app-a", "app-b")
+    fake_desktop.window(1, "Administrator: PowerShell")
     fake_desktop.unreadable.add(1)
     monkeypatch.setattr(tabs_mod, "agent_in", lambda hwnd: bool(fake_processes.end(111)))
 
@@ -294,7 +306,7 @@ def _plan(hwnd, total_tabs, targets):
 def _loop_tab(procs, shell, session, cwd):
     """A shell running today's loop and the session in it."""
     procs.add(shell, "pwsh.exe",
-              argv=["pwsh", "-NoExit", "-Command", launcher_command(cwd, 0, 0)])
+              argv=["pwsh", "-NoExit", "-Command", launcher_command(cwd, 0)])
     procs.add(session, "claude.exe", ppid=shell)
 
 
@@ -514,10 +526,7 @@ def test_a_window_that_cannot_be_read_is_closed_unless_a_session_is_left(
     """Unreadable is not evidence that something is in it: read as that, it
     would strand a window on every UIA hiccup. A session that never quit is,
     and needs no reading."""
-    def unreadable(hwnd):
-        raise OSError("uia")
-
-    world.desk.uiautomation.ControlFromHandle = unreadable
+    world.desk.unreadable.add(1)
     world.quits_on = quits_on
 
     result = teardown_mod.execute_down([world.plan()], log=world.log)

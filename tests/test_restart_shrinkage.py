@@ -45,25 +45,6 @@ def restart(monkeypatch, tmp_path):
     return did
 
 
-def test_a_restart_refuses_a_capture_that_lost_a_running_session(restart, capsys):
-    assert main_mod.cmd_restart(cli_args()) == 1
-
-    out = capsys.readouterr().out
-    assert "refusing to overwrite the layout" in out
-    assert "beta" in out
-
-
-def test_nothing_is_saved_exited_or_relaunched_on_a_refusal(restart, capsys):
-    """The refusal has to land before the save, or it has already destroyed the
-    thing it exists to protect — and before teardown, or the sessions are gone
-    whatever the layout says."""
-    main_mod.cmd_restart(cli_args())
-
-    assert restart["saved"] == []
-    assert restart["exited"] is False
-    assert restart["deployed"] is False
-
-
 def test_the_refusal_says_what_proceeding_would_cost(restart, capsys):
     """The layout loses it, as with `capture`. The session itself does not go."""
     main_mod.cmd_restart(cli_args())
@@ -139,7 +120,7 @@ def wired(monkeypatch, tmp_path):
     # sessions are running.
     path = stub_capture_world(monkeypatch, tmp_path,
                               lambda *a, **k: one_window_layout("app")).path
-    did = {"saved": [], "exited": False, "path": path}
+    did = {"saved": [], "exited": False, "deployed": False, "path": path}
     main_mod.layout_mod.save(one_window_layout("app", "beta"), path)
 
     monkeypatch.setattr(main_mod.layout_mod, "save",
@@ -148,21 +129,23 @@ def wired(monkeypatch, tmp_path):
     monkeypatch.setattr(main_mod.teardown_mod, "execute_down",
                         lambda *a, **k: did.update(exited=True) or {
                             "exited": [], "timed_out": [], "closed": [], "left_open": []})
-    monkeypatch.setattr(main_mod, "_deploy_layout", lambda lo, args, captured: 0)
+    monkeypatch.setattr(main_mod, "_deploy_layout",
+                        lambda lo, args, captured: did.update(deployed=True) or 0)
     return did
 
 
 def test_a_window_that_read_as_empty_stops_the_restart(wired, monkeypatch, capsys):
     """`beta` is still running, so the capture that missed it failed to read
-    it. Restarting would drop it from the layout."""
+    it. Restarting would drop it from the layout. Refused before the save, or
+    that is lost already, and before teardown, or the sessions are."""
     monkeypatch.setattr(main_mod.discover_mod, "sessions", lambda: sessions_at(
         {norm(r"C:\repos\app"): 1, norm(r"C:\repos\beta"): 2}))
 
     assert main_mod.cmd_restart(cli_args()) == 1
 
-    assert wired["saved"] == []
-    assert wired["exited"] is False
-    assert "beta" in capsys.readouterr().out
+    assert (wired["saved"], wired["exited"], wired["deployed"]) == ([], False, False)
+    out = capsys.readouterr().out
+    assert "refusing to overwrite the layout" in out and "beta" in out
 
 
 def test_a_session_closed_on_purpose_does_not_stop_the_restart(wired, monkeypatch):

@@ -158,19 +158,22 @@ def test_a_pin_survives_a_capture_taken_while_that_repo_is_running():
 # ── the tab-read timeout must not hold the process open ─────────────────
 
 
-def test_a_hung_tab_read_does_not_keep_the_interpreter_alive(monkeypatch):
+def test_a_hung_tab_read_does_not_keep_the_interpreter_alive(monkeypatch, capsys):
     """shutdown(wait=False) does not abandon a worker: threading._shutdown()
     joins every live non-daemon thread before any atexit hook, so a hung COM
     call kept the whole command alive long past its timeout."""
     started = threading.Event()
 
-    def hangs(hwnd):
+    def hangs(hwnd, wait):
         started.set()
         time.sleep(30)
 
     monkeypatch.setattr(tabs_mod, "_list_tab_items_uia", hangs)
 
+    began = time.monotonic()
     assert tabs_mod.list_tab_items(1, timeout=0.2) == []
+    assert time.monotonic() - began < 1.0, "it did not return at its timeout"
+    assert "tab read timed out" in capsys.readouterr().err
     assert started.wait(5), "the worker never ran"
 
     worker = next(
