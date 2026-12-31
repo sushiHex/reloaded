@@ -96,10 +96,19 @@ def test_a_shell_that_is_not_powershell_is_not_written_into(shell):
     assert shell["typed"] == []
 
 
-def test_a_shell_already_running_an_agent_is_not_written_into(shell):
+@pytest.mark.parametrize("since", ["before", "the launcher was being made"])
+def test_a_shell_already_running_an_agent_is_not_written_into(shell, monkeypatch, since):
     """Its loop took the request after all, or the user started one there. The
-    line would land in that session."""
-    shell["table"][30] = Proc(10, "claude.exe", 5.0)
+    line would land in that session. Making the launcher reads the disk, which
+    can take long enough for that."""
+    def starts(*_a):
+        shell["table"][30] = Proc(10, "claude.exe", 5.0)
+        return 0
+
+    if since == "before":
+        starts()
+    else:
+        monkeypatch.setattr(relaunch_mod.deploy_mod.discover, "transcript_size", starts)
 
     with pytest.raises(relaunch_mod.AlreadyBack):
         _bring_back()

@@ -27,9 +27,6 @@ MENU_SETTLE_SECONDS = 1.2
 # minutes, or effectively indefinite for a truly unresponsive process).
 TAB_ITEMS_TIMEOUT_SECONDS = 5.0
 
-# How long a window may take to show its tab strip: one just opened has none yet.
-STRIP_WAIT_SECONDS = 2.0
-
 
 class UIAUnavailable(RuntimeError):
     """Raised when the uiautomation package or the WT tab tree is unreachable."""
@@ -50,7 +47,7 @@ def install_hint() -> str:
     return "Fix: python -m pip install uiautomation"
 
 
-def _list_tab_items_uia(hwnd: int, wait: float) -> list[tuple[str, object]]:
+def _list_tab_items_uia(hwnd: int) -> list[tuple[str, object]]:
     """The actual UIA walk - see list_tab_items for the timeout wrapper.
 
     Tree shape (verified against WT 1.24):
@@ -75,16 +72,16 @@ def _list_tab_items_uia(hwnd: int, wait: float) -> list[tuple[str, object]]:
     # again on the way out; the client and the items returned outlive it
     # (measured: every window, read from another thread afterwards).
     with auto.UIAutomationInitializerInThread():
-        return _read_tab_strip(auto, hwnd, wait)
+        return _read_tab_strip(auto, hwnd)
 
 
-def _read_tab_strip(auto, hwnd: int, wait: float) -> list[tuple[str, object]]:
+def _read_tab_strip(auto, hwnd: int) -> list[tuple[str, object]]:
     root = auto.ControlFromHandle(hwnd)
     if root is None:
         raise WindowUnreadable(f"no UIA control for hwnd 0x{hwnd:X}")
 
     strip = root.Control(searchDepth=20, AutomationId="TabListView")
-    if not strip.Exists(maxSearchSeconds=wait):
+    if not strip.Exists(maxSearchSeconds=2):
         raise WindowUnreadable(f"TabListView not found for hwnd 0x{hwnd:X}")
 
     items: list[tuple[str, object]] = []
@@ -107,10 +104,10 @@ def _read_tab_strip(auto, hwnd: int, wait: float) -> list[tuple[str, object]]:
 
 
 def list_tab_items(
-    hwnd: int, timeout: float = TAB_ITEMS_TIMEOUT_SECONDS, wait: float = STRIP_WAIT_SECONDS
+    hwnd: int, timeout: float = TAB_ITEMS_TIMEOUT_SECONDS
 ) -> list[tuple[str, object]]:
     """Ordered (cleaned_title, TabItemControl) pairs for one WT window,
-    bounded by a real timeout. `wait` is how long to look for its tab strip.
+    bounded by a real timeout.
 
     The underlying UIA COM calls (ControlFromHandle, GetFirstChildControl/
     GetNextSiblingControl, the .Name property getter) do not consult
@@ -136,7 +133,7 @@ def list_tab_items(
 
     def _walk() -> None:
         try:
-            box["value"] = _list_tab_items_uia(hwnd, wait)
+            box["value"] = _list_tab_items_uia(hwnd)
         except BaseException as exc:  # re-raised on the calling thread below
             box["error"] = exc
 
@@ -166,19 +163,16 @@ def windows() -> Iterator[tuple[int, list[tuple[str, object]]]]:
     that is not, and one of those kept every capture from saving for two days
     (#92). Otherwise the read fails as a whole, as without uiautomation: a
     session in it would be taken for closed, or for one in another window.
-
-    One look decides whether to ask: an elevated window's strip never shows,
-    and waiting for it held up every command for as long as one was open.
     """
     for hwnd in win32.list_wt_windows():
         try:
-            items = list_tab_items(hwnd, wait=0)
-        except WindowUnreadable as exc:
-            if agent_in(hwnd) is False:
-                print(f"[reloaded] {exc} — no agent runs in that window, so it is left out",
-                      file=sys.stderr)
-                continue
             items = list_tab_items(hwnd)
+        except WindowUnreadable as exc:
+            if agent_in(hwnd) is not False:
+                raise
+            print(f"[reloaded] {exc} — no agent runs in that window, so it is left out",
+                  file=sys.stderr)
+            continue
         yield hwnd, items
 
 

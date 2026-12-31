@@ -108,7 +108,7 @@ def test_only_the_named_repos_are_targets(fake_desktop, only, picked, planned):
 
 @pytest.mark.parametrize("agent", [False, True, None])
 def test_a_window_that_cannot_be_read_stops_nothing_where_no_agent_is_in_it(
-        fake_desktop, fake_clock, monkeypatch, capsys, agent, planned):
+        fake_desktop, monkeypatch, capsys, agent, planned):
     fake_desktop.window(1, "app-a")
     fake_desktop.window(2, "Administrator: PowerShell")
     fake_desktop.unreadable.add(2)
@@ -120,17 +120,17 @@ def test_a_window_that_cannot_be_read_stops_nothing_where_no_agent_is_in_it(
         return
     assert [p.hwnd for p in planned()] == [1]
     assert "0x2" in capsys.readouterr().err
-    # Its strip never shows: every command took 2 s longer while one was open.
-    assert fake_clock.now == 0
 
 
-def test_a_window_that_may_hold_an_agent_is_given_time_to_show_its_tabs(
-        fake_desktop, fake_clock, monkeypatch, planned):
-    """One just opened has no strip yet, and one look would refuse the lot."""
+@pytest.mark.parametrize("agent", [False, True])
+def test_a_window_is_given_time_to_show_its_tabs(
+        fake_desktop, fake_clock, monkeypatch, planned, agent):
+    """One just opened has no strip yet. Left out after one look for want of an
+    agent, one holding a parked tab would lose it from the layout."""
     fake_desktop.window(1, "app-a")
     fake_desktop.unreadable.add(1)
     fake_clock.on_sleep(lambda clock: fake_desktop.unreadable.clear())
-    monkeypatch.setattr(tabs_mod, "agent_in", {1: True}.get)
+    monkeypatch.setattr(tabs_mod, "agent_in", {1: agent}.get)
 
     assert [t.pid for t in teardown_mod.targets(planned())] == [111]
 

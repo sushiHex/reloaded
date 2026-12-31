@@ -105,6 +105,7 @@ def test_an_agent_is_found_in_its_window_and_not_in_another(two_windows):
     here, and its window was taken for one with nothing in it."""
     two_windows.add(30, "claude.exe", ppid=20)
 
+    assert discover_mod.sessions() == []
     assert (discover_mod.agent_in(1), discover_mod.agent_in(2)) == (False, True)
 
 

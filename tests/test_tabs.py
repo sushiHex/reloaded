@@ -12,7 +12,7 @@ import reloaded.tabs as tabs_mod
 
 def test_list_tab_items_returns_the_real_result_when_fast(monkeypatch):
     monkeypatch.setattr(
-        tabs_mod, "_list_tab_items_uia", lambda hwnd, wait: [("demo-app", object())]
+        tabs_mod, "_list_tab_items_uia", lambda hwnd: [("demo-app", object())]
     )
     result = tabs_mod.list_tab_items(123, timeout=2)
     assert [title for title, _item in result] == ["demo-app"]
@@ -29,7 +29,7 @@ def test_list_tab_items_keeps_an_unnameable_tab_that_tab_titles_omits(monkeypatc
     monkeypatch.setattr(
         tabs_mod,
         "_list_tab_items_uia",
-        lambda hwnd, wait: [("demo-app", object()), ("", object())],
+        lambda hwnd: [("demo-app", object()), ("", object())],
     )
 
     assert len(tabs_mod.list_tab_items(1)) == 2, "the unnameable tab was dropped"
@@ -40,7 +40,7 @@ def test_list_tab_items_still_propagates_a_real_failure(monkeypatch):
     """A genuine UIA failure (not a hang) must keep surfacing normally --
     only the "never returned" case degrades to an empty list."""
 
-    def raises(hwnd, wait):
+    def raises(hwnd):
         raise RuntimeError("UIA genuinely unavailable")
 
     monkeypatch.setattr(tabs_mod, "_list_tab_items_uia", raises)

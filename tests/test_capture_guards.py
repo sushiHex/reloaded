@@ -164,7 +164,7 @@ def test_a_hung_tab_read_does_not_keep_the_interpreter_alive(monkeypatch, capsys
     call kept the whole command alive long past its timeout."""
     started = threading.Event()
 
-    def hangs(hwnd, wait):
+    def hangs(hwnd):
         started.set()
         time.sleep(30)
 
