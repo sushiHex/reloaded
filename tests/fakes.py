@@ -154,7 +154,8 @@ class FakeProcesses:
     """One machine's processes, behind the readers production uses:
     `win32.process_table()`, `win32.append_files()` and psutil (through
     `discover._ps()`), so they always agree - the start time a table holds is
-    the one psutil reports.
+    the one psutil reports. And `win32.tab_shells()`, from `shells`: the pid of
+    each tab's shell, and the window it is in.
 
     `table()` and `psutil` read `procs` at the moment they are asked, so a
     process added or ended mid-test is seen from then on. A pid not in
@@ -163,6 +164,7 @@ class FakeProcesses:
 
     def __init__(self):
         self.procs: dict[int, FakeProcess] = {}
+        self.shells: dict[int, int] = {}
         self.ended: list[int] = []
         machine = self
 
@@ -204,13 +206,14 @@ class FakeProcesses:
 
 
 def install_processes(monkeypatch) -> FakeProcesses:
-    """A FakeProcesses behind `win32.process_table`, `win32.append_files` and
-    `discover._ps`: what conftest's `fake_processes` fixture does, for a
-    helper that is handed only a monkeypatch."""
+    """A FakeProcesses behind `win32.process_table`, `win32.tab_shells`,
+    `win32.append_files` and `discover._ps`: what conftest's `fake_processes`
+    fixture does, for a helper that is handed only a monkeypatch."""
     import reloaded.discover as discover_mod
 
     machine = FakeProcesses()
     monkeypatch.setattr(win32_mod, "process_table", machine.table)
+    monkeypatch.setattr(win32_mod, "tab_shells", lambda: dict(machine.shells))
     monkeypatch.setattr(win32_mod, "append_files", machine.append_files)
     monkeypatch.setattr(discover_mod, "_ps", lambda: machine.psutil)
     return machine
@@ -285,8 +288,13 @@ class _Strip:
     def __init__(self, desk, hwnd):
         self._desk, self._hwnd = desk, hwnd
 
-    def Exists(self, maxSearchSeconds=0):
+    def _shown(self) -> bool:
         return self._hwnd in self._desk.windows and self._hwnd not in self._desk.unreadable
+
+    def Exists(self, maxSearchSeconds=0):
+        if not self._shown() and maxSearchSeconds and self._desk.clock is not None:
+            self._desk.clock.sleep(maxSearchSeconds)
+        return self._shown()
 
     def GetChildren(self):
         return list(self._desk.windows.get(self._hwnd, []))
@@ -320,11 +328,19 @@ class FakeDesktop:
     on the whole of a record, not on a filtered view, so a key typed where it
     should not have been cannot hide. `on_key(hook)` lets the test's world
     react to a key, as a session that quits on its Enter does.
+
+    `monitors`, and `geometry` and `inset` of whichever window is asked about,
+    are what win32 says of the screen; a test about them sets its own.
     """
 
-    def __init__(self, clock: FakeClock | None = None):
-        # With a clock, `focused_at` holds its time at each focus.
+    def __init__(self, clock: FakeClock | None = None, monitors=()):
+        # With a clock, `focused_at` holds its time at each focus, and looking
+        # for a tab strip that is not there takes the time it is looked for.
         self.clock = clock
+        self.monitors = list(monitors)
+        self.geometry = ([0, 0, 800, 600], "normal",
+                         self.monitors[0].device if self.monitors else "", 96)
+        self.inset = [0, 0, 0, 0]
         self.focused_at: list[float] = []
         self.windows: dict[int, list[FakeTab]] = {}
         self.selected: dict[int, FakeTab] = {}
@@ -415,6 +431,15 @@ class FakeDesktop:
 
     def list_wt_windows(self) -> list[int]:
         return list(self.windows)
+
+    def list_monitors(self) -> list:
+        return self.monitors
+
+    def get_geometry(self, hwnd: int) -> tuple:
+        return self.geometry
+
+    def frame_inset(self, hwnd: int) -> list[int]:
+        return self.inset
 
     def close_window(self, hwnd: int) -> bool:
         self.close_attempts.append(hwnd)

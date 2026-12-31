@@ -90,7 +90,7 @@ def run_launcher(monkeypatch, tmp_path, shell_exe):
             if marker_age_seconds:
                 old = time.time() - marker_age_seconds
                 os.utime(pending, (old, old))
-        cmd = new_tab_args(CWD, launcher_command(CWD, 0, 0, parked=parked))[-1]
+        cmd = new_tab_args(CWD, launcher_command(CWD, 0, parked=parked))[-1]
         cmd = _own_marker_prelude(pending) + before + cmd.replace("\\;", ";") + after
         # The tab's answers when its session ends (deploy.ended_prompt); end
         # of input hands the shell back, so the launcher finishes.
@@ -271,7 +271,7 @@ def test_a_parked_tab_is_open_exactly_while_its_shell_runs(run_launcher, tmp_pat
     two clocks have to agree."""
     from reloaded import win32
 
-    cmd = launcher_command(CWD, 0, 0, parked=True)
+    cmd = launcher_command(CWD, 0, parked=True)
     proc = subprocess.Popen([run_launcher.shell, "-NoProfile", "-Command", cmd], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                             cwd=str(tmp_path))
@@ -482,7 +482,7 @@ def test_no_loop_semicolon_reaches_wt_unescaped():
     never escaped returns it unchanged. Verified by mutation — with _wt_escape
     stubbed to `return s`, a round-trip version of this test still passed.
     """
-    arg = new_tab_args(CWD, launcher_command(CWD, 0, 0))[-1]
+    arg = new_tab_args(CWD, launcher_command(CWD, 0))[-1]
     raw = [i for i, ch in enumerate(arg) if ch == ";" and (i == 0 or arg[i - 1] != "\\")]
     assert raw == [], f"{len(raw)} unescaped semicolon(s) in the wt argument"
 

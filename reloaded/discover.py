@@ -12,7 +12,7 @@ import pathlib
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
-from typing import Container, Iterator, NamedTuple
+from typing import Iterator, NamedTuple
 
 from . import agents as agents_mod
 from . import win32
@@ -28,13 +28,9 @@ _TAIL_BYTES = 256 * 1024
 @dataclass
 class TranscriptInfo:
     cwd: str
-    # Empty when the session has no custom title *or* when it was read with
-    # need_title=False — the two are indistinguishable, so do not use an index
-    # built that way for title lookups.
-    title: str
+    title: str  # empty when the session has no custom title
     path: str
     mtime: float
-    size: int
 
 
 # The spinner families Claude Code has shipped, as ranges rather than single
@@ -416,7 +412,7 @@ def ancestry(pid: int, table: dict) -> Iterator[int]:
         child = parent
 
 
-def _hosted_elsewhere(pid: int, table: dict, agent_images: Container[str]) -> bool:
+def _hosted_elsewhere(pid: int, table: dict) -> bool:
     """Whether this agent process is running inside something that is not a tab.
 
     Two shapes, one rule: an agent nested inside another program is that
@@ -441,7 +437,7 @@ def _hosted_elsewhere(pid: int, table: dict, agent_images: Container[str]) -> bo
     """
     for ancestor in itertools.islice(ancestry(pid, table), _HOST_SEARCH_DEPTH):
         name = table[ancestor].name.lower()
-        if name in DESKTOP_HOSTS or name in agent_images:
+        if name in DESKTOP_HOSTS or name in agents_mod.BY_PROCESS:
             return True
     return False
 
@@ -463,6 +459,14 @@ def _installed_app(proc, table: dict) -> bool:
         return "\\windowsapps\\" in proc.exe().lower()
     except Exception:
         return False
+
+
+def _in_no_tab(pid: int, kind: str, proc, table: dict) -> bool:
+    """Whether agent process `pid` is known to be no tab's own session: another
+    program's, a desktop app, or a background process of its kind. `proc` is
+    its psutil process, None where that cannot be opened."""
+    return _hosted_elsewhere(pid, table) or (
+        proc is not None and (_installed_app(proc, table) or _serving(proc, kind)))
 
 
 def agent_in(hwnd: int) -> bool | None:
@@ -490,10 +494,9 @@ def agent_in(hwnd: int) -> bool | None:
         window = next((shells[a] for a in (pid, *ancestry(pid, table)) if a in shells), None)
         if window == hwnd:
             return True
-        if window is None and not _hosted_elsewhere(pid, table, agents_mod.BY_PROCESS):
-            proc = opened(pid, table[pid].created)
-            if proc is None or not (_installed_app(proc, table) or _serving(proc, kind)):
-                known = False
+        if window is None and not _in_no_tab(pid, kind, opened(pid, table[pid].created),
+                                             table):
+            known = False
     return False if known else None
 
 
@@ -507,21 +510,20 @@ def _agent_processes(table: dict) -> Iterator[tuple[int, str, str]]:
     starts later, and is the next sweep's to see. Without psutil there is
     nothing, as everywhere else here.
     """
-    by_process = agents_mod.BY_PROCESS
     for pid in sorted(table):
-        kind = by_process.get(table[pid].name.lower())
-        if kind is None or _hosted_elsewhere(pid, table, by_process):
+        kind = agents_mod.BY_PROCESS.get(table[pid].name.lower())
+        if kind is None:
             continue
         # A failure to look skips rather than keeps, unlike same_process: the
         # next sweep sees whatever this one could not read.
         proc = opened(pid, table[pid].created)
-        if proc is None or _installed_app(proc, table):
+        if proc is None or _in_no_tab(pid, kind, proc, table):
             continue
         try:
             cwd = proc.cwd()
         except Exception:
             continue
-        if cwd and not _serving(proc, kind):
+        if cwd:
             yield pid, kind, cwd
 
 
@@ -530,8 +532,9 @@ def _serving(proc, kind: str, unreadable: bool = False) -> bool:
     (agents.Agent.services), judged by its subcommand: the desktop app starts
     one as `codex.exe -c ... app-server`. By its first argument alone for a
     kind whose subcommands are not known: a word further on is a prompt. Its
-    command line is read only for a kind that has any. An unreadable one counts as `unreadable`: a session
-    for discovery, where dropping a real session is the worse failure."""
+    command line is read only for a kind that has any. An unreadable one counts
+    as `unreadable`: a session for discovery, where dropping a real session is
+    the worse failure."""
     agent = agents_mod.AGENTS[kind]
     if not agent.services:
         return False
@@ -546,7 +549,8 @@ def _serving(proc, kind: str, unreadable: bool = False) -> bool:
 class Session(NamedTuple):
     """One live agent session, as a process: nothing here collapses two
     sessions that share a directory. `hwnd` is the Windows Terminal window
-    its tab is in, or None when it is not in a tab."""
+    its tab is in, or None where that is not known: it is in no tab, or it
+    outlived what connects it to one."""
     pid: int
     cwd: str
     kind: str
@@ -575,8 +579,7 @@ def running() -> Counter:
     """How many sessions of each (normalized cwd, kind) are live - which,
     unlike `live_sessions`, says that a directory's Codex session is running
     even when its Claude one is too, and that two Claude sessions there are
-    two. From the plain process sweep, not `sessions()`: liveness must not
-    depend on finding a session's window."""
+    two. One whose window is not known counts as any other."""
     return census().running()
 
 
@@ -615,8 +618,8 @@ class Census(NamedTuple):
 
     @classmethod
     def of(cls, sessions) -> "Census":
-        """The census of sessions already found - `sessions()`, which a
-        capture reads anyway - rather than a walk of its own."""
+        """The census of sessions already found, by a capture say, rather than
+        of a walk of its own."""
         found: dict[str, list[tuple[int, str]]] = {}
         started, windows = {}, {}
         for s in sessions:
@@ -662,9 +665,7 @@ class Census(NamedTuple):
 
 def census() -> Census:
     """The walk under every directory-keyed answer below."""
-    table = win32.process_table()
-    return Census.of(Session(pid, cwd, kind, table[pid].created, None)
-                     for pid, kind, cwd in _agent_processes(table))
+    return Census.of(sessions())
 
 
 def live_sessions() -> dict[str, int]:
@@ -726,17 +727,11 @@ def _iter_json_lines(blob: str, having: str = ""):
             yield obj
 
 
-def read_transcript_info(jsonl_path, stat_result=None, need_title: bool = True) -> TranscriptInfo | None:
-    """Read cwd (and optionally the session title) from a transcript.
+def read_transcript_info(jsonl_path, stat_result=None) -> TranscriptInfo | None:
+    """Read cwd and the session title from a transcript.
 
     `stat_result` lets a caller that already stat'ed the file avoid a second
-    syscall. `need_title=False` skips the tail read entirely — most transcripts
-    here exceed the tail threshold, so callers that only want the size or path
-    would otherwise pay a 256 KB read and parse for a field they discard.
-
-    Note that `need_title=False` does *not* help the periodic reconcile: that
-    path resolves tab titles, so it needs the tail. The flag benefits the
-    logon deploy and single-repo launch, which only read cwd and size.
+    syscall.
     """
     p = pathlib.Path(jsonl_path)
     st = stat_result
@@ -756,51 +751,66 @@ def read_transcript_info(jsonl_path, stat_result=None, need_title: bool = True) 
                     cwd = obj["cwd"]
                     break
 
-            # The tail is also where cwd hides when the head scan missed it, so
-            # a size-only caller still reads it in that (rare) case.
-            must_read_tail = need_title or not cwd
-            if must_read_tail:
-                # Size from the open handle, never the cached scandir stat. A
-                # transcript can rotate between enumeration and open, and a
-                # stale larger size makes seek(-_TAIL_BYTES, SEEK_END) land
-                # before the start of the file: OSError [Errno 22], swallowed
-                # below as "unreadable", so the project silently disappeared
-                # from the index and every session in it from the layout.
-                size = os.fstat(fh.fileno()).st_size
-                if size > _TAIL_BYTES:
-                    fh.seek(-_TAIL_BYTES, os.SEEK_END)
-                    tail = fh.read().decode("utf-8", errors="replace")
-                    tail = tail.split("\n", 1)[1] if "\n" in tail else ""
-                else:
-                    fh.seek(0)
-                    tail = fh.read().decode("utf-8", errors="replace")
-                for obj in _iter_json_lines(tail, '"customTitle"' if cwd else ""):
-                    if _str_field(obj, "customTitle"):
-                        title = obj["customTitle"]  # last one wins
-                    if not cwd and _str_field(obj, "cwd"):
-                        cwd = obj["cwd"]
+            # Size from the open handle, never the cached scandir stat. A
+            # transcript can rotate between enumeration and open, and a
+            # stale larger size makes seek(-_TAIL_BYTES, SEEK_END) land
+            # before the start of the file: OSError [Errno 22], swallowed
+            # below as "unreadable", so the project silently disappeared
+            # from the index and every session in it from the layout.
+            size = os.fstat(fh.fileno()).st_size
+            if size > _TAIL_BYTES:
+                fh.seek(-_TAIL_BYTES, os.SEEK_END)
+                tail = fh.read().decode("utf-8", errors="replace")
+                tail = tail.split("\n", 1)[1] if "\n" in tail else ""
+            else:
+                fh.seek(0)
+                tail = fh.read().decode("utf-8", errors="replace")
+            # The tail is also where cwd hides when the head scan missed it.
+            for obj in _iter_json_lines(tail, '"customTitle"' if cwd else ""):
+                if _str_field(obj, "customTitle"):
+                    title = obj["customTitle"]  # last one wins
+                if not cwd and _str_field(obj, "cwd"):
+                    cwd = obj["cwd"]
     except OSError:
         return None
 
     if not cwd:
         return None
-    return TranscriptInfo(
-        cwd=cwd, title=title, path=str(p), mtime=st.st_mtime, size=st.st_size
-    )
+    return TranscriptInfo(cwd=cwd, title=title, path=str(p), mtime=st.st_mtime)
 
 
 def default_projects_dir() -> pathlib.Path:
     return pathlib.Path(agents_mod.CLAUDE.sessions_dir)
 
 
-def transcript_index(projects_dir=None, need_title: bool = True) -> dict[str, TranscriptInfo]:
-    """Newest transcript per project, keyed by normalized cwd.
+def _newest_transcript(folder: str) -> os.DirEntry | None:
+    """The newest transcript in `folder`, or None where there is none.
 
     Uses scandir rather than glob+stat over a corpus of >1,000 files: on Windows
     a DirEntry's stat is served from the directory enumeration itself, so
-    selecting the newest costs no syscalls, and the winner's stat is reused
-    instead of being taken again.
+    selecting the newest costs no syscalls, and neither does the winner's.
     """
+    # Claude Code actively creates and rotates transcripts in these
+    # directories, so a file can disappear between being listed and being
+    # stat'ed — cover the whole selection, not just the listing.
+    try:
+        with os.scandir(folder) as entries:
+            return max((e for e in entries if e.name.endswith(".jsonl") and e.is_file()),
+                       key=lambda e: e.stat().st_mtime, default=None)
+    except OSError:
+        return None
+
+
+def transcript_size(kind: str, cwd: str) -> int:
+    """How many bytes the newest transcript of `kind` in `cwd` is, or 0 where
+    there is none, or its folder is not known (agents.conversations_dir)."""
+    folder = agents_mod.conversations_dir(kind, cwd)
+    newest = _newest_transcript(folder) if folder else None
+    return newest.stat().st_size if newest is not None else 0
+
+
+def transcript_index(projects_dir=None) -> dict[str, TranscriptInfo]:
+    """Newest transcript per project, keyed by normalized cwd."""
     root = pathlib.Path(projects_dir) if projects_dir else default_projects_dir()
     index: dict[str, TranscriptInfo] = {}
     if not root.is_dir():
@@ -815,24 +825,10 @@ def transcript_index(projects_dir=None, need_title: bool = True) -> dict[str, Tr
     for child in children:
         if not child.is_dir():
             continue
-        # Claude Code actively creates and rotates transcripts in these
-        # directories, so a file can disappear between being listed and being
-        # stat'ed — cover the whole selection, not just the listing.
-        try:
-            with os.scandir(child.path) as entries:
-                transcripts = [
-                    e for e in entries if e.name.endswith(".jsonl") and e.is_file()
-                ]
-            newest = max(transcripts, key=lambda e: e.stat().st_mtime, default=None)
-            if newest is None:
-                continue
-            newest_stat = newest.stat()
-        except OSError:
+        newest = _newest_transcript(child.path)
+        if newest is None:
             continue
-
-        info = read_transcript_info(
-            newest.path, stat_result=newest_stat, need_title=need_title
-        )
+        info = read_transcript_info(newest.path, stat_result=newest.stat())
         if info is None:
             continue
         key = norm(info.cwd)

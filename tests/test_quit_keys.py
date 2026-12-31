@@ -26,7 +26,7 @@ def test_each_key_goes_out_on_its_own_with_a_pause_before_the_next(key_log, agen
     """Escape first: it clears an overlay that would eat the first key."""
     first, second = agent.quit_keys
 
-    assert tabs_mod.send_quit_keystrokes(agent.quit_keys) == 2
+    assert tabs_mod.send_quit_keystrokes(agent.quit_keys, lambda: True) == 2
 
     assert key_log == [("keys", "{Esc}"), ("sleep", 0.1),
                        ("keys", first), ("sleep", tabs_mod.MENU_SETTLE_SECONDS),
@@ -38,7 +38,7 @@ def test_each_key_goes_out_on_its_own_with_a_pause_before_the_next(key_log, agen
 @KINDS
 def test_the_retry_skips_the_escape(key_log, agent):
     """Escape would cancel the very confirmation a retry exists to answer."""
-    tabs_mod.send_quit_keystrokes(agent.quit_keys, dismiss_overlay=False)
+    tabs_mod.send_quit_keystrokes(agent.quit_keys, lambda: True, dismiss_overlay=False)
 
     assert [k for what, k in key_log if what == "keys"] == list(agent.quit_keys)
 
@@ -56,8 +56,7 @@ def test_the_retry_skips_the_escape(key_log, agent):
 def test_every_key_waits_for_a_yes(key_log, answers, typed):
     left = iter(answers)
 
-    sent = tabs_mod.send_quit_keystrokes(("{Ctrl}c", "{Ctrl}c"),
-                                         still_needed=lambda: next(left))
+    sent = tabs_mod.send_quit_keystrokes(("{Ctrl}c", "{Ctrl}c"), lambda: next(left))
 
     assert [k for what, k in key_log if what == "keys"] == typed
     assert sent == typed.count("{Ctrl}c")

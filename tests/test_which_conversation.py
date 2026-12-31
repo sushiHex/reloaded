@@ -110,7 +110,7 @@ def _capture(previous=None, **kw):
 
 
 def _launched(lo):
-    plan = deploy_mod.plan_deploy(lo, discover_mod.Census({}), MONITORS, {})
+    plan = deploy_mod.plan_deploy(lo, discover_mod.Census({}), MONITORS)
     return " ".join(arg for entry in plan for argv in (entry.argv, *entry.rest_argvs)
                     for arg in argv)
 
@@ -164,7 +164,7 @@ def test_a_claude_beside_a_parked_one_comes_back_by_name(claude):
 def test_a_tab_whose_command_was_not_read_opens_the_conversation_seen():
     """Two of them beside each other would both open the latest."""
     assert f"$rlInv='claude --dangerously-skip-permissions --resume {A}'" in (
-        deploy_mod.launcher_command(APP, 0, 0, "claude", "", A))
+        deploy_mod.launcher_command(APP, 0, "claude", "", A))
 
 
 def test_a_command_that_could_not_be_read_is_not_made_up(claude, fake_processes):

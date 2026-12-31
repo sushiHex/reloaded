@@ -634,7 +634,7 @@ def run_script_line(path) -> str:
 
 
 def bring_back_into_shell(shell_pid: int, shell_created: float, cwd: str, kind: str,
-                          command: str, *, size_bytes: int = 0, typist=None) -> None:
+                          command: str, *, typist=None) -> None:
     """Bring a session back into the hand-started shell it ran in, now at its
     prompt: the one way, for `restart <repo>` and `/relaunch` alike.
 
@@ -659,6 +659,9 @@ def bring_back_into_shell(shell_pid: int, shell_created: float, cwd: str, kind: 
     none worth keeping can afford: a command someone is reading passes
     type_from_outside.
     """
+    # Before the checks: it reads the disk, and nothing slow may come between
+    # them and the typing.
+    script = deploy_mod.relaunch_script(cwd, kind, command)
     try:
         table = win32_mod.process_table()
     except Exception as exc:
@@ -673,8 +676,7 @@ def bring_back_into_shell(shell_pid: int, shell_created: float, cwd: str, kind: 
            for p in table.values()):
         raise AlreadyBack("its tab's loop is bringing it back")
     path = paths_mod.relaunch_script_path(shell_pid)
-    path.write_text(deploy_mod.relaunch_script(cwd, size_bytes, kind, command),
-                    encoding="utf-8-sig")
+    path.write_text(script, encoding="utf-8-sig")
     (typist or type_into_console)(shell_pid, run_script_line(path))
 
 

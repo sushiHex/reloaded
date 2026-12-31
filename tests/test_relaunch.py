@@ -31,7 +31,7 @@ ID = "0673eda5-2873-425b"
 # which is created where it is named - before conftest points the state
 # directory away from the real one.
 def LOOP():
-    return ["pwsh", "-NoExit", "-Command", launcher_command(CWD, 0, 0)]
+    return ["pwsh", "-NoExit", "-Command", launcher_command(CWD, 0)]
 
 
 OTHER_LOOP = ["pwsh", "-NoExit", "-Command",

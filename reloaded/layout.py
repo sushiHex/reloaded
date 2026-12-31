@@ -253,19 +253,12 @@ def reordered(before: Layout | None, after: Layout) -> list[list[tuple[str, str]
 def save(lo: Layout, path) -> None:
     """Write atomically — a torn layout file would break unattended deploy.
 
-    The temp file is per-process. Every writer used to share one
-    `default.json.tmp`, and there are several: the reconcile task saves every
-    five minutes, forever, while `capture`, `restart` and the interactive
-    editor all save on demand. Two of them overlapping wrote into the same
-    handle, or one replaced the file the other was about to move, and the
-    "atomic" rename then made a half-written layout the real one. A pid in the
-    name costs nothing and makes the two writes independent.
-
-    It does not make them ordered. Two writers still race to be last, and the
-    loser's changes are gone - an editor session open for ten minutes saves an
-    in-memory layout that the reconcile has rewritten twice underneath it. This
-    stops corruption, not lost updates. Fixing that needs a lock, and a lock
-    needs a stale-lock story on a machine that crashes; not attempted here.
+    It does not order the writers (paths.write_atomic): two still race to be
+    last, and the loser's changes are gone - an editor session open for ten
+    minutes saves an in-memory layout that the reconcile has rewritten twice
+    underneath it. This stops corruption, not lost updates. Fixing that needs a
+    lock, and a lock needs a stale-lock story on a machine that crashes; not
+    attempted here.
     """
     p = pathlib.Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)

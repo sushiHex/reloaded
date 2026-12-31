@@ -139,9 +139,9 @@ def _no_real_desktop_effects(monkeypatch, request, tmp_path_factory):
     Every refusal is recorded, and the test fails afterwards if it has one -
     see _refuse.
 
-    The machine's processes, `win32.is_foreground` and `discover.sessions`
-    are pinned rather than blocked, because they would make the suite depend
-    on what the developer has open. So are the agents' homes and the Startup
+    The machine's processes, its tabs' shells and `win32.is_foreground` are
+    pinned rather than blocked, because they would make the suite depend on
+    what the developer has open. So are the agents' homes and the Startup
     folder, at the top of this file.
 
     Not blocked: select_tab, close_tab. Those act on the UIA element they are
@@ -169,13 +169,12 @@ def _no_real_desktop_effects(monkeypatch, request, tmp_path_factory):
     # they asked for has focus; a test about LOSING focus says so itself.
     monkeypatch.setattr(win32_mod, "is_foreground", lambda hwnd: True)
 
-    # Also deterministic answers rather than blocks: a machine with no
-    # processes, and no sessions on it. Discovery walks the process table and
-    # the desktop's tabs, so `up` under test would skip or launch by whatever
-    # agents the developer has open. A test about either supplies its own: a
-    # machine from fake_processes, or the real one from real_processes.
+    # Also a deterministic answer rather than a block: a machine with no
+    # processes, and no tab running a shell. Discovery walks both, so `up`
+    # under test would skip or launch by whatever agents the developer has
+    # open. A test about either supplies its own: a machine from
+    # fake_processes, or the real processes from real_processes.
     install_processes(monkeypatch)
-    monkeypatch.setattr(discover_mod, "sessions", lambda: [])
 
     # Spawning is a desktop effect too, and this one got out. A test whose
     # wait loop fell through to the reopen fallback called Popen on `wt` for
@@ -374,7 +373,8 @@ def fake_processes(monkeypatch):
     `discover._ps`), so discovery, `same_process` and the ancestry walks run
     for real against processes the test adds: `fake_processes.add(pid,
     image, ppid=..., created=..., argv=..., cwd=...)`. Ending one (`end`)
-    makes it gone to both readers."""
+    makes it gone to both readers. `fake_processes.shells[pid] = hwnd` puts a
+    shell in a tab of window `hwnd`."""
     return install_processes(monkeypatch)
 
 
@@ -397,14 +397,15 @@ def fake_desktop(monkeypatch, fake_clock):
     `close_window`, plus `is_foreground`, `is_wt_window` and
     `list_wt_windows` - answer from the same desktop: focus is where the
     last set_foreground put it, and SendKeys lands on that window's selected
-    tab. Brings fake_clock with it, since the real sender pauses between
-    keys."""
+    tab. So do those that read where it is (FakeDesktop.geometry). Brings
+    fake_clock with it, since the real sender pauses between keys."""
     from fakes import FakeDesktop
 
-    desk = FakeDesktop(clock=fake_clock)
+    desk = FakeDesktop(clock=fake_clock, monitors=MONITORS)
     monkeypatch.setitem(sys.modules, "uiautomation", desk.uiautomation)
     for name in ("set_foreground", "is_foreground", "is_wt_window",
-                 "list_wt_windows", "close_window"):
+                 "list_wt_windows", "close_window",
+                 "list_monitors", "get_geometry", "frame_inset"):
         monkeypatch.setattr(win32_mod, name, getattr(desk, name))
     return desk
 

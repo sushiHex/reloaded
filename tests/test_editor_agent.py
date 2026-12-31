@@ -15,7 +15,6 @@ import reloaded.discover as discover_mod
 import reloaded.editor as editor_mod
 import reloaded.layout as layout_mod
 from conftest import drive_editor, one_window_layout
-from reloaded.paths import norm
 
 CWD = r"C:\repos\thing"
 

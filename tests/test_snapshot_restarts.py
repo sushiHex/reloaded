@@ -64,7 +64,7 @@ def _snapshot(sources) -> main_mod._Restarting:
 def _script(s) -> str:
     """What this record would actually run. An empty command reads as harmless
     right up until launcher_command turns it into something."""
-    return main_mod.deploy_mod.relaunch_script(s.cwd, 0, s.agent, s.command)
+    return main_mod.deploy_mod.relaunch_script(s.cwd, s.agent, s.command)
 
 
 def test_the_live_process_wins(sources):

@@ -150,7 +150,7 @@ def plan_down(
     else it quit would be gone.
     """
     if census is None:
-        census = discover.Census.of(discover.sessions())
+        census = discover.census()
     if title_map is None:
         title_map = discover.title_to_cwd(discover.transcript_index())
     live = census.live()
@@ -288,9 +288,8 @@ def _send_exit(hwnd: int, target: Target, *, dismiss_overlay: bool = True,
     if before_send is not None and alive:
         before_send()
 
-    keys = tabs.send_quit_keystrokes(target.agent.quit_keys,
-                                     dismiss_overlay=dismiss_overlay,
-                                     still_needed=still_needed)
+    keys = tabs.send_quit_keystrokes(target.agent.quit_keys, still_needed,
+                                     dismiss_overlay=dismiss_overlay)
     return Sent(reached=True, keys=keys, alive=alive)
 
 

@@ -14,13 +14,9 @@ import reloaded.__main__ as main_mod
 import reloaded.agents as agents
 import reloaded.deploy as deploy_mod
 import reloaded.discover as discover_mod
-import reloaded.win32 as win32_mod
-from conftest import MONITORS, cli_args, make_layout, make_window, park
+from conftest import cli_args, make_layout, make_window, park
 from reloaded.layout import Tab, save
 from reloaded.paths import layout_path
-
-# Bound at import, before the autouse fixture swaps in its empty answer.
-real_sessions = discover_mod.sessions
 
 A = "aaaaaaaa-1111-4111-8111-111111111111"
 B = "bbbbbbbb-2222-4222-8222-222222222222"
@@ -30,7 +26,7 @@ C = "cccccccc-3333-4333-8333-333333333333"
 class Machine:
     def __init__(self, root, desk, procs, capsys):
         self.root, self.desk, self.procs, self.capsys = root, desk, procs, capsys
-        self.shells, self.threads, self.items, self.launched = {}, {}, {}, []
+        self.threads, self.items, self.launched = {}, {}, []
         self.pids = iter(range(100, 1000, 10))
         desk.on_key(self._key)
 
@@ -50,7 +46,7 @@ class Machine:
             argv = [agent.binary] + ["--resume", "00000000-before"] * (kind == "claude")
         self.procs.add(shell, "pwsh.exe")
         self.procs.add(pid, agent.process, ppid=shell, cwd=cwd, argv=argv)
-        self.shells[shell], self.threads[pid] = hwnd, thread
+        self.procs.shells[shell], self.threads[pid] = hwnd, thread
         if hwnd not in self.desk.windows:
             self.desk.window(hwnd)
         if readable:
@@ -78,7 +74,7 @@ class Machine:
         cwd = self.repo(name)
         if hwnd is not None:
             self.procs.add(2000, "pwsh.exe")
-            self.shells[2000] = hwnd
+            self.procs.shells[2000] = hwnd
             self.tab(hwnd, name, kind)
         park(cwd, kind, agents.launching(kind, "", thread), 2000, 2000)
 
@@ -106,15 +102,9 @@ class Machine:
 @pytest.fixture
 def machine(monkeypatch, tmp_path, fake_desktop, fake_processes, capsys):
     m = Machine(tmp_path, fake_desktop, fake_processes, capsys)
-    monkeypatch.setattr(discover_mod, "sessions", real_sessions)
     monkeypatch.setattr(discover_mod, "transcript_index", lambda *a, **k: {})
     monkeypatch.setattr(discover_mod, "held_threads",
                         lambda pid, kind: [m.threads[pid]] if m.threads.get(pid) else [])
-    monkeypatch.setattr(win32_mod, "list_monitors", lambda: MONITORS)
-    monkeypatch.setattr(win32_mod, "get_geometry",
-                        lambda hwnd: ([0, 0, 800, 600], "normal", MONITORS[0].device, 96))
-    monkeypatch.setattr(win32_mod, "frame_inset", lambda hwnd: [0, 0, 0, 0])
-    monkeypatch.setattr(win32_mod, "tab_shells", lambda: m.shells)
     monkeypatch.setattr(deploy_mod, "execute", lambda plan: m.launched.extend(plan) or [])
     return m
 

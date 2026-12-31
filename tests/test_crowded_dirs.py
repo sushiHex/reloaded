@@ -38,15 +38,6 @@ def test_two_of_the_same_kind_are_named_too(fake_processes):
     assert discover_mod.census().crowded() == {norm(r"C:\repos\app"): ["claude", "claude"]}
 
 
-def test_the_collapsed_session_map_is_unchanged(fake_processes):
-    """The whole point: `live_sessions` cannot show this, which is why it
-    needs saying separately."""
-    fake_processes.add(1, "codex.exe", cwd=r"C:\repos\app")
-    fake_processes.add(2, "claude.exe", cwd=r"C:\repos\app")
-
-    assert len(discover_mod.live_sessions()) == 1
-
-
 def test_the_highest_pid_holds_a_shared_directory(fake_processes):
     """Which one survives the collapse is pid order, as psutil.process_iter
     gave it - not whatever order the process table happens to list."""

@@ -68,7 +68,7 @@ def test_claude_has_no_such_flag():
 def test_every_codex_tab_reloaded_opens_is_on_its_own_server():
     """Captured from a tab opened by hand on the daemon, and from the default."""
     for command in ("codex resume --last --dangerously-bypass-approvals-and-sandbox", ""):
-        launcher = deploy_mod.launcher_command(r"C:\repos\app", 0, 0, "codex", command)
+        launcher = deploy_mod.launcher_command(r"C:\repos\app", 0, "codex", command)
         assert "codex resume --no-daemon --last" in launcher
 
 
@@ -228,7 +228,7 @@ def test_a_tab_with_a_thread_launches_into_it():
     """Two Codex tabs in one directory both came back as `--last`: the same
     conversation twice, and the other one out of reach."""
     launcher = deploy_mod.launcher_command(
-        r"C:\repos\app", 0, 0, "codex",
+        r"C:\repos\app", 0, "codex",
         "codex resume --last --dangerously-bypass-approvals-and-sandbox", TID)
 
     assert f"codex resume --no-daemon {TID} --dangerously-bypass-approvals-and-sandbox" in launcher

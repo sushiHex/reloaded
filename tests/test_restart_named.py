@@ -28,7 +28,7 @@ CLAUDE_QUIT = ["{Esc}", "/exit", "{Enter}"]
 
 
 class Machine:
-    """One Terminal window, and the sessions in its tabs."""
+    """A Terminal window, and the sessions in its tabs."""
 
     def __init__(self, desk, procs, capsys):
         self.desk, self.procs, self.capsys = desk, procs, capsys
@@ -52,7 +52,7 @@ class Machine:
         """A session the restart brought back, started now."""
         return self.session(cwd, kind, shell=shell, created=time.time())
 
-    def tab(self, name, loop=LOOP, then="loops", kind="claude", argv=None):
+    def tab(self, name, loop=LOOP, then="loops", kind="claude", argv=None, hwnd=1):
         """A tab holding a session. `then` is what its shell does once that has
         quit: "loops" takes the request waiting for it and starts the session
         again; "fails" takes it, and what it starts dies; "prompt" sits at its
@@ -60,8 +60,9 @@ class Machine:
         "closes" goes, and its tab with it; "ends" goes, leaving its tab.
         None: the session never quits."""
         shell = self.procs.add(next(self.pids), "pwsh.exe", argv=[loop])
+        self.procs.shells[shell.pid] = hwnd
         t = types.SimpleNamespace(shell=shell.pid, then=then, kind=kind,
-                                  item=self.desk.add_tab(1, name),
+                                  item=self.desk.add_tab(hwnd, name),
                                   session=self.session(name, kind, argv, shell.pid))
         self.tabs.append(t)
         return t
@@ -146,6 +147,19 @@ def test_a_named_session_comes_back_in_its_own_tab(world):
     assert not layout_path("default").exists()
 
 
+def test_only_the_tab_in_the_session_s_own_window_is_typed_into(world):
+    """An idle shell can be in a tab of the same name, in the window in front:
+    the quit keys went there, and the session was said never to have quit."""
+    world.desk.add_tab(1, "app-a")
+    world.desk.window(2)
+    a = world.tab("app-a", hwnd=2)
+
+    rc, out = world.restart("app-a")
+
+    assert rc == 0, out
+    assert world.desk.typed == [(2, a.item, k) for k in CLAUDE_QUIT]
+
+
 def test_several_are_each_armed_as_their_own_turn_comes(world):
     """Armed up front, the last marker would spend every earlier session's
     exit wait ageing toward its TTL."""
@@ -187,17 +201,19 @@ def test_a_tab_that_closed_is_reopened(world, starts, rc):
     assert not shell_marker(a.shell).exists()
 
 
-@pytest.mark.parametrize("meanwhile", ["another tab closes", "the strip cannot be read"])
+@pytest.mark.parametrize("meanwhile", [
+    "nothing", "another tab closes", "the strip cannot be read"])
 def test_a_tab_still_there_gets_no_second_one(world, meanwhile):
-    """Its window counts fewer tabs all the same. A second tab would resume the
-    conversation the first may still be starting."""
+    """It is open on purpose, showing the error, and its window may count fewer
+    tabs all the same. A second tab would resume the conversation the first may
+    still be starting."""
     world.tab("app-a", then="fails")
     other = world.tab("app-b")
 
     def happens(item, key):
         if meanwhile == "another tab closes":
             world.desk.windows[1] = [t for t in world.desk.windows[1] if t is not other.item]
-        elif key == CLAUDE_QUIT[-1]:
+        elif meanwhile == "the strip cannot be read" and key == CLAUDE_QUIT[-1]:
             world.desk.unreadable.add(1)
 
     world.desk.on_key(happens)
@@ -222,18 +238,6 @@ def test_a_marker_that_will_not_delete_does_not_stop_the_reopen(world):
         handle.close()
     assert "could not remove the restart marker" in out
     assert (rc, world.reopened) == (0, [r"C:\repos\app-a"]), out
-
-
-def test_a_relaunch_that_failed_keeps_its_tab(world):
-    """The tab is open on purpose, showing the error. Concluding "the tab
-    closed" from the absent pid puts a second tab beside it."""
-    world.tab("app-a", then="fails")
-
-    rc, out = world.restart("app-a")
-
-    assert rc == 1
-    assert "still has its tab" in out
-    assert world.reopened == []
 
 
 def test_a_codex_session_comes_back_with_the_command_it_was_running(world):

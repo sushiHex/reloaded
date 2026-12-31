@@ -44,8 +44,8 @@ A refusal alone can be swallowed: production code that reads the tab strip catch
 Layered bottom-up; each layer only reads what Windows and the agent CLIs already record, so no session cooperation is required:
 
 - `win32.py` — ctypes geometry, monitor enumeration, DPI. Declares per-monitor-DPI-v2 awareness at import so coordinates are deterministic regardless of whether `uiautomation` was imported first.
-- `tabs.py` — Windows Terminal tabs via UI Automation. WT is one XAML surface, so tabs are unreachable through Win32; the window title only reflects the *active* tab.
 - `discover.py` — live sessions from `psutil` ancestry, plus titles from Claude transcripts (bounded head/tail reads; transcripts reach hundreds of MB).
+- `tabs.py` — Windows Terminal tabs via UI Automation. WT is one XAML surface, so tabs are unreachable through Win32; the window title only reflects the *active* tab.
 - `layout.py` — the persisted model (`Monitor`/`Window`/`Tab`/`Layout`), atomic per-pid writes, `clamp_rect` re-anchoring.
 - `capture.py` / `deploy.py` / `teardown.py` — snapshot, launch, graceful quit. One deployment path serves interactive `up`, full `restart`, and unattended logon restore.
 - `relaunch.py` — `restart --self`: ends its own session by exact pid and has its tab's loop, or a detached helper typing into a hand-started shell, bring it back.
@@ -74,8 +74,8 @@ Files `test_*.py`, functions `test_<behavior>`. Use `tmp_path` for filesystem st
 
 Shared fakes, opt-in from `conftest.py` (`tests/fakes.py`), each at a boundary rather than a function name:
 - `fake_clock` — virtual `time.time`/`monotonic`/`sleep`. A wait loop runs to production's own timeout instantly; don't shrink `*_SECONDS` constants to make a test fast.
-- `fake_processes` — one machine behind `win32.process_table` and psutil (`discover._ps`), so discovery and `same_process` run for real.
-- `fake_desktop` — Terminal windows and tabs behind a recording `uiautomation` module, so `select_tab`/`send_quit_keystrokes` run for real; `key_log` records keys and sleeps in order.
+- `fake_processes` — one machine behind `win32.process_table`, `win32.tab_shells` and psutil (`discover._ps`), so discovery and `same_process` run for real.
+- `fake_desktop` — Terminal windows, where they are, and their tabs, behind a recording `uiautomation` module, so `select_tab`/`send_quit_keystrokes` run for real; `key_log` records keys and sleeps in order.
 - `shell_exe` — each installed PowerShell (pwsh 7, Windows PowerShell 5.1) for a test running generated script in a real shell. CI sets `RELOADED_REQUIRE_SHELLS`, so a missing shell fails instead of skipping.
 
 The suite runs under pytest-xdist: state goes through `tmp_path` or the redirected `paths.state_dir`, never a shared path. Tests sharing one expensive batch (a PowerShell start) carry one `xdist_group`.

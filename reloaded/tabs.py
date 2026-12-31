@@ -287,8 +287,7 @@ def tab_is_selected(tab_item) -> bool:
         return False
 
 
-def send_quit_keystrokes(keys, dismiss_overlay: bool = True,
-                         still_needed=None) -> int:
+def send_quit_keystrokes(keys, still_needed, dismiss_overlay: bool = True) -> int:
     """Type one agent kind's quit sequence into whatever terminal has focus.
 
     Each element is sent on its own with MENU_SETTLE_SECONDS between them,
@@ -338,7 +337,7 @@ def send_quit_keystrokes(keys, dismiss_overlay: bool = True,
     """
     import uiautomation as auto
 
-    if still_needed is not None and not still_needed():
+    if not still_needed():
         return 0
     if dismiss_overlay:
         auto.SendKeys("{Esc}")
@@ -352,7 +351,7 @@ def send_quit_keystrokes(keys, dismiss_overlay: bool = True,
         # at the top left the first key going out on an answer given before
         # that sleep, so the one interval the docstring did not cover was the
         # one right before key zero. Codex review of this branch.
-        if still_needed is not None and not still_needed():
+        if not still_needed():
             break
         auto.SendKeys(key)
         sent += 1

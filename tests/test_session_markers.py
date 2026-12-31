@@ -43,7 +43,7 @@ def test_a_shells_marker_keeps_the_name_open_tabs_read():
 # which is created where it is named - before conftest points the state
 # directory away from the real one.
 def LOOP():
-    return ["pwsh", "-NoExit", "-Command", launcher_command(CWD, 0, 0)]
+    return ["pwsh", "-NoExit", "-Command", launcher_command(CWD, 0)]
 
 
 OTHER_LOOP = ["pwsh", "-NoExit", "-Command",

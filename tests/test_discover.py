@@ -63,7 +63,7 @@ def test_read_transcript_info_ignores_non_string_fields(tmp_path):
     for junk in (123, True, ["a"], {"a": 1}, None):
         p = tmp_path / f"t{abs(hash(repr(junk)))}.jsonl"
         _write_jsonl(p, [{"cwd": str(tmp_path)}, {"customTitle": junk}])
-        info = read_transcript_info(str(p), need_title=True)
+        info = read_transcript_info(str(p))
         assert info is not None, f"{junk!r} lost the whole record"
         assert info.title == "", f"{junk!r} leaked into title"
         assert title_to_cwd({"k": info}) == {}
@@ -71,7 +71,7 @@ def test_read_transcript_info_ignores_non_string_fields(tmp_path):
     # A non-string cwd is not usable at all, so the record is skipped.
     p = tmp_path / "badcwd.jsonl"
     _write_jsonl(p, [{"cwd": 42}, {"customTitle": "fine"}])
-    assert read_transcript_info(str(p), need_title=True) is None
+    assert read_transcript_info(str(p)) is None
 
 
 def test_title_to_cwd_keys_stay_injective_on_decorated_titles():
@@ -83,10 +83,10 @@ def test_title_to_cwd_keys_stay_injective_on_decorated_titles():
     """
     index = {
         "a": TranscriptInfo(
-            cwd="C:\\repos\\api", title="✳ api", path="p1", mtime=1.0, size=1
+            cwd="C:\\repos\\api", title="✳ api", path="p1", mtime=1.0
         ),
         "b": TranscriptInfo(
-            cwd="C:\\repos\\tools", title="🔧 api", path="p2", mtime=2.0, size=1
+            cwd="C:\\repos\\tools", title="🔧 api", path="p2", mtime=2.0
         ),
     }
     mapping = title_to_cwd(index)
@@ -127,23 +127,9 @@ def test_read_transcript_info_survives_a_torn_final_line(tmp_path):
     assert info.title == "editor-app"
 
 
-def test_need_title_false_skips_the_title_but_keeps_cwd_and_size(tmp_path):
-    """The performance branch: size-only callers must still get cwd and size."""
-    p = tmp_path / "s.jsonl"
-    _write_jsonl(p, [{"cwd": r"C:\Users\k\repos\editor-app"}, {"customTitle": "editor-app"}])
-
-    full = read_transcript_info(p)
-    slim = read_transcript_info(p, need_title=False)
-
-    assert full.title == "editor-app"
-    assert slim.title == "", "title must be skipped, not read"
-    assert slim.cwd == full.cwd
-    assert slim.size == full.size
-
-
 def test_a_long_transcript_is_read_at_its_two_ends_only(tmp_path):
     """They reach hundreds of MB. cwd is mandatory, so where the head lacks it
-    the tail is read for it, title wanted or not."""
+    it is taken from the tail."""
     p = tmp_path / "s.jsonl"
     line = {"type": "user", "text": "x" * 1000}
     _write_jsonl(p, [*[line] * (discover_mod._HEAD_BYTES // 1000 + 1),
@@ -152,18 +138,27 @@ def test_a_long_transcript_is_read_at_its_two_ends_only(tmp_path):
                      {"cwd": r"C:\Users\k\repos\editor-app"},
                      {"customTitle": "editor-app"}])
 
-    assert read_transcript_info(p).title == "editor-app"
-    for need_title in (True, False):
-        info = read_transcript_info(p, need_title=need_title)
-        assert info.cwd == r"C:\Users\k\repos\editor-app"
+    info = read_transcript_info(p)
+    assert (info.cwd, info.title) == (r"C:\Users\k\repos\editor-app", "editor-app")
 
 
-def test_transcript_index_propagates_need_title(tmp_path):
-    d = tmp_path / "proj"
-    d.mkdir()
-    _write_jsonl(d / "a.jsonl", [{"cwd": r"C:\p"}, {"customTitle": "titled"}])
-    assert transcript_index(tmp_path)[norm(r"C:\p")].title == "titled"
-    assert transcript_index(tmp_path, need_title=False)[norm(r"C:\p")].title == ""
+def test_a_directory_s_conversation_is_as_big_as_its_newest_transcript(tmp_path, monkeypatch):
+    """Read from the folder Claude Code files them in, which is the directory's
+    name spelled out: one whose transcript names no directory at either end was
+    824 MB, and was never warned of."""
+    monkeypatch.setattr(discover_mod.agents_mod, "conversations_dir", lambda kind, cwd: {
+        ("claude", "used"): str(tmp_path), ("claude", "new"): str(tmp_path / "none"),
+    }.get((kind, cwd), ""))
+    for age, size in ((20, 300), (10, 7), (30, 500)):
+        path = tmp_path / f"{size}.jsonl"
+        path.write_bytes(b"x" * size)
+        os.utime(path, (time.time() - age,) * 2)
+    (tmp_path / "notes.txt").write_bytes(b"x" * 900)
+
+    assert discover_mod.transcript_size("claude", "used") == 7
+    assert discover_mod.transcript_size("claude", "new") == 0
+    # Codex files none by directory: the one there is Claude's.
+    assert discover_mod.transcript_size("codex", "used") == 0
 
 
 def test_transcript_index_reads_claude_codes_own_directory_unless_told(tmp_path, monkeypatch):
@@ -226,7 +221,7 @@ class _FakeEntry:
     def stat(self):
         if self._raise:
             raise OSError("file vanished between listing and stat")
-        return types.SimpleNamespace(st_mtime=self._mtime, st_size=123)
+        return types.SimpleNamespace(st_mtime=self._mtime)
 
 
 class _FakeScandir:

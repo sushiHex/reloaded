@@ -41,13 +41,13 @@ def _stub(monkeypatch, argv=(), *, raises=None, started=None):
 
 
 def test_today_s_launcher_is_current(monkeypatch):
-    _stub(monkeypatch, _argv(launcher_command(CWD, 0, 0)))
+    _stub(monkeypatch, _argv(launcher_command(CWD, 0)))
     assert shell_of(999).loop == CURRENT
 
 
 def test_a_parked_or_staggered_launcher_is_current_too():
-    for command in (launcher_command(CWD, 8, 0, parked=True),
-                    launcher_command(CWD, 0, 0, "codex", "codex resume --last")):
+    for command in (launcher_command(CWD, 8, parked=True),
+                    launcher_command(CWD, 0, "codex", "codex resume --last")):
         assert _loop(" ".join(_argv(command))) == CURRENT
 
 
@@ -90,7 +90,7 @@ def test_a_vanished_process_has_no_shell(monkeypatch):
 def test_a_shell_pid_handed_out_again_is_not_read(monkeypatch):
     """The table named the session's shell; the process at that pid now
     started later. Its command line says nothing about this session's tab."""
-    _stub(monkeypatch, _argv(launcher_command(CWD, 0, 0)), started=60.0)
+    _stub(monkeypatch, _argv(launcher_command(CWD, 0)), started=60.0)
     assert shell_of(999) is None
 
 

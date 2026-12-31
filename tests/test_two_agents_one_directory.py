@@ -17,15 +17,11 @@ from conftest import make_layout, make_window, MONITORS
 import reloaded.agents as agents
 import reloaded.capture as capture_mod
 import reloaded.discover as discover_mod
-import reloaded.win32 as win32_mod
 from reloaded.capture import build_layout
 from reloaded.discover import Session
 from reloaded.layout import Tab
 from reloaded.paths import norm
 from reloaded.win32 import Proc
-
-# Bound at import, before the autouse fixture swaps in its empty answer.
-real_sessions = discover_mod.sessions
 
 REPOS = r"C:\Users\k\repos"
 RETRO = REPOS + r"\retro"
@@ -180,22 +176,15 @@ def test_a_shell_placed_session_helps_find_the_saved_window():
     assert [t.agent for t in lo.windows[0].tabs] == ["claude", "codex", "claude"]
 
 
-def test_a_window_whose_tab_read_timed_out_is_left_out(monkeypatch):
+def test_a_window_whose_tab_read_timed_out_is_left_out(fake_desktop):
     """Its sessions would come back by shell, in start order, and be saved
     over the order they had; missing instead, the save is refused."""
-    import reloaded.tabs as tabs_mod
-    monkeypatch.setattr(win32_mod, "list_monitors", lambda: MONITORS)
-    monkeypatch.setattr(win32_mod, "list_wt_windows", lambda: [100, 200])
-    monkeypatch.setattr(win32_mod, "get_geometry",
-                        lambda hwnd: ([0, 0, 800, 600], "normal", r"\\.\DISPLAY1", 96))
-    monkeypatch.setattr(win32_mod, "frame_inset", lambda hwnd: [0, 0, 0, 0])
-    monkeypatch.setattr(tabs_mod, "list_tab_items",
-                        lambda hwnd: [("meta", object())] if hwnd == 200 else [])
-    monkeypatch.setattr(discover_mod, "sessions", lambda: [
+    fake_desktop.window(100)
+    fake_desktop.window(200, "meta")
+
+    lo = capture_mod.capture_live(REPOS, None, title_map={}, sessions=[
         Session(1, RETRO, "codex", 10.0, 100), Session(2, RETRO, "claude", 20.0, 100),
         Session(3, META, "claude", 30.0, 200)])
-
-    lo = capture_mod.capture_live(REPOS, None, title_map={})
 
     assert [[t.cwd for t in w.tabs] for w in lo.windows] == [[META]]
 
@@ -276,7 +265,7 @@ def test_every_launched_tab_is_titled_with_its_own_kinds_mark():
         "w", [0, 0, 800, 600], [Tab(cwd=RETRO, title="retro", agent="codex"),
                                 Tab(cwd=RETRO, title="retro", agent="claude"),
                                 Tab(cwd=META, title="meta", agent="codex")],
-        [0, 4, 8], [0, 0, 0])
+        [0, 4, 8])
     one = deploy_mod.open_tab(Tab(cwd=RETRO, agent="codex"), launch=False)
 
     assert titles(window) + titles(rest) == [
@@ -386,13 +375,13 @@ def test_a_pinned_codex_tab_survives_beside_a_running_claude_one():
 
 
 @pytest.fixture
-def machine(monkeypatch, fake_processes):
+def machine(fake_processes):
     """What runs, by pid; the directory of each session; and the window each
     tab's shell is in."""
     def install(table, *, cwds, shells):
         for pid, (ppid, image, created) in table.items():
             fake_processes.add(pid, image, ppid=ppid, created=created, cwd=cwds.get(pid))
-        monkeypatch.setattr(win32_mod, "tab_shells", lambda: shells)
+        fake_processes.shells.update(shells)
     return install
 
 
@@ -406,7 +395,7 @@ def test_each_session_is_placed_through_its_tabs_shell(machine):
              5: Proc(0, "WindowsTerminal.exe", 1.0)},
             cwds={1: RETRO, 2: RETRO, 3: META}, shells={10: 100, 20: 100})
 
-    found = {(s.pid, s.hwnd) for s in real_sessions()}
+    found = {(s.pid, s.hwnd) for s in discover_mod.sessions()}
 
     assert found == {(1, 100), (2, 100), (3, None)}
 
@@ -417,4 +406,4 @@ def test_a_tab_shell_far_up_the_line_still_places_its_session(machine):
     line.update({101 + hop: Proc(102 + hop, "cmd.exe", -1.0 - hop) for hop in range(12)})
     machine(line, cwds={1: RETRO}, shells={112: 100})
 
-    assert [(s.pid, s.hwnd) for s in real_sessions()] == [(1, 100)]
+    assert [(s.pid, s.hwnd) for s in discover_mod.sessions()] == [(1, 100)]
